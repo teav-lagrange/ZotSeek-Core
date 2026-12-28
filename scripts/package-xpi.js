@@ -3,6 +3,7 @@ const { mkdtemp, readdir, readFile, rename, rm, stat } = require('node:fs/promis
 const { basename, dirname, join } = require('node:path');
 const { pipeline } = require('node:stream/promises');
 const { ZipFile } = require('yazl');
+const { verifyDialogs } = require('./dialog-assets');
 const { verifyBundledModel } = require('./bundled-model');
 
 async function listFiles(dir, prefix = '') {
@@ -51,8 +52,7 @@ async function createXpi(rootDir, version) {
   }
   for (const name of [
     'bootstrap.js', 'prefs.js', 'content/scripts/index.js',
-    'content/scripts/embedding-worker.js', 'content/scripts/search-dialog-vtable.js',
-    'content/scripts/similar-documents-dialog.js', 'content/scripts/collection-export-dialog.js',
+    'content/scripts/embedding-worker.js',
     ...['en-US', 'fr-FR', 'zh-CN'].flatMap(locale => [
       `locale/${locale}/zotseek.ftl`, `locale/${locale}/zotseek-menu.ftl`,
     ]),
@@ -61,6 +61,7 @@ async function createXpi(rootDir, version) {
     const info = await stat(join(buildDir, name));
     if (!info.isFile() || !info.size) throw new Error('Invalid production file: ' + name);
   }
+  verifyDialogs(buildDir, version);
   await verifyBundledModel(buildDir);
   const xpiPath = join(rootDir, 'zotseek-' + version + '.xpi');
   await writeArchive(buildDir, xpiPath);

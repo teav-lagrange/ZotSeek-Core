@@ -1,5 +1,7 @@
 const esbuild = require('esbuild');
 const { verifyBundledModel } = require('./bundled-model');
+const { dialogs, dialogDirectory, stageDialogs } = require('./dialog-assets');
+const { version } = require('../manifest.json');
 const fs = require('fs');
 const path = require('path');
 
@@ -175,63 +177,31 @@ const workerBuildOptions = {
   logLevel: 'info',
 };
 
-// Search dialog with VTable build configuration
-const searchDialogBuildOptions = {
-  entryPoints: [path.resolve(srcDir, 'ui/search-dialog-vtable.ts')],
-  bundle: true,
-  outfile: path.resolve(buildDir, 'content/scripts/search-dialog-vtable.js'),
-  format: 'iife',
-  platform: 'browser',
-  target: ['firefox153'],
-  minify: !isDev,
-  sourcemap: isDev ? 'inline' : false,
-  define: {
-    'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
-  },
-  external: [],
-  logLevel: 'info',
-};
+function dialogBuildOptions(script) {
+  return {
+    entryPoints: [path.resolve(srcDir, 'ui', script + '.ts')],
+    bundle: true,
+    outfile: path.join(dialogDirectory(buildDir, version), script + '.js'),
+    format: 'iife',
+    platform: 'browser',
+    target: ['firefox153'],
+    minify: !isDev,
+    sourcemap: isDev ? 'inline' : false,
+    define: { 'process.env.NODE_ENV': isDev ? '"development"' : '"production"' },
+    logLevel: 'info',
+  };
+}
 
-// Similar documents dialog build configuration
-const similarDocsBuildOptions = {
-  entryPoints: [path.resolve(srcDir, 'ui/similar-documents-dialog.ts')],
-  bundle: true,
-  outfile: path.resolve(buildDir, 'content/scripts/similar-documents-dialog.js'),
-  format: 'iife',
-  platform: 'browser',
-  target: ['firefox153'],
-  minify: !isDev,
-  sourcemap: isDev ? 'inline' : false,
-  define: {
-    'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
-  },
-  external: [],
-  logLevel: 'info',
-};
-
-// Collection export dialog build configuration
-const collectionExportDialogBuildOptions = {
-  entryPoints: [path.resolve(srcDir, 'ui/collection-export-dialog.ts')],
-  bundle: true,
-  outfile: path.resolve(buildDir, 'content/scripts/collection-export-dialog.js'),
-  format: 'iife',
-  platform: 'browser',
-  target: ['firefox153'],
-  minify: !isDev,
-  sourcemap: isDev ? 'inline' : false,
-  define: {
-    'process.env.NODE_ENV': isDev ? '"development"' : '"production"',
-  },
-  external: [],
-  logLevel: 'info',
-};
-
+const searchDialogBuildOptions = dialogBuildOptions(dialogs.searchDialogVTable);
+const similarDocsBuildOptions = dialogBuildOptions(dialogs.similarDocumentsDialog);
+const collectionExportDialogBuildOptions = dialogBuildOptions(dialogs.collectionExportDialog);
 
 async function build() {
   try {
     await verifyBundledModel(path.resolve(__dirname, '..'));
     fs.mkdirSync(buildDir, { recursive: true });
     copyStaticFiles();
+    stageDialogs(buildDir, version);
     await verifyBundledModel(buildDir);
     copyTransformersV3Files();
 

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
+import { version } from '../manifest.json';
 import { buildSync } from 'esbuild';
 import type { QueryOptions } from '../src/core/search-service';
 
@@ -84,7 +85,8 @@ function fixture() {
       ZotSeek: {api},
       Prefs: {get: (k: string) => prefs.get(k), set: (k: string, value: unknown) => prefs.set(k, value)},
       getMainWindow: () => ({
-        openDialog(_url: string, _name: string, _spec: string, args: unknown) {
+        openDialog(url: string, _name: string, _spec: string, args: unknown) {
+          assert.equal(url, `chrome://zotseek/content/dialogs/${version}/searchDialogVTable.xhtml`);
           win.arguments = [args];
           return win;
         },
