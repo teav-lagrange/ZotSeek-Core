@@ -1,74 +1,66 @@
-# Gates that cannot be replaced by running the same commands locally:
-# checking code that is not yours (pull requests), and catching the release-day
-# rush where those commands get skipped.
-#
-# Deliberately narrow. This workflow never publishes, never tags, never creates
-# a release, and does not run on every branch. Releases stay manual, which is
-# the right default for a plugin that reaches users through auto-update.
-#
-# It cannot test what actually breaks this plugin most often: everything that
-# depends on the Zotero runtime (attached databases, the ONNX worker,
-# SpiderMonkey quirks in the esbuild bundle). That is what the in-Zotero
-# self-test harness under src/dev/ is for, and it needs a running Zotero.
-
+# Verification only. Tags and releases remain manual.
 name: CI
-
-on:
+"on":
   pull_request:
   push:
     branches: [main]
-
-# A new push supersedes an in-flight run for the same ref.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 26]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
-
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
-
-      # onnxruntime-node (a dependency of Transformers.js) downloads CUDA
-      # binaries on Linux at install time, and that download has started to
-      # return 404. Nothing here runs ONNX in Node, so skip it.
-      - run: npm ci
-        env:
-          ONNXRUNTIME_NODE_INSTALL_CUDA: skip
-
-      # esbuild strips types. Fail CI on any TypeScript error in sources or tests.
-      - name: Type check
-        run: npm run typecheck
-
-      - name: Unit tests
-        run: npm test
-
-      # package.json, manifest.json and update.json must agree. A mismatch here
-      # fails on a user's machine after a release, not on ours.
-      - name: Release manifest consistency
-        run: npm run check:versions
-
-      - name: Build
-        run: npm run build
-
-      # The build is what Zotero actually loads, so make sure it is not empty or
-      # missing its entry points.
-      - name: Verify build output
+          cache-dependency-path: package-lock.json
+      # The plugin uses ONNX Runtime Web. Skip native Node/CUDA install scripts.
+      - run: npm ci --no-audit --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run check:versions
+      - run: npm run build
+      - name: Verify the production build
         run: |
-          # content/scripts/index.js is the path bootstrap.js loadSubScripts;
-          # if it is missing the plugin installs and then does nothing.
+          cmp manifest.json build/manifest.json
           for f in build/manifest.json build/bootstrap.js build/prefs.js \
-                   build/content/scripts/index.js; do
-            test -s "$f" || { echo "Missing or empty: $f"; exit 1; }
+                   build/content/scripts/index.js build/content/scripts/embedding-worker.js \
+                   build/content/wasm/ort-wasm-simd-threaded.jsep.mjs \
+                   build/content/wasm/ort-wasm-simd-threaded.jsep.wasm; do
+            test -s "$f" || { echo "Missing or empty file $f"; exit 1; }
           done
-          echo "Build output present."
+      - if: matrix.node == 26
+        run: npm run build:dev
+
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+      # Report every severity. Critical findings fail the job.
+      - run: npm audit --package-lock-only --audit-level=critical
+      - if: always()
+        run: npm audit --package-lock-only --omit=dev --audit-level=critical

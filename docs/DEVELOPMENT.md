@@ -668,28 +668,23 @@ packaged plugin in Zotero with real embeddings and a known corpus.
 
 ### Continuous Integration
 
-`.github/workflows/ci.yml` runs the gates below on pull requests and on pushes
-to `main`. It is deliberately narrow: it never publishes, tags, or creates a
-release, and does not run on other branches. Releases stay manual.
+`.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual
+dispatches. It has read-only access to repository contents. Tagging and
+publishing are separate manual operations.
 
-It cannot test what breaks this plugin most often. Attached databases, the ONNX
-worker, and the SpiderMonkey quirks of the esbuild bundle all need a running
-Zotero, which is what the self-test harness under `src/dev/` is for. CI covers
-the parts that run anywhere, plus one thing that is easy to get wrong and only
-fails on someone else's machine:
+- Node 22 and 26 install the locked dependency tree with `npm ci --no-audit --ignore-scripts`.
+  The browser worker uses ONNX Runtime Web and does not need the native Node installer.
+- Both jobs check types, run unit tests, check release metadata and build the plugin.
+  They compare the packaged manifest with the source and verify the entry points and WASM files.
+  Node 26 also builds the development plugin.
+- A separate job audits the entire lockfile and the production dependency tree
+  with `--omit=dev`. Both reports include all severities. Critical findings fail CI.
+  The npm production tree includes Node dependencies that the web worker does not bundle.
 
-```bash
-npm run check:versions
-```
-
-`package.json`, `manifest.json` and `update.json` must agree on the version, and
-`update.json` must repeat the manifest's `strict_min_version` and
-`strict_max_version` and link to the asset the release actually uploads. Each
-mismatch fails after the release rather than during it: a stale `update.json`
-version means the update is never offered, a stale `strict_max_version` leaves
-users on a newer Zotero disabled without ever receiving the fixed build, and a
-wrong `update_link` is a 404 mid-update. Worth running by hand before a release
-as well.
+Run `npm run check:versions` before packaging. The versions in `package.json`,
+`manifest.json` and `update.json`, the compatibility range and the placeholder
+download link must agree. Check the installed XPI in a disposable Zotero 11
+profile to exercise the attached database, the ONNX worker and SpiderMonkey.
 
 ### Type Checking
 
