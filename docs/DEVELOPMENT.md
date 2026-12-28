@@ -32,8 +32,26 @@ When replacing the bundled ONNX model, update the path, size and SHA-256 in `scr
 - Use `Logger` for diagnostics. Zotero controls collection through its own Debug Output Logging settings. Pass errors separately so the original stack survives. Keep queries, selected text and document contents out of logs.
 - Use Zotero's own ProgressWindow for short notifications. Long tasks own a non-modal `indexProgress.xhtml` window. Pause and cancel take effect at safe checkpoints. Dismissing an active cancellable window requests cancellation. Closing a completed window leaves the result intact.
 - Only `src/ui/results-table.ts` imports `VirtualizedTableHelper`. Keep Toolkit out of the main plugin, worker, export dialog, search service and indexing engine. The build checks the module graph and tests inspect the emitted code.
-- Never substitute methods on Zotero, existing services or prototypes. Use injected dependencies and isolated doubles. Install the development build only in a disposable profile with synthetic data. With the global preference `zotseek.devMode` enabled, run a named suite using `await Zotero.ZotSeek._selfTest.runSelfTest('task-44-hybrid-backfill')`.
+- Never substitute methods on Zotero, existing services or prototypes. Use injected dependencies and isolated doubles. See [test coverage](ROADMAP.md#test-coverage) for the automated checks.
 - Check multi-window menus, toolbar teardown, selection search, progress cancellation, model switching, local offline inference, semantic and hybrid results, and opt-in REST and MCP requests in Zotero. Compare SIMD and JavaScript results on the same fixtures.
+
+## SQLite self-tests
+
+Use a disposable Zotero 11 profile with its own data directory and synthetic items. Load `build-dev/`, set the global boolean preference `zotseek.devMode` to `true` and restart Zotero. The [development entry](../src/dev/entry.ts) exposes the runner only when this preference is enabled. The production XPI omits it.
+
+After startup, run the following in Zotero’s JavaScript window with asynchronous execution enabled.
+
+```js
+const runner = Zotero.ZotSeek._selfTest;
+const schema = await runner.runSelfTest('task-37b-schema-v9');
+const notes = await runner.runSelfTest('task-50-note-identity');
+return { schema, notes };
+```
+
+- [Schema diagnostic](../src/dev/suites/task-37b-schema-v9.ts) keeps its historical name. It compares the stored version with [`SCHEMA_VERSION`](../src/core/vector-store-sqlite.ts) and checks the per-model columns introduced in v9 and the nullable note and PDF keys. The [migration tests](../test/sqlite-migrations.test.ts) check v9 separately by interrupting the next upgrade and reopening the file.
+- [Note identity](../src/dev/suites/task-50-note-identity.ts) runs the same checks before writing, reading and removing a temporary note passage. It stops before writing if the schema checks fail or the probe key is already in use.
+
+Run both suites on an empty index and on a copy of a populated index upgraded from v10. Repeat after restarting Zotero. Check that each report has passes, no failures or skips and an empty `newErrorsInLog`. Verify that the original items and passages are unchanged. Never edit `schema_version` to make a diagnostic pass.
 
 ## Historical development journal
 
