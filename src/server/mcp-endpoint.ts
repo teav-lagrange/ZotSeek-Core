@@ -41,8 +41,7 @@ const TOOL_DEFINITIONS = [
       'links.openPdf opens the PDF at the matched page — include them when ' +
       'citing results to the user. If your client does not render zotero:// ' +
       'URIs as clickable links, use links.selectHttp / links.openPdfHttp ' +
-      'instead (same action via a local http launcher). 100% local; no data ' +
-      'leaves the machine. ' +
+      'instead (same action via a local HTTP launcher). Results can contain full passages. ' +
       'Hybrid-mode scores are RRF values (small numbers, ~0.005-0.03) meaningful only for ranking within one result set; semantic-mode scores are 0-1 cosine similarities.',
     inputSchema: {
       type: 'object',

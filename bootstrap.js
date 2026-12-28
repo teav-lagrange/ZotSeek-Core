@@ -100,61 +100,41 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   }
 }
 
-/**
- * Uninstall cleanup - removes the ZotSeek database file
- * This ensures no orphaned data remains after plugin removal
- *
- * Only deletes on true uninstall (ADDON_UNINSTALL = 6), not on upgrade/reload
- */
-async function uninstall(data, reason) {
-  Zotero.debug("[ZotSeek Bootstrap] Uninstall called with reason: " + reason);
-
-  // ADDON_UNINSTALL = 6, only delete database on true uninstall
-  // Don't delete on ADDON_UPGRADE (7), ADDON_DOWNGRADE (8), or during dev reloads
-  if (reason !== 6) {
-    Zotero.debug("[ZotSeek Bootstrap] Skipping cleanup (not a true uninstall)");
-    return;
-  }
-
-  Zotero.debug("[ZotSeek Bootstrap] Performing uninstall cleanup...");
-
-  try {
-    // Delete the ZotSeek database file
-    const dbPath = PathUtils.join(Zotero.DataDirectory.dir, "zotseek.sqlite");
-    Zotero.debug("[ZotSeek Bootstrap] Deleting database: " + dbPath);
-
-    // Try to detach database first if Zotero.DB is available
-    if (Zotero.DB) {
-      try {
-        await Zotero.DB.queryAsync("DETACH DATABASE zotseek");
-        Zotero.debug("[ZotSeek Bootstrap] Database detached");
-      } catch (e) {
-        // Database may not be attached, that's fine
-        Zotero.debug("[ZotSeek Bootstrap] Database not attached (ok): " + e);
-      }
-    }
-
-    // Delete the database file
-    await IOUtils.remove(dbPath, { ignoreAbsent: true });
-    Zotero.debug("[ZotSeek Bootstrap] Database file deleted");
-
-    // Also delete any related files (journal, wal, shm)
-    await IOUtils.remove(dbPath + "-journal", { ignoreAbsent: true });
-    await IOUtils.remove(dbPath + "-wal", { ignoreAbsent: true });
-    await IOUtils.remove(dbPath + "-shm", { ignoreAbsent: true });
-
-    // Clear preferences
-    const prefBranch = Services.prefs.getBranch("extensions.zotero.zotseek.");
+// Global prefs (Zotero.Prefs with global=true) and legacy plugin defaults
+// live in separate namespaces. Leave defaults to Zotero's plugin manager.
+function clearZotSeekPreferences() {
+  for (const prefix of ["zotseek.", "extensions.zotero.zotseek."]) {
     try {
-      prefBranch.deleteBranch("");
-      Zotero.debug("[ZotSeek Bootstrap] Preferences cleared");
-    } catch (e) {
-      Zotero.debug("[ZotSeek Bootstrap] Could not clear preferences: " + e);
+      for (const name of Services.prefs.getChildList(prefix)) {
+        try {
+          if (Services.prefs.prefHasUserValue(name)) Services.prefs.clearUserPref(name);
+        } catch {
+          // Preference errors can include the stored query or API key.
+          Zotero.logError(new Error("Could not clear a ZotSeek preference"));
+        }
+      }
+    } catch {
+      Zotero.logError(new Error("Could not enumerate preferences under " + prefix));
     }
+  }
+}
 
-    Zotero.debug("[ZotSeek Bootstrap] Uninstall cleanup complete");
-  } catch (e) {
-    Zotero.debug("[ZotSeek Bootstrap] Uninstall error: " + e);
-    Zotero.logError(e);
+async function uninstall(data, reason) {
+  if (reason !== ADDON_UNINSTALL) return;
+
+  // Clear credentials and history even if the data directory is unavailable.
+  clearZotSeekPreferences();
+  try {
+    const dbPath = PathUtils.join(Zotero.DataDirectory.dir, "zotseek.sqlite");
+    try {
+      await Zotero.DB?.queryAsync("DETACH DATABASE zotseek");
+    } catch {
+      // Shutdown may already have detached the index.
+    }
+    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+      await IOUtils.remove(dbPath + suffix, { ignoreAbsent: true });
+    }
+  } catch (error) {
+    Zotero.logError(error);
   }
 }

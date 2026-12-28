@@ -482,7 +482,7 @@
             data-l10n-id="zotseek-pref-mcpServerLabel"
             native="true" />
   <html:p style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 4px 0 0 24px;">
-    <html:span data-l10n-id="zotseek-pref-mcpServerDesc">Lets MCP clients such as Claude Code run read-only semantic searches over your library. Everything stays on this computer (localhost only).</html:span>
+    <html:span data-l10n-id="zotseek-pref-mcpServerDesc">Local apps can read search results, including full passages. Connected clients may share them with external services.</html:span>
   </html:p>
 
   <html:div id="zotseek-mcpserver-info" style="margin: 8px 0 0 24px; display: none;">
@@ -496,7 +496,7 @@
   </html:div>
   <html:p id="zotseek-mcpserver-warning"
           style="color: var(--zotseek-orange); font-size: 11px; margin: 4px 0 0 24px; display: none;">
-    <html:span data-l10n-id="zotseek-pref-mcpServerWarning">Zotero&apos;s local HTTP server is disabled. Enable &quot;Allow other applications on this computer to communicate with Zotero&quot; in Settings, Advanced.</html:span>
+    <html:span data-l10n-id="zotseek-pref-mcpServerWarning">Zotero’s HTTP port is unavailable. In Settings → Advanced, choose Enable and Restart if the HTTP server is disabled. The library API can stay off.</html:span>
   </html:p>
 </groupbox>
 

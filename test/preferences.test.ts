@@ -163,6 +163,26 @@ test('public discovery needs no key and changing credentials invalidates the pro
   assert.deepEqual(headers, [null,null]);
 });
 
+test('agent access depends on the HTTP listener independently of Zotero library API access', () => {
+  for (const libraryAPI of [true, false]) {
+    for (const port of [undefined, 23127]) {
+      const z = installZoteroStub({ 'zotseek.mcpServer.enabled': true, 'httpServer.localAPI.enabled': libraryAPI });
+      z.Server = { port };
+      const { doc, elements } = pane('mcpserver-info', 'mcpserver-warning', 'mcpserver-command');
+      new IndexPreferences(doc, logger).init();
+      assert.equal(elements['mcpserver-warning'].style.display, port ? 'none' : 'block');
+      assert.equal(elements['mcpserver-info'].style.display, port ? 'block' : 'none');
+      if (port) assert.match(elements['mcpserver-command'].textContent, /localhost:23127\/zotseek\/mcp/);
+      assert.equal(z.prefs.get('httpServer.localAPI.enabled'), libraryAPI);
+    }
+  }
+  for (const file of ['content/preferences.xhtml', 'locale/en-US/zotseek.ftl']) {
+    const text = readFileSync(file, 'utf8');
+    assert.match(text, /mcpServerWarning.*HTTP.*Enable and Restart/);
+    assert.doesNotMatch(text, /Allow other applications on this computer/);
+  }
+});
+
 test('a stopped Zotero HTTP server leaves the rest of the preferences available', () => {
   const z = installZoteroStub({'zotseek.mcpServer.enabled':true});
   z.Server = { get port() { throw Error('Server not initialized'); } };

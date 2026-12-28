@@ -2,9 +2,7 @@
 
 ZotSeek can expose your indexed library to AI agents and scripts through a local MCP server and matching REST endpoints, served on Zotero's own HTTP server.
 
-This needs no extra software: the endpoints run inside the Zotero you already have open. They are **opt-in** (off by default), **read-only** (nothing can modify your library or the index), and bound to **localhost only** — no data leaves your machine.
-
-Everything routes through the running Zotero, where your embeddings and index already live, so **Zotero must be running** for the endpoints to respond.
+Access is **off by default**. Zotero must be running. When enabled, local applications can read library metadata and full matching passages. Review [client access](#security) before connecting an agent.
 
 > Looking for the in-Zotero JavaScript API for other plugins (`Zotero.ZotSeek.api`)? See [API.md](API.md).
 
@@ -12,11 +10,13 @@ Everything routes through the running Zotero, where your embeddings and index al
 
 ### 1. Enable AI Agent Access
 
-In Zotero, open **Settings → ZotSeek → AI Agent Access** and check **"Allow AI agents to search your library (local MCP server)"**. This is off by default. Toggling it takes effect immediately — no restart needed.
+In Zotero, open **Settings → ZotSeek → Integrations & Maintenance → AI Agent Access** and check **"Allow AI agents to search your library (local MCP server)"**. This is off by default. Toggling it takes effect immediately — no restart needed.
 
-### 2. Allow Zotero's local HTTP server
+### 2. Check the HTTP listener
 
-The endpoints ride on Zotero's built-in HTTP server, which must be enabled: **Settings → Advanced → "Allow other applications on this computer to communicate with Zotero"**. If this is off, the ZotSeek pane shows a warning. Zotero serves on `localhost:23119`.
+Use the port shown by ZotSeek. The examples below use Zotero’s default port, 23119. If the pane reports an unavailable port, check **Settings → Advanced**. When the HTTP server is disabled, choose **Enable and Restart**. If it is already enabled, check Zotero’s debug output for a port conflict.
+
+Zotero 11 starts the listener according to `extensions.zotero.httpServer.enabled`. The separate library API permission (`extensions.zotero.httpServer.localAPI.enabled`) can stay off.
 
 ### 3. Connect your MCP client
 
@@ -41,7 +41,7 @@ or equivalently in `~/.codex/config.toml`:
 url = "http://localhost:23119/zotseek/mcp"
 ```
 
-Any other MCP client that supports the HTTP transport works the same way (for example, a Claude Desktop custom connector). Point it at the URL above.
+The process that sends HTTP requests must be able to reach Zotero on this computer. A cloud-hosted connector resolves localhost on its own host.
 
 ## MCP Tools
 
@@ -93,6 +93,7 @@ Notes on the shape:
 - `source` (`"both"` | `"semantic"` | `"keyword"`) is present on `search` results only — it reports which engine found the item.
 - `libraryKey` is `"user"` or `"group:<groupID>"`, or `null` for items that can no longer be resolved locally (e.g. indexed on another machine and not present in this library); a `null` `libraryKey` also means no `links` are emitted.
 - `authors` is a formatted string for `search` results and an array of strings for `find_similar` results.
+- `matchedChunk.snippet` can contain the entire indexed passage or annotation text. Treat it as library content.
 - `matchedChunk` is `null` when no excerpt or page is available; `page` and `textSource` may be absent within it. `textSource` is `"note"` when the match came from a note attached to the item rather than from its abstract or its PDF, and those chunks never carry a `page`, because a note has no page in the document. They carry `noteKey` instead — the matched note's own item key, which each note being chunked separately makes unambiguous. Select the note with `zotero://select/<prefix>/items/<noteKey>`, using the same `library`/`groups/<groupID>` prefix as the result's own `links.select`; the note may have been deleted since indexing, in which case that link lands on nothing and `links.select` is the one to offer. `textSource` is `"annotation"` when a hit found only by the keyword engine matched the comment or highlighted text of an annotation, and no passage of the item holds as many of the query's words: the `snippet` is then the comment followed by the highlighted passage in quotes, `page` is the annotation's page (absent for EPUB and snapshot annotations), and `annotationKey` is the annotation's own item key. Annotations are not indexed, so they never appear in `semantic` mode, and in `hybrid` mode a hit the semantic engine also found keeps its own passage. In `hybrid` mode a `null` `matchedChunk` is now rare: hits found only by the keyword engine are matched against the item's own chunks before the response is built, so they carry an excerpt like any other result. It stays `null` for items that match on Zotero metadata but have never been indexed by ZotSeek.
 - `score` is a relevance score (RRF score for `search`, cosine similarity for `find_similar`), rounded to three decimals. RRF scores are small by construction (typically 0.005-0.03) and only meaningful for ranking within a single result set; don't read them as percentages. Cosine scores (semantic mode, `find_similar`) range 0-1.
 - `semanticScore` and `keywordScore` are the two values behind a fused `search` result: the cosine similarity (0-1) and the normalised keyword relevance. Either is `null` when that engine did not find the item, matching `source`. Use `semanticScore` whenever you need to compare results **across** searches — pooling several query variations, applying your own threshold, or explaining to a user why a source was retrieved. `score` cannot do that: it is a rank-fusion value, so a rank-1 result from a weak query looks identical to a rank-1 result from a good one.
@@ -166,13 +167,9 @@ curl 'http://localhost:23119/zotseek/search?q=transformer+attention&topK=2&mode=
 
 ## Security
 
-| Property | Guarantee |
-|----------|-----------|
-| **Opt-in** | Off by default; you enable it explicitly in ZotSeek settings |
-| **Read-only** | Nothing exposed here can modify your library or the index — search and stats only |
-| **Localhost only** | Endpoints bind to the loopback interface; not reachable from the network |
-| **Not reachable from web pages** | Zotero's server blocks browser-originated requests to the search and stats endpoints before they reach ZotSeek, and ZotSeek additionally validates the `Origin` header. The one deliberate exception is the `GET /zotseek/open` link launcher, which browsers can reach by design — it exposes no data and can only select an item or open a PDF in Zotero (strictly validated input, prefetch requests ignored) |
-| **100% local** | All search and inference run on your machine; no data leaves it |
+ZotSeek registers read-only search and status routes on Zotero’s loopback listener. It does not authenticate individual local applications. Any local process able to call those routes may obtain results. The browser-facing `/zotseek/open` route can select an item or open an attachment in Zotero.
+
+Clients control how they store, log or forward results, including any text sent to a remote AI provider. Only enable access on a trusted machine. Turning it off removes the routes. Previously returned data remains with the client.
 
 ## See also
 
