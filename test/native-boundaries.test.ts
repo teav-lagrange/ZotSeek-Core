@@ -31,6 +31,8 @@ test('an inactive HTTP server does not interrupt registration or cleanup', () =>
   registerEndpoints();
   assert.ok(MCP_PATH in endpoints);
   unregisterEndpoints();
+  assert.match(z.debugLog.join(' '), /HTTP.*Enable and Restart/);
+  assert.doesNotMatch(z.debugLog.join(' '), /Allow other applications/);
   assert.deepEqual(endpoints, {});
 });
 

@@ -13,11 +13,11 @@
 
 # ZotSeek | AI-Powered Semantic Search & MCP Server for Zotero
 
-Find similar papers by **meaning**, not just keywords. 100% local, no data leaves your machine. Now with a built-in **MCP server** for AI agents.
+Find similar papers by **meaning**, not just keywords. Search offline with the bundled model or share results with a client through the optional **MCP server**.
 
 > **ZotSeek-Core** · Alpha · Requires Zotero 11.0 or later in the 11.x series
 >
-> **New:** 🤖 **MCP server built in** — Claude Code, Codex, and any MCP client can search your library and cite papers with links that open straight to the matched PDF page. Fully local, read-only, opt-in. [Set it up in one line →](docs/MCP.md)
+> 🤖 **Built-in MCP server** — Give a local client read-only access to search results. The client can forward passages to other services. [Review access and setup](docs/MCP.md).
 >
 > **New from the same author:** 🔎 [**citefact**](https://github.com/hearthresearch/citefact) — audit your manuscript against your Zotero library: citations exist, quotes are verbatim, claims are supported.
 
@@ -27,9 +27,9 @@ Find similar papers by **meaning**, not just keywords. 100% local, no data leave
 
 ## Features
 
-- 🔒 **100% Local** - No data sent to cloud, works completely offline
+- 🔒 **Offline search** - The bundled model runs in Zotero
 - 🧠 **True Semantic Search** - Find papers by meaning, not just keywords
-- 🤖 **AI Agent Access (MCP)** - Let Claude Code and other MCP clients search your library, fully local and opt-in ([docs](docs/MCP.md))
+- 🤖 **AI Agent Access (MCP)** - Let Claude Code and other local MCP clients search your library when enabled ([docs](docs/MCP.md))
 - 🔍 **Find Similar Documents** - Right-click any paper → discover related research
 - 📖 **Search from PDF Selection** - Select text while reading → right-click → find documents about that concept
 - 🔎 **Natural Language Search** - Search with queries like "machine learning in healthcare"
@@ -61,24 +61,11 @@ Find similar papers by **meaning**, not just keywords. 100% local, no data leave
 
 ## Privacy & Security
 
-ZotSeek is designed with privacy as a core principle:
+The bundled model indexes and searches your library offline. ZotSeek stores passages and embeddings in `zotseek.sqlite` in the Zotero data folder. Search history and any saved server credentials are stored in the Zotero profile.
 
-| Aspect | Guarantee |
-|--------|-----------|
-| **AI Model** | Default model bundled (~130MB); optional models download once from Hugging Face on demand — no API keys, no subscription |
-| **Processing** | All AI inference runs locally on your CPU/GPU |
-| **Your Papers** | Only indexes items from your local Zotero library |
-| **Network** | Zero network requests for search or indexing, unless you opt into a local inference server (see below) |
-| **Storage** | Embeddings saved locally in `zotseek.sqlite` in your Zotero data folder |
-| **Offline** | Works completely offline after installation (or after the optional inference server has started) |
-
-**What this means:**
-- Your research never leaves your machine
-- No cloud services, no API keys, no subscriptions
-- No telemetry or usage tracking
-- Uninstalling the plugin removes all ZotSeek data
-
-**Optional local inference server:** the default is the fully in-process engine described above, which makes no network requests at all. If you choose to add a local inference server (LM Studio, Ollama, llama.cpp or vLLM), the guarantee shifts from "no network code exists" to "network code provably cannot leave the machine": every request is validated at request time against an allow-list of `127.0.0.1`, `localhost` and `[::1]`, there is no preference to override this, redirects to a non-loopback address are refused rather than followed, and cloud or remote endpoints are unsupported by design. This is opt-in and off by default.
+- **Optional models.** Download additional models from Hugging Face or configure a local inference server. The latter receives text to embed over a loopback connection.
+- **AI Agent Access.** Off by default. When enabled, local applications can read results including titles and full passages. A client may send them to an external service. Review [client access](docs/MCP.md#security) before enabling it.
+- **Removal.** Uninstalling clears ZotSeek preferences, including history and server keys, and removes the active index and SQLite sidecars. Disabling or upgrading preserves them. Downloaded models, migration backups, Zotero library items and copies held by clients are retained.
 
 ---
 
@@ -406,7 +393,7 @@ Go to **Zotero → Settings → ZotSeek → Embedding Model** to pick the model 
 | **multilingual-e5-base** | 768 | Yes | ~110 MB | Balanced multilingual quality at the same 768-dimension space as the default. Good first choice for non-English libraries. |
 | **BGE-M3** | 1024 | Yes | ~570 MB | Highest-quality multilingual retrieval in the set. Worth the extra size for large, mixed-language collections where accuracy is paramount. |
 
-**Privacy:** models are downloaded once from Hugging Face directly to your Zotero profile directory. No library content is ever sent anywhere — inference runs entirely on your machine.
+Optional downloads go to the Zotero profile directory. See [Privacy & Security](#privacy--security) for local servers, client access and removal.
 
 **Coverage indicator:** below the model selector, Settings shows "N of M items searchable with the active model." When any items are missing coverage, an **Index remaining N** button appears. Clicking it indexes those items in the background while you continue working; the button shows "Indexing in the background..." and disables itself while the run is active.
 
@@ -536,13 +523,13 @@ Embeddings are stored in a **separate SQLite database** (`zotseek.sqlite`) attac
 
 - **Location:** `<Zotero Data Directory>/zotseek.sqlite`
 - **Size:** ~15KB per paper (abstract mode), ~150KB per paper (full document mode)
-- **Benefits:** O(1) indexed lookups, in-memory caching, atomic updates, clean uninstall
+- **Benefits:** O(1) indexed lookups, in-memory caching, atomic updates
 
 The SQLite backend uses the **ATTACH DATABASE** pattern (inspired by Better BibTeX):
 - **Separate file** - Keeps Zotero's main database clean and unbloated
 - **Smart caching** - Pre-normalized Float32Arrays cached in memory after first search
 - **Reliable queries** - Uses `columnQueryAsync()` and `valueQueryAsync()` for robust data retrieval
-- **Clean uninstall** - Database file automatically removed when plugin is uninstalled
+- **Uninstalling** — See [what is removed and retained](#privacy--security).
 
 ZotSeek-Core upgrades `zotseek.sqlite` from schema v7 or later. A new index starts at v10. The plugin leaves old `zs_*` tables in Zotero's own database untouched.
 
@@ -601,7 +588,7 @@ ZotSeek can let **Claude Code** and other MCP clients search your library semant
 - Mark claims in a draft with `[citation needed]` → the agent hunts your library for sources that actually support each claim and flags the ones nothing supports.
 - *"A reviewer says these statements are too strong — what evidence do I have?"* → the agent cross-checks the argument against what you have actually collected, paper by paper.
 
-It runs entirely on your machine and is **opt-in** (off by default). Enable it in **Settings → ZotSeek → AI Agent Access**, make sure Zotero's local HTTP server is allowed (**Settings → Advanced**), then connect Claude Code with:
+Enable **Settings → ZotSeek → Integrations & Maintenance → AI Agent Access** only for trusted clients. Use the command shown in the pane. With Zotero’s default HTTP port, the Claude Code command is
 
 ```bash
 claude mcp add --transport http --scope user zotseek http://localhost:23119/zotseek/mcp
@@ -932,7 +919,7 @@ Note: If WebGPU is unavailable or fails, the plugin automatically falls back to 
 | Feature | This Plugin (Local) | OpenAI API |
 |---------|--------------------| -----------|
 | **Cost** | Free | ~$0.02 per 1K papers |
-| **Privacy** | 100% local | Data sent to OpenAI |
+| **Privacy** | Local inference with the bundled model | Data sent to OpenAI |
 | **Offline** | Yes (after model loads) | No |
 | **Quality** | Excellent (outperforms text-embedding-3-small) | Good |
 | **Context** | 8192 tokens | 8191 tokens |
