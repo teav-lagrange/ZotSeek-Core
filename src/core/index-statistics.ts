@@ -44,7 +44,7 @@ function databasePath(store?: StatsStore): string {
   try {
     if (store?.getDatabasePath) return store.getDatabasePath();
     const dir = getZotero()?.DataDirectory?.dir;
-    if (dir) return dir + '/zotseek.sqlite';
+    if (dir) return dir + '/zotseek-core.sqlite';
   } catch { /* The data directory can be unavailable during startup. */ }
   return '-';
 }

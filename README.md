@@ -4,6 +4,8 @@ Search your Zotero library by meaning, by keyword or both. Find related papers f
 
 **Requires Zotero 11.x.** [Download v2.1.0-alpha-2 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-2). This pre-release is for testing.
 
+**Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
+
 ## Install and run your first search
 
 > [!IMPORTANT]

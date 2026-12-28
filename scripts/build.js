@@ -42,13 +42,20 @@ function copyStaticFiles() {
     console.log('Copied manifest.json');
   }
 
-  // Copy bootstrap.js if it exists
-  const bootstrapSrc = path.resolve(__dirname, '../bootstrap.js');
-  const bootstrapDest = path.resolve(buildDir, 'bootstrap.js');
-  if (fs.existsSync(bootstrapSrc)) {
-    fs.copyFileSync(bootstrapSrc, bootstrapDest);
-    console.log('Copied bootstrap.js');
-  }
+  // The host must see the bootstrap functions at top level. Only wrap the
+  // shared index guard, so uninstall works without starting the main bundle.
+  esbuild.buildSync({
+    stdin: {
+      contents: "export { removeOwnedIndex } from './core/index-schema';",
+      resolveDir: srcDir,
+      loader: 'ts',
+    },
+    format: 'iife',
+    globalName: 'ZotSeekIndex',
+    bundle: true,
+    outfile: path.join(buildDir, 'bootstrap.js'),
+    footer: { js: fs.readFileSync(path.resolve(__dirname, '../bootstrap.js'), 'utf8') },
+  });
 
   // Copy prefs.js if it exists (default preferences)
   const prefsSrc = path.resolve(__dirname, '../prefs.js');

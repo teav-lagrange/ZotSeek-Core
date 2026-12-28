@@ -118,14 +118,18 @@ Use **Refresh Stats** to check coverage. **Compact Database** reclaims free spac
 
 ## Back up or upgrade an index
 
-ZotSeek stores text and embeddings in `zotseek.sqlite` in the Zotero data directory. Zotero Sync does not transfer this file. Quit Zotero before backing up the directory. Keep the backup until you have checked the new index.
+Core stores text and embeddings in `zotseek-core.sqlite` (schema 33). Quit Zotero and back up the data directory first. Zotero Sync does not include this index.
 
-ZotSeek-Core upgrades index schemas v7 through v10 to v11 on first use. If ZotSeek reports an unsupported older index, quit Zotero, back up the directory and set aside only `zotseek.sqlite` and its matching sidecar files. Leave `zotero.sqlite` in place. Restart Zotero and index your papers again.
+- **New installation** — Core creates a v33 index.
+- **Compatible v10** — If the Core file is absent, Core imports a consistent snapshot of `zotseek.sqlite` into a separate file. Allow disk space for both files. The original remains intact. Run **Verify and Repair Index** with local PDFs available to recover page links.
+- **Alpha-2 (v11) or any other unsupported index** — Core refuses the file. With Zotero closed, back up and move the incompatible index and its matching `-wal`, `-shm` and `-journal` files out of the data directory. Leave `zotero.sqlite` alone. Restore a compatible v10 backup or restart and reindex. Changing the version number cannot convert a database.
+
+Core always uses an existing valid Core file first. It will never merge the two files. After uninstall, an old v10 file left in place can be imported again.
 
 ### Privacy and removal
 
 - The bundled model runs locally. Search history and saved server credentials are in your Zotero profile. Optional model downloads require network access.
 - **AI Agent Access** is off by default. Review [MCP and REST access](MCP.md#security) before allowing clients to read passages. Clients can retain or forward results.
-- Disabling or upgrading preserves the index and preferences. Uninstalling removes the active index, its SQLite sidecars and ZotSeek preferences, including history and keys. Zotero items, downloaded models, migration backups and copies held by clients remain.
+- Disabling or upgrading preserves the index and preferences. Uninstalling removes only a verified Core v33 index, its SQLite sidecars and ZotSeek preferences, including history and keys. Zotero items, downloaded models, migration backups and copies held by clients remain.
 
 For diagnostics, open **Help → Debug Output Logging → View Output** and look for `[ZotSeek]` or a component name such as `[ZotSeek:IndexColumn]`. Review logs before sharing them.

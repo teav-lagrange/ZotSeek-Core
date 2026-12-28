@@ -42,7 +42,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
     - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
     - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
     - [Note Identity (Schema v10)](#note-identity-schema-v10)
-    - [PDF Sources (Schema v11)](#pdf-sources-schema-v11)
+    - [PDF Sources (Schema v33)](#pdf-sources-schema-v33)
 11. [Query Analysis](#query-analysis)
     - [Resolving Keyword Matches to Papers](#resolving-keyword-matches-to-papers)
     - [Keyword Scoring](#keyword-scoring)
@@ -119,11 +119,7 @@ New summary and note chunks use free slots. A collision rolls back the batch.
 The store resolves each inserted item by its unique library and item keys so
 an unrelated full-text write on the same connection cannot change its identity.
 
-The index starts at schema v11 for an empty file. Upgrades start at v7 and
-use the actual columns to determine the version. The v7 and v8 backups carry
-the source version. The v9 migration recreates both passage indexes in the
-same transaction as the table replacement. Earlier files require a new index.
-The plugin never imports or drops legacy tables in Zotero's own database.
+A new index starts at v33 with `schema_owner=zotseek-core`. [The schema guard](../src/core/index-schema.ts) checks ownership, version and columns. If no Core file exists, only a compatible v10 `zotseek.sqlite` can seed it. Core uses a SQLite snapshot, adds the nullable PDF key and stamps the copy in a transaction. The new file is published after validation. [Upgrade instructions](USER_GUIDE.md#back-up-or-upgrade-an-index) cover alpha-2 and other incompatible indexes.
 
 The bulk and automatic controllers in `src/ui/` translate engine events into
 progress messages. `src/core/indexing-resume.ts` validates the saved scope and
@@ -1362,7 +1358,7 @@ For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If a
 
 ## Database Schema
 
-ZotSeek stores embeddings in a separate SQLite database (`zotseek.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
+ZotSeek stores embeddings in a separate SQLite database (`zotseek-core.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
 
 - **`items`** — one row per indexed paper, keyed by an internal autoincrement `item_pk`, with its stable identity (`library_key`, `item_key`) and metadata (title, abstract).
 - **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and optional source keys (`note_key` or `attachment_key`).
@@ -1379,7 +1375,6 @@ ZotSeek identifies indexed items using a stable `(library_key, item_key)` pair, 
 
 Both identifiers are stable across all machines syncing the same library, and survive Zotero reinstalls, profile rebuilds, and database moves. The `items` table uses an internal autoincrement `item_pk` as the primary key referenced by `chunks`. Local `Zotero.Item.id` values are resolved at runtime via `identity-resolver.ts` and never stored.
 
-Migration from v7 to v8 resolves each row's identity using the stored `item_key` (which v7 already populated), so cross-machine database copies succeed even when local `item_id` values from the source machine no longer match the destination's local IDs.
 
 ### Per-Model Embeddings (Schema v9)
 
@@ -1393,17 +1388,16 @@ Schema v9 extends the database to hold embeddings from multiple models simultane
 
 The per-item status columns (`was_truncated`, `pages_indexed`, `pages_total`) that were on the `items` table in v7/v8 are now on `item_models` because they are inherently per-(item, model): a paper may be fully indexed under one model but truncated under another if the chunk count varies. The `items` table loses these columns; queries check `item_models` for the active model.
 
-**Migration v8 → v9:** existing `chunks` rows have `model_id` back-filled from the `items.model_id` column (which recorded the last model used to index that item). Rows from `items` that have per-item status columns are migrated into `item_models` for each item's recorded model. A backup is written to `zotseek.sqlite.v8.bak` before the migration starts.
 
 ### Note Identity (Schema v10)
 
 Schema v10 adds a single nullable column, `chunks.note_key`, holding the stable 8-char Zotero key of the child note a `note` chunk was cut from. It is `NULL` for every other chunk.
 
-The **key** is stored rather than the note's local `Zotero.Item.id`, for the same reason v8 moved items off local IDs: local IDs differ between machines, and keeping them out of `zotseek.sqlite` is what lets the file be copied between installs. The key is resolved to a local ID at click time, via the parent item's library (a child note always lives in its parent's library).
+The **key** is stored rather than the note's local `Zotero.Item.id`, for the same reason v8 moved items off local IDs: local IDs differ between machines, and keeping them out of `zotseek-core.sqlite` is what lets the file be copied between installs. The key is resolved to a local ID at click time, via the parent item's library (a child note always lives in its parent's library).
 
 An existing column was deliberately not reused. `bbox` is TEXT and unused for note chunks, but it is documented as PDF bounding-box coordinates, and overloading it would mislead the next reader.
 
-### PDF Sources (Schema v11)
+### PDF Sources (Schema v33)
 
 `chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
 Full Document extraction uses the first PDF with readable page text. Empty pages

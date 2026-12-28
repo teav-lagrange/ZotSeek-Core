@@ -1,5 +1,5 @@
 import { selfTest, scenario, assertEq, assertTrue, type Scenario } from '../self-test';
-import { SCHEMA_VERSION } from '../../core/vector-store-sqlite';
+import { SCHEMA_OWNER, SCHEMA_VERSION } from '../../core/index-schema';
 
 declare const Zotero: any;
 
@@ -25,6 +25,9 @@ export async function checkCurrentSchema(): Promise<Scenario[]> {
     await scenario('schema_version matches the current store', async () => {
       const version = await Zotero.DB.valueQueryAsync(
         "SELECT value FROM zotseek.metadata WHERE key = 'schema_version'");
+      const owner = await Zotero.DB.valueQueryAsync(
+        "SELECT value FROM zotseek.metadata WHERE key = 'schema_owner'");
+      assertEq(owner, SCHEMA_OWNER, 'metadata.schema_owner');
       assertTrue(version != null && version !== false, 'metadata.schema_version missing');
       assertEq(String(version), String(SCHEMA_VERSION), 'metadata.schema_version');
     }),
@@ -41,5 +44,5 @@ export async function checkCurrentSchema(): Promise<Scenario[]> {
   return checks;
 }
 
-// Keep the original runner ID. The v9 migration checkpoint is tested in sqlite-migrations.test.ts.
+// Keep the original runner ID.
 selfTest.register('task-37b-schema-v9', checkCurrentSchema);
