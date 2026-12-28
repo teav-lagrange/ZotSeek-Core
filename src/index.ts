@@ -866,14 +866,12 @@ class ZotSeekPlugin {
    *                a crash or sleep. Pass undefined for one-off runs.
    */
   private async indexItems(items: any[], scope?: BulkScope, rebuild = false): Promise<void> {
-    if (this.indexing) {
-      this.showAlert(getString('indexing-alreadyInProgress'));
-      return;
+    try {
+      const outcome = await runBulkIndex(this.indexingContext, items, scope, rebuild);
+      if (outcome.status === 'busy') this.showAlert(getString('indexing-alreadyInProgress'));
+    } catch (error: any) {
+      this.showAlert(getString('indexing-failed', { error: error?.message || String(error) }));
     }
-    return indexingEngine.run(() => runBulkIndex({
-      ...this.indexingContext,
-      alert: message => this.showAlert(message),
-    }, items, scope, rebuild));
   }
 
   private async indexItemsSilent(items: any[]): Promise<void> {
@@ -916,6 +914,7 @@ class ZotSeekPlugin {
 
         if (indexNow) {
           await this.indexItems([item]);
+          if (!await this.vectorStore!.isIndexed(item.id)) return;
         } else {
           return;
         }
@@ -1071,7 +1070,7 @@ class ZotSeekPlugin {
   // Public API for other plugins/scripts
   public api = {
     ...searchService,
-    indexItems: (items: any[]) => this.indexItems(items),
+    indexItems: (items: any[]) => runBulkIndex(this.indexingContext, items),
     getStats: () => this.vectorStore?.getStats() ?? Promise.resolve({ totalPapers: 0, indexedPapers: 0, modelId: 'none', lastIndexed: null, storageUsedBytes: 0 }),
     compactDatabase: () => this.compactDatabase(),
     getReclaimableBytes: () => this.vectorStore?.getReclaimableBytes?.() ?? Promise.resolve(0),
