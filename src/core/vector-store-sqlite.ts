@@ -1859,7 +1859,7 @@ export class VectorStoreSQLite {
     await this.ensureInit();
 
     const dbPath = this.getDbPath();
-    const tempPath = dbPath + '.compact';
+    const tempPath = dbPath + '.' + Zotero.Utilities.randomString(16) + '.compact';
 
     // Get size before
     const beforeInfo = await IOUtils.stat(dbPath);
@@ -1880,8 +1880,8 @@ export class VectorStoreSQLite {
       // Replace original with compacted copy
       await IOUtils.move(tempPath, dbPath);
 
-      // Re-attach
-      await this.attachDatabase();
+      // Revalidate ownership and structure before accepting new requests.
+      await this.openIndex(true);
 
       // Get size after
       const afterInfo = await IOUtils.stat(dbPath);
@@ -1897,6 +1897,16 @@ export class VectorStoreSQLite {
     } catch (error: any) {
       // Clean up temp file if it exists
       try { await IOUtils.remove(tempPath); } catch (e) { /* ignore */ }
+      // A failed move still leaves the original in place. Recover before
+      // yielding the writer, including when a deferred deletion is waiting.
+      if (!this.attached) {
+        try { await this.openIndex(true); }
+        catch (recovery) {
+          this.initialized = false;
+          this.invalidateCache();
+          this.logger.error(`Cannot reopen the Core index: ${recovery}`);
+        }
+      }
       this.logger.error(`Compaction failed: ${error?.message || error}`);
       throw error;
     }

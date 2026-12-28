@@ -41,7 +41,7 @@ import {
 import { PluginLifecycle, type PluginInfo } from './plugin-lifecycle';
 import { getIndexStatistics, formatDuration, type IndexStatistics } from './core/index-statistics';
 import { checkAndOfferResume, type BulkScope } from './core/indexing-resume';
-import { runBulkIndex } from './ui/bulk-index-controller';
+import { runBulkIndex, runLibraryIndex } from './ui/bulk-index-controller';
 import { runAutoIndex } from './ui/auto-index-controller';
 import type { IndexingContext } from './ui/indexing-context';
 
@@ -384,6 +384,14 @@ class ZotSeekPlugin {
    * Public method to clear the index (called from preferences pane)
    */
   public async clearIndex(): Promise<void> {
+    if (this.indexing) {
+      this.showAlert(getString('indexing-alreadyInProgress'));
+      return;
+    }
+    return indexingEngine.maintain(() => this.confirmAndClear());
+  }
+
+  private async confirmAndClear(): Promise<void> {
     const Z = getZotero();
 
     const confirmed = Services.prompt.confirm(
@@ -405,7 +413,7 @@ class ZotSeekPlugin {
 
       if (this.vectorStore) {
         progressWindow.updateProgress(getString('indexing-deletingAll'), 50);
-        await indexingEngine.clear(this.vectorStore);
+        await this.vectorStore.clear();
         invalidateItems();
 
         progressWindow.complete(getString('indexing-clearedSuccess'));
@@ -437,17 +445,6 @@ class ZotSeekPlugin {
    * in the confirmed scope are then indexed for the active model.
    */
   public async rebuildIndex(): Promise<void> {
-    const Z = getZotero();
-
-    const confirmed = Services.prompt.confirm(
-      Z?.getMainWindow(),
-      getString('indexing-rebuildConfirmTitle'),
-      getString('indexing-rebuildConfirmMsg')
-    );
-
-    if (!confirmed) return;
-
-    // Resolve the scope and load the model before clearing any data.
     await this.onIndexLibrary(true);
   }
 
@@ -593,13 +590,20 @@ class ZotSeekPlugin {
    */
 
   private async onIndexLibrary(rebuild = false): Promise<void> {
-    if (this.indexing) {
-      this.showAlert(getString('indexing-alreadyInProgress'));
-      return;
+    try {
+      const result = await runLibraryIndex(this.indexingContext, () => this.confirmLibrary(rebuild), rebuild);
+      if (result.status === 'busy') this.showAlert(getString('indexing-alreadyInProgress'));
+    } catch (error: any) {
+      this.showAlert(getString('indexing-failed', { error: error?.message || String(error) }));
     }
+  }
 
+  private async confirmLibrary(rebuild: boolean) {
     const Z = getZotero();
     if (!Z) return;
+    if (rebuild && !Services.prompt.confirm(
+      Z.getMainWindow(), getString('indexing-rebuildConfirmTitle'), getString('indexing-rebuildConfirmMsg')
+    )) return;
 
     const scope = this.getIndexScope();
     const userLibraryID = Z.Libraries.userLibraryID;
@@ -633,7 +637,7 @@ class ZotSeekPlugin {
 
     if (!confirmed) return;
 
-    await this.indexItems(items, bulkScope, rebuild);
+    return { items, scope: bulkScope };
   }
 
   /**
@@ -704,6 +708,10 @@ class ZotSeekPlugin {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
+    return indexingEngine.run(() => this.confirmAndRepair());
+  }
+
+  private async confirmAndRepair(): Promise<void> {
     const Z = getZotero();
     if (!Z) return;
     await this.ensureStoreReady();
@@ -721,7 +729,7 @@ class ZotSeekPlugin {
       getString('repair-confirmMsg', { count, ...(await repairEstimateArgs(this.vectorStore, modelId, count)) })
     );
     if (!confirmed) return;
-    await this.runRepairWithProgress(modelId);
+    await this.repairItems(modelId);
   }
 
   /**
