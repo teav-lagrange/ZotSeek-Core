@@ -340,15 +340,16 @@ zotseek/
 │
 ├── content/                  # Static content (copied to build)
 │   ├── icons/                # Plugin icons (see Icons under Building the Plugin)
-│   └── overlay.xhtml         # UI overlays
+│   ├── preferences-pane.js   # Host load and unload events
+│   ├── preferences.xhtml
+│   ├── searchDialog.css      # Shared by both results dialogs
+│   ├── searchDialogVTable.xhtml
+│   └── similarDocumentsDialog.xhtml
 │
-├── locale/                   # Localization
+├── locale/                   # Fluent messages in en-US and zh-CN
 │   └── en-US/
-│       └── zotseek.dtd
-│
-├── skin/                     # Styles
-│   └── default/
-│       └── styles.css
+│       ├── zotseek.ftl
+│       └── zotseek-menu.ftl
 │
 ├── scripts/                  # Build scripts
 │   └── build.js

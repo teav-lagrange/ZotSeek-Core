@@ -76,6 +76,22 @@ describe('Zotero 11 compatibility guards', () => {
     assert.match(code, /hooks\.onLibraryViewLoad\(/);
   });
 
+  test('both results dialogs use the shared stylesheet and translated Fluent messages', () => {
+    assert.ok(read('content/searchDialog.css').trim());
+    for (const dialog of ['searchDialogVTable', 'similarDocumentsDialog']) {
+      const markup = read(`content/${dialog}.xhtml`);
+      assert.ok(markup.includes('chrome://zotseek/content/searchDialog.css'));
+      assert.ok(markup.includes('rel="localization" href="zotseek.ftl"'));
+      const ids = [...markup.matchAll(/data-l10n-id="([^"]+)"/g)].map(match => match[1]);
+      assert.ok(ids.length > 0);
+      for (const locale of ['en-US', 'zh-CN']) {
+        const messages = read(`locale/${locale}/zotseek.ftl`);
+        const keys = new Set([...messages.matchAll(/^([\w-]+)\s*=/gm)].map(match => match[1]));
+        assert.deepEqual(ids.filter(id => !keys.has(id)), [], `${dialog} in ${locale}`);
+      }
+    }
+  });
+
   test('no markup carries an inline script or event handler', () => {
     const offenders: string[] = [];
     for (const file of [...walk('content', '.xhtml'), ...walk('content', '.html')]) {

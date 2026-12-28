@@ -16,7 +16,17 @@ if (!fs.existsSync(buildDir)) {
 
 // Copy static files
 function copyStaticFiles() {
-  const staticDirs = ['content', 'locale', 'skin'];
+  // A build can reuse a previous checkout's output. Drop only the retired
+  // assets so a subsequent archive of build/ cannot ship those copies again.
+  const retired = [
+    'content/overlay.xhtml', 'content/icons/.gitkeep', 'skin/default/styles.css',
+    'locale/en-US/zotseek.dtd', 'locale/en-US/searchDialog.dtd',
+    'locale/zh-CN/zotseek.dtd', 'locale/zh-CN/searchDialog.dtd',
+  ];
+  for (const file of retired) {
+    fs.rmSync(path.join(buildDir, file), { force: true });
+  }
+  const staticDirs = ['content', 'locale'];
 
   for (const dir of staticDirs) {
     const srcPath = path.resolve(__dirname, '..', dir);
