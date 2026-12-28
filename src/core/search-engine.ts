@@ -9,7 +9,7 @@
 
 import { Logger } from '../utils/logger';
 import { IVectorStore, getVectorStore } from './storage-factory';
-import { VectorStoreSQLite, TextSourceType } from './vector-store-sqlite';
+import type { TextSourceType } from './text-source-type';
 import { EmbeddingPipeline, embeddingPipeline } from './embedding-pipeline';
 import { identityFromItem } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
@@ -602,14 +602,14 @@ export class SearchEngine {
     if (!terms || terms.length === 0 || candidates.length === 0) return undefined;
 
     const store = this.getStore();
-    if (typeof (store as VectorStoreSQLite).getChunkTextsContaining !== 'function') return undefined;
+    if (typeof store.getChunkTextsContaining !== 'function') return undefined;
 
     const itemPks = Array.from(new Set(candidates.map(c => c.itemPk).filter(pk => pk !== undefined)));
     if (itemPks.length === 0) return undefined;
 
     let texts: Map<string, string>;
     try {
-      texts = await (store as VectorStoreSQLite).getChunkTextsContaining(itemPks, terms);
+      texts = await store.getChunkTextsContaining(itemPks, terms);
     } catch (e) {
       this.logger.debug(`countTermHits failed (non-fatal): ${e}`);
       return undefined;
@@ -632,9 +632,9 @@ export class SearchEngine {
   ): Promise<Map<string, string>> {
     if (pairs.length === 0) return new Map();
     const store = this.getStore();
-    if (typeof (store as VectorStoreSQLite).getChunkTexts !== 'function') return new Map();
+    if (typeof store.getChunkTexts !== 'function') return new Map();
     try {
-      return await trackSearch(() => (store as VectorStoreSQLite).getChunkTexts(pairs));
+      return await trackSearch(() => store.getChunkTexts(pairs));
     } catch (e) {
       this.logger.debug(`fetchChunkTexts failed (non-fatal): ${e}`);
       return new Map();
@@ -650,7 +650,7 @@ export class SearchEngine {
     if (results.length === 0) return;
 
     const store = this.getStore();
-    if (typeof (store as VectorStoreSQLite).getChunkTexts !== 'function') return;
+    if (typeof store.getChunkTexts !== 'function') return;
 
     const pairs = results
       .map(r => ({ itemPk: r.itemPk, chunkIndex: r.matchedChunkIndex }))
@@ -658,7 +658,7 @@ export class SearchEngine {
     if (pairs.length === 0) return;
 
     try {
-      const texts = await (store as VectorStoreSQLite).getChunkTexts(pairs);
+      const texts = await store.getChunkTexts(pairs);
       for (const r of results) {
         if (r.matchedChunkIndex === undefined) continue;
         const text = texts.get(`${r.itemPk}:${r.matchedChunkIndex}`);

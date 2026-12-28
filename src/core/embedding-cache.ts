@@ -10,7 +10,7 @@
  * and protects against overlapping plugin lifetimes during a reload.
  */
 
-import type { TextSourceType } from './vector-store-sqlite';
+import type { TextSourceType } from './text-source-type';
 
 export interface CachedEmbedding {
   itemPk: number;

@@ -5,7 +5,7 @@
  * Reference: https://windingwind.github.io/doc-for-zotero-plugin-dev/main/item-operations.html
  */
 
-import { TextSourceType } from '../core/vector-store-sqlite';
+import type { TextSourceType } from '../core/text-source-type';
 import { itemDate, itemTitle } from './item-metadata';
 
 declare const Zotero: any;

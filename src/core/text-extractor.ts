@@ -22,7 +22,7 @@ import {
 import { noteHtmlToText } from '../utils/note-text';
 import { itemTitle } from '../utils/item-metadata';
 import { identityFromItem } from './identity-resolver';
-import { TextSourceType } from './vector-store-sqlite';
+import type { TextSourceType } from './text-source-type';
 
 declare const Zotero: any;
 

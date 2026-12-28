@@ -15,7 +15,7 @@
 import { Logger } from '../utils/logger';
 import { SearchEngine, SearchResult } from './search-engine';
 import { SearchIndexError } from './embedding-cache';
-import { TextSourceType } from './vector-store-sqlite';
+import type { TextSourceType } from './text-source-type';
 import { ChunkMatch, keywordTerms } from './keyword-backfill';
 import { KeywordMatchFacts, resolveKeywordMatches } from './keyword-parents';
 import {

@@ -551,7 +551,7 @@ class ZotSeekPlugin {
     }
     if (!this.vectorStore?.isReady?.()) return;
 
-    const reclaimable = Number(await (this.vectorStore as any).getReclaimableBytes?.()) || 0;
+    const reclaimable = Number(await this.vectorStore.getReclaimableBytes?.()) || 0;
     if (reclaimable < IDLE_COMPACT_MIN_BYTES) {
       this.logger.debug(`Idle compaction skipped: only ${reclaimable} bytes reclaimable`);
       return;
@@ -735,7 +735,7 @@ class ZotSeekPlugin {
           _extraData: any
         ) => {
           if (type === 'group') {
-            if (event === 'delete') (this.vectorStore as any)?.invalidateCache();
+            if (event === 'delete') this.vectorStore?.invalidateCache();
             return;
           }
           if (event !== 'delete' && event !== 'trash') return;
@@ -2227,7 +2227,7 @@ class ZotSeekPlugin {
     indexItems: (items: any[]) => this.indexItems(items),
     getStats: () => this.vectorStore?.getStats() ?? Promise.resolve({ totalPapers: 0, indexedPapers: 0, modelId: 'none', lastIndexed: null, storageUsedBytes: 0 }),
     compactDatabase: () => this.compactDatabase(),
-    getReclaimableBytes: () => (this.vectorStore as any)?.getReclaimableBytes?.() ?? Promise.resolve(0),
+    getReclaimableBytes: () => this.vectorStore?.getReclaimableBytes?.() ?? Promise.resolve(0),
     isReady: () => this.initialized && embeddingPipeline.isReady(),
     reindexForActiveModel: () => this.reindexForActiveModel(),
   };
