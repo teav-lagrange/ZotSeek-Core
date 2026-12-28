@@ -10,7 +10,7 @@ import type { SearchAPI } from '../core/search-service';
 import type { SearchResult } from '../core/search-engine';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
-import { itemDate, itemTitle } from '../utils/item-metadata';
+import { itemTitle } from '../utils/item-metadata';
 import { getString } from '../utils/locale';
 import { exportItemsToNewCollection } from './collection-export';
 
@@ -18,7 +18,6 @@ class SimilarDocumentsDialog {
   private logger: Logger;
   private resultsTable: SearchResultsTable | null = null;
   private results: SearchResult[] = [];
-  private enrichedData: Map<number, any> = new Map();
   private sourceItemId: number | null = null;
   private sourceTitle: string | null = null;
 
@@ -160,11 +159,7 @@ class SimilarDocumentsDialog {
       // Store results
       this.results = results;
 
-      // Enrich results with Zotero metadata
-      await this.enrichResults();
-
-      // Update table
-      await this.resultsTable?.setResults(this.results, this.enrichedData);
+      await this.resultsTable?.setResults(this.results);
 
       // Update status
       this.setStatus(getString('similar-found', { count: results.length }), 'success');
@@ -185,90 +180,6 @@ class SimilarDocumentsDialog {
         this.logger.error('Error stack:', error.stack);
       }
     }
-  }
-
-  /**
-   * Enrich search results with Zotero metadata
-   */
-  private async enrichResults(): Promise<void> {
-    const Z = getZotero();
-    if (!Z) return;
-
-    this.enrichedData.clear();
-    
-    for (const result of this.results) {
-      const localId = result.itemId;
-      if (localId === undefined) {
-        // Orphan: item not in current Zotero library, skip enrichment.
-        this.logger.debug(`Skipping enrichment for orphan result (${result.libraryKey}, ${result.itemKey})`);
-        continue;
-      }
-      try {
-        const item = await Z.Items.getAsync(localId);
-        if (item) {
-          const enriched: any = {
-            title: itemTitle(item) || result.title || 'Untitled',
-            authors: [],
-            year: undefined,
-          };
-
-          // Get year from date field
-          const dateStr = itemDate(item);
-          if (dateStr) {
-            const yearMatch = dateStr.match(/\d{4}/);
-            if (yearMatch) {
-              enriched.year = parseInt(yearMatch[0]);
-            }
-          }
-
-          // Get authors
-          const creators = item.getCreators();
-          this.logger.debug(`Item ${localId} has ${creators.length} creators`);
-
-          enriched.authors = creators
-            .filter((c: any) => c.creatorType === 'author' || c.creatorType === 1)
-            .map((c: any) => {
-              if (c.lastName && c.firstName) {
-                return `${c.lastName}, ${c.firstName.charAt(0)}.`;
-              } else if (c.lastName) {
-                return c.lastName;
-              } else if (c.name) {
-                return c.name;
-              } else {
-                return '';
-              }
-            })
-            .filter((name: string) => name);
-
-          // Fallback for authors
-          if (enriched.authors.length === 0) {
-            try {
-              const firstCreator = item.getCreator(0);
-              if (firstCreator && firstCreator.lastName) {
-                const name = firstCreator.firstName
-                  ? `${firstCreator.lastName}, ${firstCreator.firstName.charAt(0)}.`
-                  : firstCreator.lastName;
-                enriched.authors = [name];
-              }
-            } catch (e) {
-              this.logger.debug(`No creators for item ${localId}`);
-            }
-          }
-
-          this.logger.debug(`Item ${localId} authors: ${enriched.authors.join(', ')}`);
-          this.enrichedData.set(localId, enriched);
-
-          // Also update the result object
-          result.authors = enriched.authors;
-          result.year = enriched.year;
-        }
-      } catch (e) {
-        this.logger.warn(`Failed to get metadata for item ${localId}:`, e);
-      }
-    }
-
-    // Re-render table with enriched data
-    await this.resultsTable?.render();
   }
 
   /**
@@ -442,7 +353,6 @@ class SimilarDocumentsDialog {
     this.resultsTable?.destroy();
     this.resultsTable = null;
     this.results = [];
-    this.enrichedData.clear();
     this.sourceItemId = null;
     this.sourceTitle = null;
     this.logger.debug('Dialog cleaned up');

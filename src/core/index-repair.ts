@@ -1,8 +1,9 @@
+import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine, PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from './indexing-engine';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
 import { hasExcludeTag, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
-import { identityFromItem, localItemIDFromIdentity } from './identity-resolver';
+import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks } from './text-extractor';
 import {
   DOCUMENT_TEXT_SOURCES, canRunRepair, inferIndexedMode, shouldIncludeNotes, repairReasons,
@@ -50,8 +51,10 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
   let items: any[];
   if (ctx.items) {
     items = ctx.items;
+    await waitForLibraryItems(items.map(item => item?.libraryID));
   } else {
     const identities = await store.listIndexedIdentities(modelId);
+    await waitForLibraryItems(identities.map(id => localLibraryIDFromKey(id.libraryKey)));
     items = identities.map((identity) => {
       const id = localItemIDFromIdentity(identity);
       return id != null ? Zotero.Items.get(id) || null : null;

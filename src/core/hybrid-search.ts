@@ -1,3 +1,4 @@
+import { waitForLibraryItems } from '../utils/library-items';
 import { nativeLog } from '../utils/logger';
 /**
  * Hybrid Search - Combines semantic search with Zotero keyword search
@@ -562,6 +563,7 @@ export class HybridSearchEngine {
       // Use Zotero's quick search
       const search = new Zotero.Search();
       search.libraryID = opts.libraryId || Zotero.Libraries.userLibraryID;
+      await waitForLibraryItems([search.libraryID]);
 
       // Add collection constraint if specified
       if (opts.collectionId) {

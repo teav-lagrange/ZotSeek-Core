@@ -1,3 +1,4 @@
+import { waitForLibraryItems } from '../utils/library-items';
 import { nativeLog } from '../utils/logger';
 /**
  * Auto-Index Manager
@@ -224,6 +225,7 @@ export class AutoIndexManager {
           // a net change of nothing, which every user on the default setting
           // would be paying.
           if (!isNoteIndexingEnabled()) continue;
+          await waitForLibraryItems([item.libraryID]);
           const parent = await Zotero.Items.getAsync(item.parentID as number);
           if (parent && !parent.deleted && this.shouldProcess(parent)) {
             const verb = event === 'trash' ? 'Note trashed on' : event === 'modify' ? 'Note edited on' : 'Note added on';
@@ -239,6 +241,7 @@ export class AutoIndexManager {
         // for notes, and Zotero fires 'modify' for many ids at once during sync
         // or bulk metadata edits, which would otherwise serialize a 2s delay
         // per touched item inside this loop.
+        if (event === 'add') await waitForLibraryItems([item.libraryID]);
         if (event === 'add' && this.shouldProcess(item)) {
           this.logger.info(`New item detected: ${item.id}`);
           // Small delay to let attachments arrive

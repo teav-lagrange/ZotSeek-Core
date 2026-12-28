@@ -1,3 +1,4 @@
+import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from '../core/indexing-engine';
 import { getActiveModelId } from '../core/model-registry';
 import { getIndexingMode } from '../utils/chunker';
@@ -53,6 +54,7 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
   const Z = getZotero();
   const modelId = getActiveModelId();
   ctx.logger.info(`Auto-indexing ${items.length} items...`);
+  await waitForLibraryItems(items.map(item => item?.libraryID));
   const { progressWin, itemRow } = showProgress(Z, items);
   try {
     const store = await ctx.ready();

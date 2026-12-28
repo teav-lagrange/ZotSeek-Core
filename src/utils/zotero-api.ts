@@ -6,6 +6,7 @@
  */
 
 import type { TextSourceType } from '../core/text-source-type';
+import { waitForLibraryItems } from './library-items';
 import { itemDate, itemTitle } from './item-metadata';
 
 declare const Zotero: any;
@@ -83,6 +84,7 @@ export class ZoteroAPI {
     try {
       const s = new Zotero.Search();
       s.libraryID = libraryId || Zotero.Libraries.userLibraryID;
+      await waitForLibraryItems([s.libraryID]);
       s.addCondition('collectionID', 'is', collectionId);
       s.addCondition('recursive', 'true');  // Include subcollections
       s.addCondition('itemType', 'isNot', 'attachment');
@@ -98,7 +100,7 @@ export class ZoteroAPI {
       return Zotero.Items.getAsync(itemIDs);
     } catch (error) {
       logger.debug(`Failed to get collection items: ${error}`);
-      return [];
+      throw error;
     }
   }
 
@@ -109,6 +111,7 @@ export class ZoteroAPI {
     try {
       const s = new Zotero.Search();
       s.libraryID = libraryId || Zotero.Libraries.userLibraryID;
+      await waitForLibraryItems([s.libraryID]);
       s.addCondition('itemType', 'isNot', 'attachment');
       s.addCondition('itemType', 'isNot', 'note');
 
@@ -122,7 +125,7 @@ export class ZoteroAPI {
       return Zotero.Items.getAsync(itemIDs);
     } catch (error) {
       logger.debug(`Failed to get library items: ${error}`);
-      return [];
+      throw error;
     }
   }
 
@@ -142,7 +145,7 @@ export class ZoteroAPI {
         }));
     } catch (error) {
       logger.debug(`Failed to get all libraries: ${error}`);
-      return [];
+      throw error;
     }
   }
 
@@ -153,13 +156,10 @@ export class ZoteroAPI {
     const libraries = this.getAllLibraries();
     const allItems: ZoteroItem[] = [];
     for (const lib of libraries) {
-      try {
-        const items = await this.getLibraryItems(lib.libraryID);
-        logger.debug(`Got ${items.length} items from library ${lib.libraryID} (${lib.libraryType})`);
-        allItems.push(...items);
-      } catch (error) {
-        logger.debug(`Failed to get items for library ${lib.libraryID}: ${error}`);
-      }
+      // Abort an incomplete scope before a rebuild can clear the index.
+      const items = await this.getLibraryItems(lib.libraryID);
+      logger.debug(`Got ${items.length} items from library ${lib.libraryID} (${lib.libraryType})`);
+      allItems.push(...items);
     }
     return allItems;
   }

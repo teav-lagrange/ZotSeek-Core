@@ -1,7 +1,8 @@
+import { waitForLibraryItems } from '../utils/library-items';
 import { nativeLog } from '../utils/logger';
 import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
-import { identityFromItem, localItemIDFromIdentity } from './identity-resolver';
+import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
 import { filterReindexTargets, hasExcludeTag } from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
@@ -152,6 +153,7 @@ export class IndexingEngine {
   }
 
   async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model') {
+    await waitForLibraryItems(items.map(item => item?.libraryID));
     const targets: any[] = [];
     const identities: Array<{ libraryKey: string; itemKey: string }> = [];
     const seen = new Set<number>();
@@ -174,6 +176,7 @@ export class IndexingEngine {
 
   async missingCoverage(store: IVectorStore, modelId: string) {
     const missing = await store.getItemsMissingModel(modelId);
+    await waitForLibraryItems(missing.map(id => localLibraryIDFromKey(id.libraryKey)));
     const items = missing.map(identity => {
       const id = localItemIDFromIdentity(identity);
       return id == null ? null : Zotero.Items.get(id);

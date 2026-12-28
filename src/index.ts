@@ -540,11 +540,16 @@ class ZotSeekPlugin {
       return;
     }
 
-    const items = await collectCollectionItems(
-      this.zoteroAPI,
-      collections.map((c: any) => ({ libraryId: c.libraryID, collectionId: c.id })),
-    );
-
+    let items: any[];
+    try {
+      items = await collectCollectionItems(
+        this.zoteroAPI,
+        collections.map((c: any) => ({ libraryId: c.libraryID, collectionId: c.id })),
+      );
+    } catch (error) {
+      this.showAlert(getString('indexing-failed', { error: String(error) }));
+      return;
+    }
     if (items.length === 0) {
       this.showAlert(collections.length === 1
         ? getString('indexing-emptyCollection', { name: collections[0].name })
@@ -601,16 +606,21 @@ class ZotSeekPlugin {
     let items: any[];
     let bulkScope: BulkScope;
     let scopeLabel: string;
-    if (scope === 'all') {
-      this.logger.info('Indexing all libraries');
-      items = await this.zoteroAPI.getAllLibraryItems();
-      bulkScope = { type: 'all-libraries' };
-      scopeLabel = getString('indexing-scopeAll');
-    } else {
-      this.logger.info('Indexing user library only');
-      items = await this.zoteroAPI.getLibraryItems(userLibraryID);
-      bulkScope = { type: 'library', libraryId: userLibraryID };
-      scopeLabel = getString('indexing-scopeUser');
+    try {
+      if (scope === 'all') {
+        this.logger.info('Indexing all libraries');
+        items = await this.zoteroAPI.getAllLibraryItems();
+        bulkScope = { type: 'all-libraries' };
+        scopeLabel = getString('indexing-scopeAll');
+      } else {
+        this.logger.info('Indexing user library only');
+        items = await this.zoteroAPI.getLibraryItems(userLibraryID);
+        bulkScope = { type: 'library', libraryId: userLibraryID };
+        scopeLabel = getString('indexing-scopeUser');
+      }
+    } catch (error) {
+      this.showAlert(getString('indexing-failed', { error: String(error) }));
+      return;
     }
     this.logger.info(`Found ${items.length} items to index`);
 

@@ -7,11 +7,13 @@
  * - This ensures that matching any part of a document ranks it highly
  */
 
-import { Logger } from '../utils/logger';
+import { Logger, nativeLog } from '../utils/logger';
 import { IVectorStore, getVectorStore } from './storage-factory';
 import type { TextSourceType } from './text-source-type';
 import { EmbeddingPipeline, embeddingPipeline } from './embedding-pipeline';
-import { identityFromItem } from './identity-resolver';
+import { identityFromItem, localLibraryIDFromKey } from './identity-resolver';
+import { itemDate, itemTitle } from '../utils/item-metadata';
+import { waitForLibraryItems } from '../utils/library-items';
 import { getActiveModelId } from './model-registry';
 import { bestChunkPerItem, ChunkMatch, countMatchingTerms } from './keyword-backfill';
 import { trackSearch } from './search-activity';
@@ -19,6 +21,31 @@ import { simdShortlist } from './similarity-simd';
 import { SearchIndexError, type CachedEmbedding } from './embedding-cache';
 
 declare const Zotero: any;
+
+/** Load only the libraries represented in the top results. Read live metadata
+ * in the shared service so Similar Documents and API callers agree. */
+async function loadResultMetadata(rows: SearchResult[]): Promise<void> {
+  const keys = new Set(rows.filter(r => (r.itemId ?? -1) > 0).map(r => r.libraryKey));
+  await waitForLibraryItems([...keys].map(localLibraryIDFromKey));
+  for (const row of rows) {
+    if (!row.itemId || row.itemId < 0) continue;
+    try {
+      const item = Zotero.Items.get?.(row.itemId);
+      if (!item || item.key !== row.itemKey) continue;
+      row.title = itemTitle(item) || row.title;
+      const year = itemDate(item)?.match(/\d{4}/);
+      if (year) row.year = Number(year[0]);
+      const creators = item.getCreators() || [];
+      const authors = creators.filter((c: any) =>
+        c.creatorType === 'author' || c.creatorType === 1 || c.creatorTypeID === 1);
+      row.authors = (authors.length ? authors : creators.slice(0, 1)).map((c: any) =>
+        c.lastName && c.firstName ? `${c.lastName}, ${c.firstName.charAt(0)}.` : c.lastName || c.name || ''
+      ).filter(Boolean);
+    } catch (error) {
+      nativeLog.debug(`Search metadata unavailable for item ${row.itemId}: ${error}`);
+    }
+  }
+}
 
 function indexRevision(): number {
   return Zotero.zotseekIndexGeneration?.value ?? 0;
@@ -223,6 +250,7 @@ export class SearchEngine {
     // bloating RAM on large libraries.
     checkRevision(revision);
     await this.populateChunkText(topResults);
+    await loadResultMetadata(topResults);
     checkRevision(revision);
 
     const searchTime = Date.now() - startTime;
@@ -393,6 +421,7 @@ export class SearchEngine {
     results.sort((a, b) => b.similarity - a.similarity);
     const topResults = results.slice(0, opts.topK);
 
+    await loadResultMetadata(topResults);
     checkRevision(revision);
     this.logger.info(`Found ${topResults.length} similar papers`);
 
