@@ -145,7 +145,7 @@ const buildOptions = {
   format: 'iife',
   // No globalName - we attach to Zotero directly in the script
   platform: 'browser',
-  target: ['firefox128'],  // Zotero 8 uses Firefox 128+ ESR
+  target: ['firefox153'],  // Zotero 11
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   banner: {
@@ -168,7 +168,7 @@ const workerBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/embedding-worker.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   banner: {
@@ -188,7 +188,7 @@ const searchDialogBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/search-dialog-vtable.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
@@ -205,7 +205,7 @@ const similarDocsBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/similar-documents-dialog.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
@@ -222,7 +222,7 @@ const collectionExportDialogBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/collection-export-dialog.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {

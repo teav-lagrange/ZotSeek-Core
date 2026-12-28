@@ -19,14 +19,14 @@ function pane(...keys: string[]) {
   return { elements, doc, window: { document: doc } as Window };
 }
 
-test('index controls preserve preference keys, clamp delays and disable unavailable idle maintenance', () => {
+test('index controls preserve preference keys, clamp delays and keep automatic compaction available', () => {
   const z = installZoteroStub({ 'zotseek.minSimilarityPercent': 55 });
   const { doc, elements } = pane('pref-minSimilarity', 'pref-autoCompact', 'pref-autoIndexDelay',
     'pref-noteIndexDelay', 'autoindex-delay-row', 'noteindex-delay-row', 'pref-indexNotes', 'pref-excludeTag');
   const index = new IndexPreferences(doc, logger);
   index.init();
   index.bind(new PreferenceEvents(), () => {});
-  assert.equal(elements['pref-autoCompact'].disabled, true);
+  assert.equal(elements['pref-autoCompact'].checked, true);
   assert.equal(elements['pref-minSimilarity'].value, '55');
   assert.equal(elements['pref-noteIndexDelay'].disabled, true);
   for (const [key, input, expected] of [['noteIndexDelay', '309', 300], ['autoIndexDelay', 'bad', 1],

@@ -104,41 +104,6 @@ export class VectorStoreSQLite {
   }
 
   /**
-   * Zotero 8 DB wrapper workaround:
-   * - `queryAsync()` can return []/undefined for some SELECTs even when rows exist.
-   * - `columnQueryAsync()` is often more reliable for simple one-column result sets.
-   */
-  private async getItemIdsSafe(whereSql = '', params: any[] = []): Promise<number[]> {
-    await this.ensureInit();
-
-    const sql = `
-      SELECT item_id
-      FROM ${DB_NAME}.items
-      ${whereSql}
-      ORDER BY item_id
-    `;
-
-    try {
-      if (Zotero.DB.columnQueryAsync) {
-        const ids = await Zotero.DB.columnQueryAsync(sql, params);
-        return (ids || []).map((v: any) => Number(v)).filter((n: number) => Number.isFinite(n));
-      }
-    } catch (e) {
-      // Expected on some Zotero builds; we'll fall back to queryAsync below.
-      this.logger.debug(`getItemIdsSafe(): columnQueryAsync failed: ${e}`);
-    }
-
-    try {
-      const rows = await Zotero.DB.queryAsync(sql, params);
-      if (!rows || rows.length === 0) return [];
-      return rows.map((r: any) => Number(r.item_id)).filter((n: number) => Number.isFinite(n));
-    } catch (e) {
-      this.logger.debug(`getItemIdsSafe(): queryAsync failed: ${e}`);
-      return [];
-    }
-  }
-
-  /**
    * Initialize the SQLite database
    * - Attaches separate database file to Zotero's connection
    * - Migrates data from old schema if needed
@@ -202,7 +167,7 @@ export class VectorStoreSQLite {
       this.initialized = true;
       this.logger.info('SQLite store initialized successfully');
 
-      // Zotero 10 lets us learn about connection recycling instead of
+      // Listen for connection recycling instead of
       // discovering it through a failed query (see registerReattachHook).
       this.registerReattachHook();
 
@@ -270,7 +235,7 @@ export class VectorStoreSQLite {
    * when it proceeds, an offline backup, a corruption or lock recovery -- and
    * each one silently drops every ATTACHed database (issue #35).
    *
-   * Zotero 10 adds a periodic path: an idle observer at 300s runs backup and
+   * Zotero runs idle maintenance including backup and
    * vacuum. Note that neither recycles the connection on most passes. The
    * backup is taken with `online: true`, which copies through the live
    * connection without closing it, and `vacuum()` returns early unless it has
@@ -283,10 +248,6 @@ export class VectorStoreSQLite {
    * something has already failed. This restores the ATTACH before anything
    * observes it missing, whenever a recycle happens.
    *
-   * `Zotero.DB.onConnect` landed in 9.0.4 and is absent on Zotero 8, which is
-   * still within our supported range, so it is feature-detected and the
-   * ensureInit() check stays as the fallback there.
-   *
    * The callback must never throw: Zotero invokes it from inside
    * _getConnectionAsync(), before the connection is handed out, so an escaping
    * error would poison every subsequent reconnect. Re-entrancy is safe --
@@ -295,11 +256,6 @@ export class VectorStoreSQLite {
    */
   private registerReattachHook(): void {
     if (this.onConnectRegistered) return;
-    if (typeof Zotero.DB?.onConnect !== 'function') {
-      this.logger.debug('Zotero.DB.onConnect unavailable; relying on the ensureInit() liveness check');
-      return;
-    }
-
     Zotero.DB.onConnect(() => this.recoverAttachment());
 
     this.onConnectRegistered = true;
@@ -1655,8 +1611,6 @@ export class VectorStoreSQLite {
    * Resolve (library_key, item_key) to an existing item_pk, or create a new
    * row in items if absent. Updates item-level metadata on UPSERT.
    *
-   * Uses a manual "SELECT then INSERT" pattern because the version of SQLite
-   * bundled with Zotero 8 doesn't reliably support RETURNING.
    */
   private async getOrCreateItemPk(meta: {
     libraryKey: string;
@@ -2083,7 +2037,7 @@ export class VectorStoreSQLite {
     return this.deleteChunksForItem(id.libraryKey, id.itemKey, modelId);
   }
 
-  /** Read related columns in one statement, including on Zotero 8. */
+  /** Read related columns in one statement together. */
   private async readRows(
     sql: string, params: (number | string)[], visit: (column: (index: number) => any) => void,
   ): Promise<void> {
@@ -2448,7 +2402,7 @@ export class VectorStoreSQLite {
         cursor += ` AND (${key}) > (?, ?, ?)`;
         bindings.push(last.itemPk, last.chunkIndex, last.modelId);
       }
-      // onRow keeps columns together even on Zotero 8, where the normal
+      // onRow keeps columns together when the normal
       // multi-column result array may be empty.
       await Zotero.DB.queryAsync(
         `SELECT c.item_pk, i.library_key, i.item_key, i.title, c.chunk_index, c.text_source,
@@ -2768,7 +2722,6 @@ export class VectorStoreSQLite {
 
   /**
    * Get store statistics
-   * Uses robust fallbacks for Zotero 8 DB wrapper quirks
    */
   async getStats(): Promise<VectorStoreStats> {
     await this.ensureInit();

@@ -7,7 +7,7 @@
 // Access Zotero through the global context set by bootstrap
 declare const _globalThis: any;
 declare const Zotero: any;
-declare const Services: any;  // Zotero 8 global Services object
+declare const Services: any;
 
 // Import core modules
 import { getVectorStore, IVectorStore } from './core/storage-factory';
@@ -771,14 +771,7 @@ class ZotSeekPlugin {
     const Z = getZotero();
     if (!Z) return;
 
-    // Get the selected collections using ZoteroPane. Zotero 10 removed the
-    // singular getter in favour of a plural one for multi-collection selection;
-    // the old name still exists but throws, so feature-detect the new one and
-    // fall back for Zotero 8/9, where only one collection can be selected.
-    const ZoteroPane = Z.getActiveZoteroPane();
-    const collections: any[] = typeof ZoteroPane?.getSelectedCollections === 'function'
-      ? (ZoteroPane.getSelectedCollections() || [])
-      : [ZoteroPane?.getSelectedCollection()].filter(Boolean);
+    const collections: any[] = Z.getActiveZoteroPane()?.getSelectedCollections() ?? [];
 
     if (collections.length === 0) {
       this.showAlert(getString('indexing-selectCollection'));
@@ -1150,7 +1143,6 @@ class ZotSeekPlugin {
       this.logger.debug(`isIndexed result: ${isIndexed}`);
 
       if (!isIndexed) {
-        // Use Services.prompt for Zotero 8 compatibility
         const indexNow = Services.prompt.confirm(
           Z.getMainWindow(),
           'ZotSeek - Item Not Indexed',

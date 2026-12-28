@@ -80,7 +80,7 @@ export class ItemTreeIndexColumn {
         pluginID: 'zotseek@zotero.org',
         dataProvider: (item: any, _dataKey: string) => this.getCellText(item),
         zoteroPersist: ['width', 'hidden', 'sortDirection'],
-        // Zotero 9 expects width as a string (e.g. "40"), not a number.
+        // Zotero expects a string width.
         width: '40',
         staticWidth: true,
         // Show the column in the main library view by default. Users can hide

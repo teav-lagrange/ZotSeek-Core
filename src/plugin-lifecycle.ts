@@ -190,7 +190,7 @@ export class PluginLifecycle {
       'zotseek.embeddingModel': 'nomic-embed-text-v1.5',
       'zotseek.indexScope': 'user', // 'user' (My Library) or 'all' (all libraries)
       'zotseek.serverModels': '[]', // JSON array of server-backed model entries (issue #42)
-      'zotseek.autoCompact': true, // Reclaim space in zotseek.sqlite during Zotero's idle maintenance (Zotero 10+)
+      'zotseek.autoCompact': true, // Reclaim space in zotseek.sqlite during Zotero's idle maintenance
       'zotseek.indexNotes': false,      // Index child note text with the parent item (issue #50)
       'zotseek.noteIndexDelay': 60,     // Quiet period in seconds before re-indexing after a note edit
       'zotseek.searchHistory': '[]',    // JSON array of the last 10 queries run in the search dialog, newest first
@@ -243,15 +243,10 @@ export class PluginLifecycle {
     }
   }
 
-  /** Use the host idle hook where available. Older Zotero versions still support manual compaction. */
+  /** The callback becomes inert when the plugin stops. */
   private registerIdleCompaction(): void {
     if (this.idleRegistered) return;
     const Z = getZotero();
-    if (typeof Z?.DB?.onIdle !== 'function') {
-      this.logger.debug('Zotero.DB.onIdle unavailable; automatic compaction disabled');
-      return;
-    }
-
     Z.DB.onIdle(async () => {
       if (!this.active) return;
       try {

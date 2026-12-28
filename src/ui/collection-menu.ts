@@ -16,25 +16,10 @@ export interface CollectionTreeRowLike {
 
 export interface CollectionPaneLike {
   getCollectionTreeRows?: () => CollectionTreeRowLike[] | null | undefined;
-  getCollectionTreeRow?: () => CollectionTreeRowLike | null | undefined;
 }
 
-/**
- * Rows currently selected in the collection pane. Zotero 10 added multi-row
- * selection and turned the singular getter into a stub that throws, so the
- * plural name is feature-detected first and the singular one is only a
- * Zotero 8/9 fallback.
- */
 export function getSelectedCollectionTreeRows(pane: CollectionPaneLike | null | undefined): CollectionTreeRowLike[] {
-  if (!pane) return [];
-  if (typeof pane.getCollectionTreeRows === 'function') {
-    return pane.getCollectionTreeRows() || [];
-  }
-  if (typeof pane.getCollectionTreeRow === 'function') {
-    const row = pane.getCollectionTreeRow();
-    return row ? [row] : [];
-  }
-  return [];
+  return pane?.getCollectionTreeRows?.() ?? [];
 }
 
 /**

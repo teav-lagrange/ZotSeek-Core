@@ -4,7 +4,7 @@
 
 Find similar papers by **meaning**, not just keywords. 100% local, no data leaves your machine. Now with a built-in **MCP server** for AI agents.
 
-> **Status:** ✅ Stable release · Zotero 8, 9, 10 & 11 · Transformers.js running locally
+> **ZotSeek-Core** · Beta · Requires Zotero 11.0 or later in the 11.x series
 >
 > **New:** 🤖 **MCP server built in** — Claude Code, Codex, and any MCP client can search your library and cite papers with links that open straight to the matched PDF page. Fully local, read-only, opt-in. [Set it up in one line →](docs/MCP.md)
 >
@@ -609,9 +609,9 @@ These are third-party projects, maintained by their authors and released under t
 
 ### For Users
 
-**Requirements:** Zotero 8.0 or newer (Zotero 9, 10 and 11 supported).
+**Zotero 11.0 is the minimum supported version.** Newer major versions require separate validation.
 
-1. Download the latest `zotseek-X.Y.Z.xpi` from the [Releases page](https://github.com/introfini/ZotSeek/releases/latest).
+1. Download the latest `zotseek-X.Y.Z.xpi` from the [Releases page](https://github.com/teav-lagrange/ZotSeek-Core/releases/latest).
 2. In Zotero, open **Tools → Plugins**.
 3. Click the gear icon (⚙️) in the top-right and choose **Install Plugin From File…**
 4. Select the downloaded `.xpi` file.
@@ -626,7 +626,7 @@ After installation, ZotSeek is ready to use — open **Zotero → Settings → Z
 ```bash
 # Clone the repository
 git clone https://github.com/introfini/ZotSeek
-cd zotseek
+cd ZotSeek-Core
 
 # Install dependencies (includes zotero-plugin-toolkit for stable progress windows)
 npm install
@@ -656,7 +656,7 @@ The interactive release script bumps the version, syncs `manifest.json` and `upd
 ### Index Your Library
 
 1. Right-click on a collection → **ZotSeek → "Index Current Collection"**. Subcollections
-   are included. On Zotero 10 you can select several collections first and index them in
+   are included. You can select several collections first and index them in
    one pass; items filed in more than one of them are indexed once. The same command is
    also in the ZotSeek submenu you get by right-clicking a paper, where it indexes the
    collection selected on the left.
@@ -668,9 +668,9 @@ The interactive release script bumps the version, syncs `manifest.json` and `upd
    - Option to cancel at any time
 4. Indexing speed: ~3 seconds per chunk
 
-**Automatic Compaction (Zotero 10+):**
+**Automatic Compaction:**
 Re-indexing, switching models and purging orphans all leave free space inside
-ZotSeek's database file. Zotero 10 runs its own database maintenance after a few
+ZotSeek's database file. Zotero runs its own database maintenance after a few
 minutes of idle, and ZotSeek reclaims its space in the same window — but only when
 there is a meaningful amount to recover and no indexing is running. Turn it off under
 **Settings → ZotSeek → Integrations & Maintenance**, where the manual **Compact
@@ -890,7 +890,7 @@ ZotSeek automatically detects and uses **WebGPU** for GPU-accelerated embeddings
 **Current status (August 2026):**
 - Firefox 141 shipped WebGPU on **Windows only** (July 2025)
 - **macOS and Linux** WebGPU support is still in progress at Mozilla
-- Zotero 8, 9 and 10 all ship Firefox 140 ESR — one version before the first WebGPU build, so GPU acceleration is still gated on an upstream Firefox ESR bump
+- GPU availability depends on the operating system, device and driver.
 
 **When will GPU work?** Once Zotero upgrades to a Firefox ESR with WebGPU support for your platform, GPU acceleration will automatically activate — no plugin update needed.
 
@@ -905,7 +905,7 @@ Note: If WebGPU is unavailable or fails, the plugin automatically falls back to 
 - **Default model is English-optimized** - The bundled nomic-embed-text-v1.5 is trained primarily on English text; switch to a multilingual model in Settings for non-English libraries (UI available in English and Chinese)
 - **Large plugin size** - ~131MB due to bundled AI model
 - **CPU only (for now)** - GPU acceleration ready but waiting for Zotero/Firefox WebGPU support
-- **Zotero 8 or newer required** - As of v1.12.0, Zotero 7 is no longer supported. Users on Zotero 7 should upgrade to Zotero 8 or later, or stay on ZotSeek v1.11.x.
+- **Zotero 11 required**. The plugin uses library views and the current menu and database APIs.
 
 ---
 

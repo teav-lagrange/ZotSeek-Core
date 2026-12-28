@@ -40,7 +40,7 @@ env.useBrowserCache = false;
 (env as any).useCache = false;
 
 // Use multiple threads for faster embedding
-// ChromeWorker supports SharedArrayBuffer in Zotero 8+'s privileged context (Firefox 140+)
+// ChromeWorker supports SharedArrayBuffer in Zotero's privileged context
 env.backends.onnx.wasm.numThreads = navigator.hardwareConcurrency || 4;
 
 // Log configuration

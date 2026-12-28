@@ -1,6 +1,6 @@
 /**
  * Locale - Fluent-based i18n for ZotSeek
- * Uses Zotero 8's native Localization API backed by .ftl files.
+ * Uses Zotero's native Localization API backed by .ftl files.
  */
 
 declare const Zotero: any;

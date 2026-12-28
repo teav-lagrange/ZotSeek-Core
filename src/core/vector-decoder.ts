@@ -14,7 +14,7 @@ export class VectorDecoder {
   private block = EMPTY;
   private used = 0;
 
-  /** `native` is Uint8Array.setFromBase64, which Zotero 8 has and Node 22 lacks. */
+  /** `native` is Uint8Array.setFromBase64, available in Zotero, optional in Node. */
   constructor(private native = typeof (Uint8Array.prototype as any).setFromBase64 === 'function') {}
 
   /** L2-normalized; input that cannot be read gives an empty vector. */

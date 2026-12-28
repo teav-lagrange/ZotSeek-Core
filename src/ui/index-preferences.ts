@@ -50,14 +50,6 @@ export class IndexPreferences {
     this.setCheckboxValue('zotseek-pref-autoCompact', prefs.autoCompact);
     this.setCheckboxValue('zotseek-pref-indexNotes', prefs.indexNotes);
 
-    // Automatic compaction rides on Zotero.DB.onIdle, which only exists on
-    // Zotero 10+. Disable the control rather than hide it, so the requirement
-    // in the description text has something to explain.
-    const autoCompactCheckbox = this.doc.getElementById('zotseek-pref-autoCompact') as any;
-    if (autoCompactCheckbox && typeof Z?.DB?.onIdle !== 'function') {
-      autoCompactCheckbox.disabled = true;
-    }
-
     this.setInputValue('zotseek-pref-autoIndexDelay', prefs.autoIndexDelay);
     this.setInputValue('zotseek-pref-noteIndexDelay', prefs.noteIndexDelay);
 

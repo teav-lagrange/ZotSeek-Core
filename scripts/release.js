@@ -10,8 +10,8 @@ const manifestPath = path.resolve(rootDir, 'manifest.json');
 const updateJsonPath = path.resolve(rootDir, 'update.json');
 
 // GitHub repo info for update URLs
-const GITHUB_OWNER = 'introfini';
-const GITHUB_REPO = 'ZotSeek';
+const GITHUB_OWNER = 'teav-lagrange';
+const GITHUB_REPO = 'ZotSeek-Core';
 
 /**
  * Generate update.json from manifest.json version
@@ -149,7 +149,9 @@ async function release() {
   console.log('  5. Create GitHub release and upload the XPI');
 }
 
-release().catch(err => {
+if (process.argv.includes('--manifest-only')) {
+  generateUpdateJson(require('../package.json').version);
+} else release().catch(err => {
   console.error('Release failed:', err);
   process.exit(1);
 });

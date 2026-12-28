@@ -70,6 +70,15 @@ describe('Zotero 11 compatibility guards', () => {
     assert.deepEqual(offenders, [], 'use ZoteroPane.selectItems() or Zotero_Tabs.selectedIsLibrary');
   });
 
+  test('the install and update gates require Zotero 11', () => {
+    const app = JSON.parse(read('manifest.json')).applications.zotero;
+    const update = JSON.parse(read('update.json')).addons[app.id].updates[0].applications.zotero;
+    for (const gate of [app, update]) {
+      assert.equal(gate.strict_min_version, '11.0');
+      assert.equal(gate.strict_max_version, '11.*');
+    }
+  });
+
   test('bootstrap.js forwards the library view hook', () => {
     const code = codeLines(read('bootstrap.js')).join('\n');
     assert.match(code, /function onLibraryViewLoad\(/);

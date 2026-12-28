@@ -69,21 +69,11 @@ selfTest.register('task-47-z10-db-hooks', async () => {
     }),
 
     await scenario('Zotero.DB exposes the hooks this build depends on', async () => {
-      // Both are feature-detected in production; this records which path the
-      // running client actually takes, so a failure here is informational on
-      // Zotero 8/9 and meaningful on Zotero 10.
-      const hasOnConnect = typeof Zotero.DB?.onConnect === 'function';
-      const hasOnIdle = typeof Zotero.DB?.onIdle === 'function';
-      Zotero.debug(`[ZotSeek] self-test: onConnect=${hasOnConnect} onIdle=${hasOnIdle} version=${Zotero.version}`);
-      const major = parseInt(String(Zotero.version).split('.')[0], 10);
-      if (major >= 10) {
-        assertTrue(hasOnConnect, 'Zotero 10 must expose Zotero.DB.onConnect');
-        assertTrue(hasOnIdle, 'Zotero 10 must expose Zotero.DB.onIdle');
-      }
+      assertTrue(typeof Zotero.DB.onConnect === 'function', 'Missing DB.onConnect');
+      assertTrue(typeof Zotero.DB.onIdle === 'function', 'Missing DB.onIdle');
     }),
 
     await scenario('the onConnect re-attach hook is registered on the live store', async () => {
-      if (typeof Zotero.DB?.onConnect !== 'function') return; // Zotero 8/9: lazy check only
       const callbacks = Zotero.DB._onConnectCallbacks;
       assertTrue(Array.isArray(callbacks), '_onConnectCallbacks is readable');
       assertTrue(callbacks.length > 0, 'at least one onConnect callback is registered');
@@ -120,9 +110,7 @@ selfTest.register('task-47-z10-db-hooks', async () => {
       assertTrue(!isSearchInProgress(), 'the flag did not clear when the search finished');
     }),
 
-    await scenario('ensureInit still recovers on its own (Zotero 8/9 fallback)', async () => {
-      // The lazy path predates onConnect and remains the only recovery on
-      // versions without it, so it must keep working independently.
+    await scenario('ensureInit recovers when the schema is detached without a reconnect', async () => {
       const store = Zotero.ZotSeek?.vectorStore;
       if (!store?.isReady?.()) return;
       await Zotero.DB.queryAsync('DETACH DATABASE zotseek');
