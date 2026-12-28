@@ -33,6 +33,12 @@ The production plugin is in `build/`. Only `build-dev/` includes the self-test r
 
 After a production build, `npm run package:xpi` packages the current version at the repository root. See the [release procedure](../CONTRIBUTING.md#releases-and-urgent-fixes) before changing any version numbers.
 
+## Dialog updates
+
+Zotero can keep compiled XUL and JavaScript from a previous installation of the same plugin ID. Each release places the three [dialogs](../src/ui/dialogs.json) and their scripts together under `content/dialogs/<version>/`. Use `dialogURL()` to open a window and a relative script URL inside it. The XPI check rejects mixed releases.
+
+To test an upgrade, open search in the previous version, quit normally and install the new XPI in the same disposable profile. Keep the startup cache. Search again and check that the dialog and script both resolve under the new version.
+
 ## Localization
 
 The Fluent resources under `locale/` provide menu labels and UI messages for `en-US`, `fr-FR` and `zh-CN`. Use Zotero’s own terminology in translations. Run `npm test -- localization` to check message IDs, attributes and variables. Packaging checks that all six files are present.
