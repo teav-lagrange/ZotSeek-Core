@@ -1,3 +1,4 @@
+import { getActiveModelId } from './model-registry';
 import { collectionLibrary, eligibleCandidates, excludeBooks, keywordMatches } from './search-scope';
 import { nativeLog } from '../utils/logger';
 /**
@@ -263,6 +264,7 @@ export class HybridSearchEngine {
 
     // Embed the query once. The semantic leg needs it, and so does the keyword
     // back-fill below; embedding twice would double the inference cost.
+    const modelId = getActiveModelId();
     const queryEmbedding = await this.semanticSearch.embedQueryNormalized(query);
 
     // Run both searches in parallel
@@ -324,7 +326,7 @@ export class HybridSearchEngine {
 
     await Promise.all([
       this.populateItemMetadata(top),
-      this.populateBackfilledChunkText(top, backfilled),
+      this.populateBackfilledChunkText(top, backfilled, modelId),
     ]);
 
     return top;
@@ -387,7 +389,8 @@ export class HybridSearchEngine {
    */
   private async populateBackfilledChunkText(
     results: HybridSearchResult[],
-    matches: Map<number, ChunkMatch>
+    matches: Map<number, ChunkMatch>,
+    modelId: string,
   ): Promise<void> {
     if (matches.size === 0) return;
 
@@ -401,7 +404,7 @@ export class HybridSearchEngine {
     if (pending.length === 0) return;
 
     const texts = await this.semanticSearch.fetchChunkTexts(
-      pending.map(p => ({ itemPk: p.itemPk, chunkIndex: p.chunkIndex }))
+      pending.map(p => ({ itemPk: p.itemPk, chunkIndex: p.chunkIndex })), modelId
     );
     for (const p of pending) {
       const text = texts.get(`${p.itemPk}:${p.chunkIndex}`);

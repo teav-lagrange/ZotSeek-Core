@@ -56,7 +56,7 @@ async function fixture() {
   const pipeline = {
     async init() {}, isReady: () => true, getModelId: () => model, isServerBacked: () => true,
     async embedDocuments(texts: string[]) { return texts.map(() => [1, 0]); },
-    async embedQuery() { return {embedding: [1, 0]}; },
+    async embedQuery() { return {embedding: [1, 0], modelId: model}; },
     async embed() { throw Error('unexpected local call'); },
     async setModel() { throw Error('unexpected model switch'); },
   };
