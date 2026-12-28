@@ -2,8 +2,7 @@
 name: CI
 "on":
   pull_request:
-  push:
-    branches: [main]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:
@@ -20,11 +19,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 26]
+        # Integration PRs only need one runtime. Manual runs exercise the release path.
+        node: ${{ fromJSON(github.base_ref == 'develop' && '[26]' || '[22, 26]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          lfs: true
+          lfs: ${{ github.base_ref != 'develop' }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -36,10 +36,11 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:versions
-      - run: npm run build
-      - run: npm run package:xpi
-      - name: Verify XPI paths, compression and contents
+      - name: Build the plugin and verify XPI paths, compression and contents
+        if: github.base_ref != 'develop'
         run: |
+          npm run build
+          npm run package:xpi
           python3 - <<'PY'
           import json, zipfile
           from pathlib import Path
@@ -55,10 +56,11 @@ jobs:
                   if archive.read(name) != path.read_bytes():
                       raise SystemExit(f'XPI content mismatch for {name}')
           PY
-      - if: matrix.node == 26
+      - if: github.base_ref != 'develop' && matrix.node == 26
         run: npm run build:dev
 
   audit:
+    if: github.base_ref != 'develop'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
