@@ -18,6 +18,31 @@
  */
 
 let inFlight = 0;
+let idle: (() => void) | undefined;
+let maintenance: Promise<void> | undefined;
+
+/** Admit concurrent requests, except during model replacement or database maintenance.
+ * Only the outer request waits. An active search may still enter nested scoring
+ * operations while maintenance is waiting for that search to finish.
+ */
+export async function withSearchAccess<T>(fn: () => Promise<T>): Promise<T> {
+  while (maintenance) await maintenance;
+  return trackSearch(fn);
+}
+
+/** Wait for admitted searches, then keep new ones out until the operation ends. */
+export async function withSearchPaused<T>(fn: () => Promise<T>): Promise<T> {
+  while (maintenance) await maintenance;
+  let release!: () => void;
+  maintenance = new Promise<void>(resolve => { release = resolve; });
+  try {
+    if (inFlight) await new Promise<void>(resolve => { idle = resolve; });
+    return await fn();
+  } finally {
+    maintenance = undefined;
+    release();
+  }
+}
 
 /** True while at least one search is running. */
 export function isSearchInProgress(): boolean {
@@ -34,7 +59,10 @@ export async function trackSearch<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } finally {
-    inFlight--;
+    if (--inFlight === 0 && idle) {
+      idle();
+      idle = undefined;
+    }
   }
 }
 

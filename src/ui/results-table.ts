@@ -6,14 +6,27 @@
  */
 
 import { VirtualizedTableHelper } from 'zotero-plugin-toolkit';
-import { SearchResult } from '../core/search-engine';
-import { HybridSearchResult, HybridSearchEngine } from '../core/hybrid-search';
+import type { SearchResult } from '../core/search-engine';
+import type { HybridSearchResult } from '../core/hybrid-search';
 import { getString } from '../utils/locale';
 import { Logger } from '../utils/logger';
 
 declare const Zotero: any;
 
 // Union type for both result types
+function getSourceIndicator(result: HybridSearchResult): string {
+  switch (result.source) {
+    case 'both':
+      return '🔗';  // Found in both searches (high confidence)
+    case 'semantic':
+      return '🧠';  // Found by semantic search only
+    case 'keyword':
+      return '🔤';  // Found by keyword search only
+    default:
+      return '';
+  }
+}
+
 type AnySearchResult = SearchResult | HybridSearchResult;
 
 export interface ResultsTableColumn {
@@ -324,7 +337,7 @@ export class SearchResultsTable {
     }
     
     // Get source indicator for hybrid results
-    const indicator = isHybrid ? HybridSearchEngine.getSourceIndicator(result as HybridSearchResult) : '';
+    const indicator = isHybrid ? getSourceIndicator(result as HybridSearchResult) : '';
     
     // Location of the matched chunk, e.g. "p. 8, ¶3" (page 8, paragraph 3, 1-based).
     // Shown in BOTH granularity modes: in 'section' mode it's the location of the

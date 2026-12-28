@@ -14,7 +14,8 @@ declare const Services: any;  // Zotero 8 global Services object
 // Import core modules
 import { PaperEmbedding, getVectorStore, IVectorStore } from './core/storage-factory';
 import { embeddingPipeline, EmbeddingProgress } from './core/embedding-pipeline';
-import { searchEngine, SearchResult } from './core/search-engine';
+import { searchService } from './core/search-service';
+import type { SearchResult } from './core/search-engine';
 import { textExtractor, ExtractedText, ExtractedChunks } from './core/text-extractor';
 import { ZoteroAPI } from './utils/zotero-api';
 import { getIndexingMode } from './utils/chunker';
@@ -3205,8 +3206,7 @@ class ZotSeekPlugin {
 
   // Public API for other plugins/scripts
   public api = {
-    search: (query: string, options?: any) => searchEngine.search(query, options),
-    findSimilar: (itemId: number, options?: any) => searchEngine.findSimilar(itemId, options),
+    ...searchService,
     indexItems: (items: any[]) => this.indexItems(items),
     getStats: () => this.vectorStore?.getStats() ?? Promise.resolve({ totalPapers: 0, indexedPapers: 0, modelId: 'none', lastIndexed: null, storageUsedBytes: 0 }),
     compactDatabase: () => this.compactDatabase(),

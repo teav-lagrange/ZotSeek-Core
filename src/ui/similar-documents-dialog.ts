@@ -5,7 +5,8 @@
  */
 
 import { SearchResultsTable } from './results-table';
-import { searchEngine, SearchResult } from '../core/search-engine';
+import type { SearchAPI } from '../core/search-service';
+import type { SearchResult } from '../core/search-engine';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
 import { itemDate, itemTitle } from '../utils/item-metadata';
@@ -122,13 +123,7 @@ class SimilarDocumentsDialog {
         throw new Error('Zotero not available');
       }
 
-      // Initialize search engine if needed
-      if (searchEngine && !searchEngine.isReady()) {
-        this.logger.debug('Search engine not ready, initializing...');
-        this.setStatus(getString('similar-loadingModel'), 'loading');
-        await searchEngine.init();
-        this.logger.debug('Search engine initialized');
-      }
+      const api: SearchAPI = Z.ZotSeek.api;
 
       // Set source document title (passed as primitive, no cross-window access needed)
       if (this.sourceTitle) {
@@ -161,11 +156,12 @@ class SimilarDocumentsDialog {
 
       // findSimilar always excludes the source item from results internally,
       // so no excludeSelf flag is needed.
-      const results = await searchEngine.findSimilar(this.sourceItemId, {
+      const results = await api.findSimilar(this.sourceItemId, {
         topK,
         minSimilarity,
       });
 
+      if (window.closed) return;
       if (results.length === 0) {
         this.setStatus(getString('similar-noResults'), 'info');
         this.results = [];

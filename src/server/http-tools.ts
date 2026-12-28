@@ -7,17 +7,15 @@
  *
  * All operations are read-only adapters over the existing search engines.
  */
-import { searchEngine, SearchResult } from '../core/search-engine';
-import { HybridSearchEngine, HybridSearchResult, SearchMode } from '../core/hybrid-search';
+import { searchService } from '../core/search-service';
+import type { SearchResult } from '../core/search-engine';
+import type { HybridSearchResult, SearchMode } from '../core/hybrid-search';
 import { getVectorStore } from '../core/storage-factory';
 import { getActiveModelId } from '../core/model-registry';
 import { identityFromItem } from '../core/identity-resolver';
 import { OPEN_PATH } from './open-endpoint';
 
 declare const Zotero: any;
-
-// One engine instance for all HTTP-facing searches (same wrapping the UI uses)
-const hybridEngine = new HybridSearchEngine(searchEngine);
 
 export interface MatchedChunk {
   snippet?: string;
@@ -278,19 +276,10 @@ export async function runSearchTool(args: SearchToolArgs): Promise<{ results: To
       ? clampFloat(args.min_similarity, 0, 1, prefMinSimilarity())
       : prefMinSimilarity();
   const libraryId = resolveLibraryId(args.library_key);
-  const options: any = { mode, finalTopK, returnAllChunks, minSimilarity };
-  if (libraryId !== undefined) {
-    options.libraryId = libraryId;
-  }
-  // Mirror the UI (search-dialog-vtable): hybrid mode with the auto-adjust
-  // pref uses smartSearch, which analyzes the query and tunes the
-  // semantic/keyword weight. Without this, MCP/REST hybrid ran a fixed
-  // 50/50 fusion and ranked differently from the ZotSeek dialog (#38).
-  const query = args.query.trim();
-  const results =
-    mode === 'hybrid' && prefAutoAdjustWeights()
-      ? await hybridEngine.smartSearch(query, options)
-      : await hybridEngine.search(query, options);
+  const { raw: results } = await searchService.searchQueries([args.query.trim()], {
+    mode, finalTopK, returnAllChunks, minSimilarity, libraryId,
+    autoAdjustWeights: prefAutoAdjustWeights(),
+  });
   return { results: await Promise.all(results.map(mapHybridResult)) };
 }
 
@@ -301,7 +290,7 @@ export async function runFindSimilarTool(args: FindSimilarToolArgs): Promise<{ r
   }
   const libraryKey = typeof args.library_key === 'string' && args.library_key.trim() ? args.library_key.trim() : 'user';
   const topK = clampInt(args.max_results, 1, 100, 10);
-  const results = await searchEngine.findSimilarByIdentity(libraryKey, key, { topK });
+  const results = await searchService.findSimilarByIdentity(libraryKey, key, { topK });
   return { results: await Promise.all(results.map(mapSearchResult)) };
 }
 

@@ -946,37 +946,6 @@ export class HybridSearchEngine {
     });
   }
 
-  /**
-   * Get source indicator emoji for display
-   */
-  static getSourceIndicator(result: HybridSearchResult): string {
-    switch (result.source) {
-      case 'both':
-        return '🔗';  // Found in both searches (high confidence)
-      case 'semantic':
-        return '🧠';  // Found by semantic search only
-      case 'keyword':
-        return '🔤';  // Found by keyword search only
-      default:
-        return '';
-    }
-  }
-
-  /**
-   * Get source description for tooltips
-   */
-  static getSourceDescription(result: HybridSearchResult): string {
-    switch (result.source) {
-      case 'both':
-        return `Found by both semantic (rank #${result.semanticRank}) and keyword (rank #${result.keywordRank}) search`;
-      case 'semantic':
-        return `Found by semantic search (rank #${result.semanticRank}, similarity ${((result.semanticScore || 0) * 100).toFixed(0)}%)`;
-      case 'keyword':
-        return `Found by keyword search (rank #${result.keywordRank})`;
-      default:
-        return '';
-    }
-  }
 }
 
 // Export types for use in UI

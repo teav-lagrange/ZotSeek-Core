@@ -4,7 +4,7 @@
  */
 
 import { Logger } from '../utils/logger';
-import { searchEngine, SearchResult } from '../core/search-engine';
+import type { SearchResult } from '../core/search-engine';
 import { ZoteroAPI } from '../utils/zotero-api';
 import { DialogHelper } from 'zotero-plugin-toolkit';
 
@@ -56,7 +56,7 @@ export class ToolkitSearchDialog {
 
         try {
           // Perform search
-          const results = await searchEngine.search(query);
+          const results = await Zotero.ZotSeek.api.search(query);
 
           // Show results in a new dialog or panel
           this.showResults(results, query);

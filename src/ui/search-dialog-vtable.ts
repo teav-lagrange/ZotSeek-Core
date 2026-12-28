@@ -6,8 +6,9 @@
  */
 
 import { SearchResultsTable } from './results-table';
-import { SearchEngine, searchEngine, SearchResult } from '../core/search-engine';
-import { HybridSearchEngine, HybridSearchResult, SearchMode } from '../core/hybrid-search';
+import type { SearchResult } from '../core/search-engine';
+import type { SearchAPI } from '../core/search-service';
+import type { HybridSearchResult, SearchMode } from '../core/hybrid-search';
 import { ZoteroAPI } from '../utils/zotero-api';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
@@ -177,7 +178,7 @@ export class ZotSeekDialogVTable {
   private minQueryLength: number = 3; // minimum characters before auto-search triggers
 
   // Hybrid search
-  private hybridSearch: HybridSearchEngine;
+  private lastRevision = '';
   private searchMode: SearchMode = 'hybrid';
   private autoAdjustWeights: boolean = true;
 
@@ -203,8 +204,7 @@ export class ZotSeekDialogVTable {
   constructor() {
     this.logger = new Logger('ZotSeekDialogVTable');
     this.zoteroAPI = new ZoteroAPI();
-    this.hybridSearch = new HybridSearchEngine(searchEngine);
-    
+
     // Load preferences
     this.loadPreferences();
   }
@@ -536,7 +536,8 @@ export class ZotSeekDialogVTable {
 
     // Build cache key and skip if same as last search
     const queryCacheKey = this.buildQueryCacheKey();
-    if (queryCacheKey === this.lastQuery && this.rawResults.length > 0) {
+    if (queryCacheKey === this.lastQuery && this.rawResults.length > 0 &&
+        this.lastRevision === getZotero()?.ZotSeek?.api?.searchRevision()) {
       return;
     }
 
@@ -562,22 +563,25 @@ export class ZotSeekDialogVTable {
       const modeLabel = this.searchMode === 'hybrid' ? getString('search-hybrid') :
                         this.searchMode === 'semantic' ? getString('search-semantic') : getString('search-keyword');
 
-      // Initialize search engine if needed (hybrid search will init as needed)
-      if (this.searchMode !== 'keyword' && !searchEngine.isReady()) {
-        this.setStatus(getString('search-loadingModel'));
-        await searchEngine.init();
-      }
-
-      // Determine if we need all chunks (location mode) or aggregated results (section mode)
-      const returnAllChunks = this.granularity === 'location';
-
-      // Single query: use existing flow
-      if (activeQueries.length === 1) {
-        await this.performSingleQuerySearch(activeQueries[0], modeLabel, returnAllChunks);
-      } else {
-        // Multiple queries: run in parallel and combine
-        await this.performMultiQuerySearch(activeQueries, modeLabel, returnAllChunks);
-      }
+      const api: SearchAPI = getZotero().ZotSeek.api;
+      const revision = api.searchRevision();
+      this.setStatus(activeQueries.length === 1
+        ? getString('search-finding', { mode: modeLabel })
+        : getString('search-findingMulti', { mode: modeLabel, op: this.combineOperator.toUpperCase() }));
+      const { raw, results } = await api.searchQueries(activeQueries, {
+        mode: this.searchMode,
+        finalTopK: this.userTopK,
+        minSimilarity: this.userMinSimilarity,
+        autoAdjustWeights: this.autoAdjustWeights,
+        returnAllChunks: this.granularity === 'location',
+        operator: this.combineOperator,
+        andFormula: this.andFormula,
+        excludeItemId: this.excludeItemId,
+      });
+      if (!this.window || this.window.closed) return;
+      this.rawResults = raw;
+      this.displayedResults = results;
+      this.lastRevision = revision;
 
       // A search actually ran, so remember what it was. Only the main box:
       // boxes 2-4 exist for AND/OR combination and are not reusable on their
@@ -585,17 +589,6 @@ export class ZotSeekDialogVTable {
       // reaches the history.
       recordSearchQuery(mainQuery);
 
-      // Filter out excluded item (e.g., the paper being read when using "Find Related Papers")
-      if (this.excludeItemId !== undefined) {
-        const beforeCount = this.rawResults.length;
-        this.rawResults = this.rawResults.filter(r => r.itemId !== this.excludeItemId);
-        if (beforeCount !== this.rawResults.length) {
-          this.logger.debug(`Filtered out current paper (item ${this.excludeItemId}) from results`);
-        }
-      }
-
-      // Apply granularity filtering
-      this.displayedResults = this.applyGranularity(this.rawResults);
       this.setSaveCollectionButtonEnabled(this.displayedResults.length > 0);
 
       // Highlight query terms inside snippet tooltips only when a literal-term
@@ -627,6 +620,7 @@ export class ZotSeekDialogVTable {
 
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      this.lastQuery = '';
       this.setStatus(getString('search-failed', { error: message }));
       this.logger.error('Search failed:', error);
     } finally {
@@ -638,72 +632,6 @@ export class ZotSeekDialogVTable {
     }
   }
 
-  /**
-   * Perform a single query search (original behavior)
-   */
-  private async performSingleQuerySearch(
-    query: string,
-    modeLabel: string,
-    returnAllChunks: boolean
-  ): Promise<void> {
-    this.setStatus(getString('search-finding', { mode: modeLabel }));
-
-    // Use smart search (auto-adjusts weights) or regular search based on preference
-    if (this.searchMode === 'hybrid' && this.autoAdjustWeights) {
-      this.rawResults = await this.hybridSearch.smartSearch(query, {
-        finalTopK: this.userTopK,
-        minSimilarity: this.userMinSimilarity,
-        mode: this.searchMode,
-        returnAllChunks,
-      });
-    } else {
-      this.rawResults = await this.hybridSearch.search(query, {
-        finalTopK: this.userTopK,
-        minSimilarity: this.userMinSimilarity,
-        mode: this.searchMode,
-        returnAllChunks,
-      });
-    }
-  }
-
-  /**
-   * Perform multi-query search with AND/OR combination
-   */
-  private async performMultiQuerySearch(
-    queries: string[],
-    modeLabel: string,
-    returnAllChunks: boolean
-  ): Promise<void> {
-    const opLabel = this.combineOperator.toUpperCase();
-    this.setStatus(getString('search-findingMulti', { mode: modeLabel, op: opLabel }));
-
-    // Run searches for each query in parallel
-    const searchPromises = queries.map(query => {
-      if (this.searchMode === 'hybrid' && this.autoAdjustWeights) {
-        return this.hybridSearch.smartSearch(query, {
-          finalTopK: 100,  // Get more results for combining
-          minSimilarity: 0.15,  // Lower threshold, combination will filter
-          mode: this.searchMode,
-          returnAllChunks,
-        });
-      } else {
-        return this.hybridSearch.search(query, {
-          finalTopK: 100,
-          minSimilarity: 0.15,
-          mode: this.searchMode,
-          returnAllChunks,
-        });
-      }
-    });
-
-    const allResults = await Promise.all(searchPromises);
-
-    // Combine results using AND/OR logic
-    this.rawResults = this.combineMultiQueryResults(allResults, queries);
-
-    this.logger.info(`Multi-query search (${opLabel}): Combined ${allResults.map(r => r.length).join('+')} results into ${this.rawResults.length}`);
-  }
-  
   /**
    * Build status message with search result summary
    */
@@ -739,47 +667,6 @@ export class ZotSeekDialogVTable {
     return statusParts.join(' ');
   }
 
-  /**
-   * Apply granularity to results
-   * - 'section': Aggregate by item, keep best score per item
-   * - 'location': Show all individual matches
-   */
-  private applyGranularity(results: HybridSearchResult[]): HybridSearchResult[] {
-    if (this.granularity === 'location') {
-      // Show all individual paragraph matches
-      return results;
-    }
-
-    // Section mode: Aggregate by itemId, keep best match per item
-    const bestByItem = new Map<number, HybridSearchResult>();
-
-    for (const result of results) {
-      const existing = bestByItem.get(result.itemId);
-      if (!existing) {
-        bestByItem.set(result.itemId, result);
-      } else {
-        // Keep the one with higher score (use rrfScore for hybrid, semanticScore for semantic)
-        const existingScore = existing.rrfScore ?? existing.semanticScore ?? 0;
-        const newScore = result.rrfScore ?? result.semanticScore ?? 0;
-        if (newScore > existingScore) {
-          bestByItem.set(result.itemId, result);
-        }
-      }
-    }
-
-    // Return aggregated results, maintaining original order
-    const itemOrder = new Map<number, number>();
-    results.forEach((r, i) => {
-      if (!itemOrder.has(r.itemId)) {
-        itemOrder.set(r.itemId, i);
-      }
-    });
-
-    return Array.from(bestByItem.values()).sort((a, b) => {
-      return (itemOrder.get(a.itemId) ?? 0) - (itemOrder.get(b.itemId) ?? 0);
-    });
-  }
-  
   /**
    * Set the search mode
    */
@@ -881,7 +768,8 @@ export class ZotSeekDialogVTable {
 
     // Build a cache key from all queries to check if we need to re-search
     const queryCacheKey = this.buildQueryCacheKey();
-    if (queryCacheKey === this.lastQuery && this.rawResults.length > 0) {
+    if (queryCacheKey === this.lastQuery && this.rawResults.length > 0 &&
+        this.lastRevision === getZotero()?.ZotSeek?.api?.searchRevision()) {
       return;
     }
 
@@ -1045,107 +933,6 @@ export class ZotSeekDialogVTable {
     if (formulaContainer) {
       (formulaContainer as HTMLElement).style.display =
         this.combineOperator === 'and' ? '' : 'none';
-    }
-  }
-
-  /**
-   * Combine results from multiple queries using AND/OR logic
-   */
-  private combineMultiQueryResults(
-    allResults: HybridSearchResult[][],
-    queries: string[]
-  ): HybridSearchResult[] {
-    // Build map: itemId -> scores from each query
-    const itemScores = new Map<number, {
-      results: (HybridSearchResult | null)[],
-      scores: (number | null)[]
-    }>();
-
-    // Collect all results by itemId
-    allResults.forEach((results, queryIndex) => {
-      for (const result of results) {
-        if (!itemScores.has(result.itemId)) {
-          itemScores.set(result.itemId, {
-            results: new Array(queries.length).fill(null),
-            scores: new Array(queries.length).fill(null)
-          });
-        }
-        const entry = itemScores.get(result.itemId)!;
-        entry.results[queryIndex] = result;
-        // Use semanticScore for combination (more meaningful than RRF for cross-query)
-        entry.scores[queryIndex] = result.semanticScore ?? result.rrfScore ?? 0;
-      }
-    });
-
-    // Combine scores based on operator
-    const combinedResults: HybridSearchResult[] = [];
-    // Apply the user's configured minimum similarity to the COMBINED score so
-    // "AND" requires every sub-score to clear the bar (combined = min), and
-    // "OR" requires at least one sub-score to clear the bar (combined = max).
-    const minThreshold = this.userMinSimilarity;
-
-    for (const [itemId, { results, scores }] of itemScores) {
-      const validScores = scores.filter((s): s is number => s !== null);
-
-      if (validScores.length === 0) continue;
-
-      let combinedScore: number;
-      let meetsThreshold: boolean;
-
-      if (this.combineOperator === 'and') {
-        // AND: All queries should have results
-        if (validScores.length < queries.length) {
-          // Item doesn't match all queries - skip for strict AND
-          continue;
-        }
-        // Apply selected AND formula
-        combinedScore = this.applyAndFormula(validScores);
-        meetsThreshold = combinedScore >= minThreshold;
-      } else {
-        // OR: Any query match counts, use MAX score
-        combinedScore = Math.max(...validScores);
-        meetsThreshold = combinedScore >= minThreshold;
-      }
-
-      if (!meetsThreshold) continue;
-
-      // Use the result from the query with the best score
-      const bestIndex = scores.findIndex(s => s === Math.max(...validScores));
-      const bestResult = results[bestIndex] ?? results.find(r => r !== null)!;
-
-      // Create combined result with updated scores and per-query scores for tooltip
-      combinedResults.push({
-        ...bestResult,
-        semanticScore: combinedScore,
-        rrfScore: combinedScore,
-        queryScores: scores.map(s => s ?? 0),  // Store per-query scores for tooltip
-      });
-    }
-
-    // Sort by combined score descending
-    combinedResults.sort((a, b) => (b.semanticScore ?? 0) - (a.semanticScore ?? 0));
-
-    return combinedResults.slice(0, this.userTopK);
-  }
-
-  /**
-   * Apply the selected AND formula to combine scores
-   * - min: Minimum score (strict - paper must be good for all queries)
-   * - product: Multiply scores (penalizes if any query is weak)
-   * - average: Average score (balanced approach)
-   */
-  private applyAndFormula(scores: number[]): number {
-    switch (this.andFormula) {
-      case 'min':
-        return Math.min(...scores);
-      case 'product':
-        // Product of scores, but scale back to 0-1 range
-        // For 2 scores: sqrt(a*b) = geometric mean
-        return Math.pow(scores.reduce((a, b) => a * b, 1), 1 / scores.length);
-      case 'average':
-        return scores.reduce((a, b) => a + b, 0) / scores.length;
-      default:
-        return Math.min(...scores);
     }
   }
 

@@ -1,0 +1,71 @@
+import './helpers/zotero-stub';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildSync } from 'esbuild';
+import { searchService } from '../src/core/search-service';
+import { HybridSearchEngine, type HybridSearchResult } from '../src/core/hybrid-search';
+import { searchEngine } from '../src/core/search-engine';
+import { isSearchInProgress, withSearchPaused } from '../src/core/search-activity';
+
+function hit(itemId: number, score: number): HybridSearchResult {
+  return { itemId, semanticScore: score, rrfScore: score } as HybridSearchResult;
+}
+
+test('standalone dialogs cannot instantiate an engine, worker, store or cache', () => {
+  for (const name of ['search-dialog-vtable', 'similar-documents-dialog']) {
+    const { metafile } = buildSync({
+      entryPoints: ['src/ui/' + name + '.ts'], bundle: true, write: false, metafile: true,
+      platform: 'browser', logLevel: 'silent',
+    });
+    const files = Object.keys(metafile.inputs);
+    assert.deepEqual(files.filter(f =>
+      /\/(search-service|search-engine|hybrid-search|embedding-pipeline|embedding-cache|vector-store-sqlite)\.ts$/.test(f)
+    ), []);
+  }
+});
+
+test('one engine owns smart weighting, exclusion and the best passage of each item', async t => {
+  t.mock.method(HybridSearchEngine.prototype, 'smartSearch', async () => [hit(1,.4), hit(2,.8), hit(1,.9), hit(3,1)]);
+  const opts = { mode: 'hybrid', autoAdjustWeights: true, excludeItemId: 3 } as const;
+  const { raw, results } = await searchService.searchQueries(['q'], opts);
+  assert.deepEqual(raw.map(r => r.itemId), [1,2,1]);
+  assert.deepEqual(results, [hit(1,.9), hit(2,.8)]);
+  const passages = await searchService.searchQueries(['q'], { ...opts, returnAllChunks: true });
+  assert.deepEqual(passages.results, raw);
+});
+
+test('multiple queries preserve beta thresholds, ranking, AND formulas and OR', async t => {
+  t.mock.method(HybridSearchEngine.prototype, 'search', async (q: string, opts: any) => {
+    assert.equal(opts.minSimilarity, .15);
+    assert.equal(opts.finalTopK, 100);
+    return q === 'first' ? [hit(1, .9), hit(2, 1)] : [hit(1, .4), hit(3, .1)];
+  });
+  const run = async (operator: 'and' | 'or', andFormula: 'min' | 'product' | 'average', minSimilarity = .3) =>
+    (await searchService.searchQueries(['first','second'], { operator, andFormula, minSimilarity })).results;
+  assert.deepEqual(await run('and','min',.5), []);
+  assert.equal((await run('and','min'))[0].semanticScore, .4);
+  assert.equal((await run('and','average'))[0].semanticScore, .65);
+  assert.ok(Math.abs((await run('and','product'))[0].semanticScore! - .6) < 1e-10);
+  assert.deepEqual((await run('or','min')).map(r => r.queryScores), [[1,0],[.9,.4]]);
+});
+
+test('maintenance drains admitted requests and releases new ones even on failure', async t => {
+  let resume!: () => void;
+  const waiting = new Promise<void>(resolve => { resume = resolve; });
+  const events: string[] = [];
+  t.mock.method(searchEngine, 'search', async (q: string) => {
+    events.push(q);
+    if (q === 'first') await waiting;
+    return [];
+  });
+  const first = searchService.search('first');
+  assert.equal(isSearchInProgress(), true);
+  const pause = withSearchPaused(async () => { events.push('replace'); throw Error('failed'); });
+  const second = searchService.search('second');
+  assert.deepEqual(events, ['first']);
+  resume();
+  await assert.rejects(pause, /failed/);
+  await Promise.all([first, second]);
+  assert.deepEqual(events, ['first','replace','second']);
+  assert.equal(isSearchInProgress(), false);
+});

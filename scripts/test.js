@@ -57,6 +57,8 @@ const build = spawnSync(
     `--outdir=${outDir}`,
     '--log-level=warning',
     // Node's own test module must stay external; bundling it would break the runner.
+    // The dependency graph test invokes the installed esbuild executable.
+    '--external:esbuild',
     '--external:node:test',
     '--external:node:assert',
   ],

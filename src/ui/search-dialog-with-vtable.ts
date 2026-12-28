@@ -4,7 +4,7 @@
  */
 
 import { Logger } from '../utils/logger';
-import { searchEngine, SearchResult } from '../core/search-engine';
+import type { SearchResult } from '../core/search-engine';
 import { ZoteroAPI } from '../utils/zotero-api';
 import { getZotero } from '../utils/zotero-helper';
 
