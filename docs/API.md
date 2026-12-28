@@ -20,7 +20,7 @@ if (Zotero.ZotSeek.api.isReady()) {
 }
 ```
 
-`isReady()` returns `true` when the embedding pipeline is loaded and the vector store is initialized. The pipeline loads lazily on first use — you don't need to wait for `isReady()` before calling `search()`.
+`isReady()` returns `true` when the plugin is initialized and the active model’s embedding pipeline is loaded. The pipeline can load on first use, so you can call `search()` while `isReady()` is `false`.
 
 ## Cold start
 
@@ -121,26 +121,36 @@ const similar = await Zotero.ZotSeek.api.findSimilar(item.id, {
 
 ### `indexItems(items)`
 
-Index one or more Zotero items (extract text, generate embeddings, store in database).
+Pass an array of Zotero items to the same indexing engine used by the interface. Check the returned `status` to decide whether to retry.
 
 ```js
-const items = Zotero.Items.getAll(Zotero.Libraries.userLibraryID);
-await Zotero.ZotSeek.api.indexItems(items);
+const items = Zotero.getActiveZoteroPane().getSelectedItems();
+const result = await Zotero.ZotSeek.api.indexItems(items);
+if (result.status === "partial") {
+  Zotero.debug(`Failed passages: ${result.failedChunks}, extraction failures: ${result.failedExtractions}`);
+}
 ```
 
-**Parameters:**
+| Status | Meaning |
+|--------|---------|
+| `empty` | No items were supplied. |
+| `busy` | Another job owns the writer. Retry after it finishes. |
+| `cancelled` | The user stopped the run. Committed batches are retained. |
+| `unchanged` | No passages needed writing or no usable content was found. |
+| `completed` | The run saved passages without reported extraction or embedding failures. |
+| `partial` | Some extractions or embeddings failed. The run may have saved zero passages. |
 
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `items` | `Zotero.Item[]` | Array of Zotero item objects |
+Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
 
-**Returns:** `Promise<void>`
-
-Items that are already indexed (matching content hash) are skipped. Progress is saved in checkpoints every ~25 items, so it's safe to interrupt.
+The writer commits batches of up to ten items. A pass that saves no passages keeps the previous indexing mode and duration.
 
 ### `getStats()`
 
-Get statistics about the current index. Available immediately (no pipeline needed).
+Read the index without loading the embedding pipeline. The promise rejects if the store cannot be opened or queried.
+
+`totalPapers` counts distinct non-orphan items known to the ZotSeek index. The index can cover only part of the Zotero library. An item can remain in the index after its last model is removed. `indexedPapers` counts items with at least one stored passage across all models. `totalChunks` includes passages from all models and `avgChunksPerPaper` uses `indexedPapers` as its denominator.
+
+`coverage.total` equals `totalPapers`. `coverage.covered` counts items that completed indexing for `activeModel`. A partially indexed item can have stored passages without contributing to that count.
 
 ```js
 const stats = await Zotero.ZotSeek.api.getStats();
@@ -156,7 +166,7 @@ interface VectorStoreStats {
   avgChunksPerPaper: number;
   modelId: string;              // active model id, e.g. "nomic-embed-text-v1.5"
   activeModel: string;          // active model id (explicit field)
-  coverage: {                   // items searchable with the active model
+  coverage: {                   // completed items for the active model
     covered: number;
     total: number;
   };
@@ -201,7 +211,7 @@ const result = await Zotero.ZotSeek.compactDatabase();
 
 ### `isReady()`
 
-Check if the embedding pipeline is loaded and ready. Useful to show loading state in your UI, but not required before calling `search()`.
+Check whether the active model’s pipeline is loaded. Use `(await Zotero.ZotSeek.api.getStats()).coverage` to check how many papers that model covers.
 
 ```js
 const ready = Zotero.ZotSeek.api.isReady();

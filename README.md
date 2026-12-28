@@ -417,7 +417,7 @@ If you have a GPU, running the embedding model in a dedicated inference server (
 **Setup with LM Studio:**
 1. In LM Studio, load an embedding model (e.g. an embedding-capable GGUF) and start the local server. Note the port shown (typically `1234`).
 2. In Zotero, go to **Settings → ZotSeek → Local inference server** and enter the server URL, e.g. `http://127.0.0.1:1234`.
-3. Click **Test connection**. ZotSeek lists the models the server currently has loaded.
+3. If the server requires authentication, enter the **API key** before clicking **Test connection**. On HTTP 401 or 403, correct the key and click **Test connection** again. Editing the server URL clears the key.
 4. Pick a model from the dropdown. ZotSeek sends a test embedding request and reports the dimensions it returns.
 5. Click **Add model**. The model now appears in the main **Embedding Model** picker alongside the bundled and Hugging Face models.
 6. Select it in the model picker to make it the active model.
@@ -431,7 +431,9 @@ The same flow works with llama.cpp's server (`llama-server`) and vLLM, since bot
 
 **Re-indexing note:** a server-hosted model is a separate index from the built-in models, even for the same model name: indexing runs once per model, and previous indexes are kept. Switching between a server model and a built-in model does not require re-indexing again later, since both are retained side by side.
 
-**API key note:** if your server requires an API key, ZotSeek stores it in plain text in the Zotero profile preferences, sends it only to the loopback server you configured, and never logs it.
+ZotSeek uses the key to list models and test embeddings on the configured loopback server. When you add a model, ZotSeek saves the key in plain text in your Zotero profile preferences.
+
+Adding the same model again with the same server URL and embedding dimensions updates its settings and preserves its index. Models with similar names such as `fixture/model` and `fixture-model` can coexist. Each has its own index.
 
 **Choosing a model and task prefixes:**
 

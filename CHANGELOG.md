@@ -5,6 +5,11 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 ## [Unreleased]
 
 ### Fixed
+- Allow API keys during local model discovery and keep preferences usable when Zotero's own HTTP server is off.
+- Preserve distinct server models and their indexes when model names normalize to the same ID.
+- Keep the previous indexing mode and duration when a pass writes no passages.
+- Return explicit outcomes from `api.indexItems()` and reject the promise on storage failures.
+- Count papers once across models and report semantic readiness from active-model coverage in MCP and REST.
 - Apply the selected similarity threshold to each semantic query and keep the best matching passage per item. Literal matches remain eligible in AND and OR searches.
 - Search indexed group libraries by keyword and honour explicit library and collection filters.
 - Honour result limits above 50, exclude books before ranking and show each matching passage once in hybrid mode.
