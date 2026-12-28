@@ -204,6 +204,21 @@ export async function runBulkIndex(
   return engine.run(() => runAdmitted(ctx, engine, items, scope, rebuild));
 }
 
+// A native confirmation can pump the event loop. Reserve the writer before
+// resolving scope, but do not change the resume marker until the user accepts.
+export function runLibraryIndex(
+  ctx: IndexingContext, resolve: () => Promise<{ items: any[]; scope: BulkScope } | undefined>,
+  rebuild: boolean, engine = indexingEngine,
+): Promise<BulkIndexOutcome> {
+  if (engine.busy) return Promise.resolve({ status: 'busy' });
+  return engine.run<BulkIndexOutcome>(async () => {
+    const plan = await resolve();
+    if (!plan) return { status: 'cancelled' };
+    if (!plan.items.length) return { status: 'empty' };
+    return runAdmitted(ctx, engine, plan.items, plan.scope, rebuild);
+  });
+}
+
 async function runAdmitted(
   ctx: IndexingContext, engine: IndexingEngine, items: any[], scope: BulkScope | undefined, rebuild: boolean,
 ): Promise<BulkIndexOutcome> {

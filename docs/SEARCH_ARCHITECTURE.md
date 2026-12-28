@@ -101,7 +101,7 @@ limit. In passage view, fusion assigns keyword evidence to the semantic
 passages of the same item. Only items absent from the semantic branch need
 a separate keyword row and an excerpt lookup.
 
-`src/core/indexing-engine.ts` admits one writer at a time. It collects automatic
+`src/core/indexing-engine.ts` admits one writer at a time. Library rebuilds reserve the writer before either prompt. Refusing leaves the old index and pending scope intact. A failed compacting move reopens the original file before deferred cleanup. The writer collects automatic
 changes received while busy, resolves the latest items by ID and drops deleted
 items before replay. `process()` handles batches of up to ten items. Each
 batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or

@@ -2,7 +2,7 @@ import { makeDB, sqlite } from './helpers/sqlite-db';
 import { installZoteroStub } from './helpers/zotero-stub';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VectorStoreSQLite } from '../src/core/vector-store-sqlite';
@@ -22,7 +22,7 @@ function fixture(t: TestContext, after?: Parameters<typeof makeDB>[1]) {
   globals.PathUtils = { join };
   const removed: string[] = [];
   globals.IOUtils = {
-    exists: existsSync,
+    exists: existsSync, stat: statSync,
     remove(file: string) { removed.push(file); rmSync(file, { force: true }); },
     move(from: string, to: string, opts: { noOverwrite: boolean }) {
       assert.equal(opts.noOverwrite, true);
@@ -155,4 +155,22 @@ test('an interrupted import leaves v10 intact, no published copy, and a clean re
   assert.deepEqual(readdirSync(dir), ['zotseek.sqlite']);
   assert.deepEqual(readFileSync(source), bytes);
   await (await open()).close();
+});
+
+test('failed compaction reattaches the original before deferred deletions and restart', async t => {
+  const { source, open } = fixture(t);
+  legacy(source, 10);
+  const store = await open();
+  const { IndexingEngine } = await import('../src/core/indexing-engine');
+  const engine = new IndexingEngine();
+  const files = (globalThis as any).IOUtils;
+  files.move = async () => {
+    await engine.cleanup(async () => { await store.clear(); });
+    await assert.rejects(engine.clear(store), /already in progress/);
+    throw new Error('move failed');
+  };
+  await assert.rejects(engine.compact(store), /move failed/);
+  assert.equal(await store.getCount(), 0);
+  await store.close();
+  assert.equal(await (await open()).getCount(), 0);
 });

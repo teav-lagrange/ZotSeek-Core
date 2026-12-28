@@ -231,9 +231,8 @@ export class IndexingEngine {
         stats.unchanged += filtered.unchanged;
         stats.retainedPdfs += filtered.retainedPdfs;
       }
-      if (!extracted.length) continue;
-
       await checkpoint();
+      if (!extracted.length) continue;
       options.onEmbedding?.(batch, extracted.reduce((n, item) => n + item.chunks.length, 0));
       for (const item of extracted) {
         if (item.wasTruncated) {
