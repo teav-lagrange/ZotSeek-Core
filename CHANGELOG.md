@@ -2,9 +2,9 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
-## [2.1.0-beta-1] - Unreleased
+## [2.1.0-alpha-1] - Unreleased
 
-ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This beta requires Zotero 11.
+ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This alpha requires Zotero 11.
 
 Install the XPI manually. The update feed and download link use placeholder addresses under `.invalid`. ZotSeek-Core keeps the original plugin ID, so installing it replaces an existing ZotSeek installation in the same profile.
 

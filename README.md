@@ -4,7 +4,7 @@
 
 Find similar papers by **meaning**, not just keywords. 100% local, no data leaves your machine. Now with a built-in **MCP server** for AI agents.
 
-> **ZotSeek-Core** · Beta · Requires Zotero 11.0 or later in the 11.x series
+> **ZotSeek-Core** · Alpha · Requires Zotero 11.0 or later in the 11.x series
 >
 > **New:** 🤖 **MCP server built in** — Claude Code, Codex, and any MCP client can search your library and cite papers with links that open straight to the matched PDF page. Fully local, read-only, opt-in. [Set it up in one line →](docs/MCP.md)
 >
