@@ -6,9 +6,10 @@ import { nativeLog } from '../utils/logger';
  * using the VirtualizedTableHelper from zotero-plugin-toolkit.
  */
 
+import { getIndexingMode } from '../core/index-settings';
 import { SearchResultsTable } from './results-table';
 import type { SearchResult } from '../core/search-engine';
-import type { SearchAPI } from '../core/search-service';
+import type { QueryOptions, SearchAPI } from '../core/search-service';
 import type { HybridSearchResult, SearchMode } from '../core/hybrid-search';
 import { ZoteroAPI } from '../utils/zotero-api';
 import { Logger } from '../utils/logger';
@@ -103,61 +104,11 @@ function closeSearchHistoryMenu(doc: Document): void {
   menu?.hidePopup?.();
 }
 
-/**
- * Resolve the child note a result came from to a local Zotero item ID.
- *
- * Note chunks store the note's stable 8-char key, never a local ID, so the
- * database can be copied between machines. The note lives in the same library
- * as its parent, which is what makes the parent enough to resolve it.
- *
- * Returns null when the key resolves to nothing (a note deleted or merged
- * since indexing) so the caller can fall back to the parent item instead of
- * failing the click. Module-level, not a class method: SpiderMonkey does not
- * reliably register class methods added to this project's esbuild IIFE bundle
- * (helpers that do not need `this` stay plain functions).
- */
-function resolveNoteItemId(parentItemId: number, noteKey: string): number | null {
-  try {
-    const parent = Zotero.Items.get(parentItemId);
-    if (!parent) return null;
-    const noteId = Zotero.Items.getIDFromLibraryAndKey(parent.libraryID, noteKey);
-    if (!noteId) return null;
-    const note = Zotero.Items.get(noteId);
-    if (!note || note.deleted) return null;
-    return noteId;
-  } catch (error: any) {
-    nativeLog.debug(
-      `SearchDialog Could not resolve note ${noteKey}: ` +
-      `${error?.message || error?.toString() || 'Unknown error'}`
-    );
-    return null;
-  }
-}
-
-/**
- * Open the reader on the annotation a keyword hit came from (issue #65).
- *
- * The annotation and its attachment are stored as keys and resolved in the
- * parent's library, as notes are. Returns false when either no longer
- * resolves, so the caller can fall back to opening the paper. Module-level for
- * the same reason as resolveNoteItemId.
- */
-async function openAnnotation(parentItemId: number, attachmentKey: string, annotationKey: string): Promise<boolean> {
-  try {
-    const parent = Zotero.Items.get(parentItemId);
-    if (!parent) return false;
-    const attachment = Zotero.Items.getByLibraryAndKey(parent.libraryID, attachmentKey);
-    const annotation = Zotero.Items.getByLibraryAndKey(parent.libraryID, annotationKey);
-    if (!attachment || attachment.deleted || !annotation || annotation.deleted) return false;
-    await Zotero.Reader.open(attachment.id, { annotationID: annotationKey });
-    return true;
-  } catch (error: any) {
-    nativeLog.debug(
-      `SearchDialog Could not open annotation ${annotationKey}: ` +
-      `${error?.message || error?.toString() || 'Unknown error'}`
-    );
-    return false;
-  }
+interface DialogQuery {
+  queries: string[];
+  mainQuery: string;
+  options: QueryOptions;
+  key: string;
 }
 
 export class ZotSeekDialogVTable {
@@ -171,18 +122,18 @@ export class ZotSeekDialogVTable {
   // Currently displayed results (may be aggregated in section mode)
   private displayedResults: HybridSearchResult[] = [];
 
-  private enrichedData: Map<number, any> = new Map();
-  private isSearching: boolean = false;
+  // One running search and at most one replacement. A new edit invalidates
+  // the old request immediately, even during the replacement's typing delay.
+  private latest?: DialogQuery;
+  private pending?: DialogQuery;
+  private running?: Promise<void>;
   private searchTimeout: number | null = null;
-  private lastQuery: string = '';
-  private autoSearchDelay: number = 500; // milliseconds to wait after typing stops
-  private minQueryLength: number = 3; // minimum characters before auto-search triggers
+  private readonly autoSearchDelay = 500;
+  private readonly minQueryLength = 3;
 
-  // Hybrid search
-  private lastRevision = '';
   private searchMode: SearchMode = 'hybrid';
 
-  // Results granularity: 'section' shows aggregated by section, 'location' shows exact page/paragraph
+  // Results granularity: 'section' shows aggregated by section, 'location' shows individual passages
   private granularity: 'section' | 'location' = 'section';
 
   // Indexing mode: 'abstract' or 'full' - affects whether granularity toggle is shown
@@ -217,16 +168,7 @@ export class ZotSeekDialogVTable {
           this.searchMode = mode;
         }
 
-        // Load indexing mode to determine if granularity toggle should be shown
-        const indexMode = Z.Prefs.get('extensions.zotero.zotseek.indexingMode', true);
-        this.logger.info(`Loaded indexingMode preference: "${indexMode}" (type: ${typeof indexMode})`);
-        if (indexMode === 'abstract' || indexMode === 'full') {
-          this.indexingMode = indexMode;
-        } else {
-          // Default to showing the toggle (full mode) if preference is unclear
-          this.indexingMode = 'full';
-          this.logger.warn(`Unknown indexingMode "${indexMode}", defaulting to "full"`);
-        }
+        this.indexingMode = getIndexingMode(Z);
       }
     } catch (e) {
       this.logger.warn('Failed to load preferences, using defaults:', e);
@@ -256,6 +198,7 @@ export class ZotSeekDialogVTable {
       });
 
       await this.resultsTable.init(win);
+      if (this.window !== win || win.closed) return;
 
       // Bind event handlers
       const searchBtn = doc.getElementById('zotseek-btn');
@@ -265,20 +208,23 @@ export class ZotSeekDialogVTable {
 
       searchBtn?.addEventListener('click', () => this.performSearch());
 
-      // Add auto-search on input with debouncing for query 1
-      query1Input?.addEventListener('input', (e) => this.onQueryInput(e));
-
-      // Keep Enter key for immediate search
-      query1Input?.addEventListener('keypress', (e) => {
-        if (e.key === 'Enter' && !this.isSearching) {
-          // Clear any pending auto-search
-          if (this.searchTimeout) {
-            win.clearTimeout(this.searchTimeout);
-            this.searchTimeout = null;
+      for (let i = 1; i <= this.maxQueries; i++) {
+        const input = doc.getElementById('zotseek-query-' + i) as HTMLInputElement;
+        input?.addEventListener('input', () => {
+          if (i === 1) {
+            closeSearchHistoryMenu(doc);
+            this.excludeItemId = undefined;
           }
-          this.performSearch();
+          this.performSearch(this.autoSearchDelay);
+        });
+        input?.addEventListener('keypress', e => {
+          if (e.key === 'Enter') this.performSearch();
+        });
+        if (i > 1) {
+          doc.getElementById('zotseek-remove-query-' + i + '-btn')
+            ?.addEventListener('click', () => this.removeQueryField(i));
         }
-      });
+      }
 
       // Recent searches dropdown, summoned from the query field itself.
       //
@@ -297,21 +243,10 @@ export class ZotSeekDialogVTable {
           anchor: query1Input,
           history: loadSearchHistory(),
           onPick: (query) => {
-            // Cancel the pending auto-search first: the debounce timer from
-            // whatever was typed before would otherwise fire on the text we
-            // are about to replace. Assigning .value does not raise an
-            // `input` event, so inserting a past query costs no keystroke
-            // searches of its own.
-            if (this.searchTimeout) {
-              win.clearTimeout(this.searchTimeout);
-              this.searchTimeout = null;
-            }
+            this.excludeItemId = undefined;
             query1Input.value = query;
             query1Input.focus();
             query1Input.setSelectionRange(query.length, query.length);
-            // Run it rather than only filling the box, even when it is the
-            // query that just ran: the results may have been cleared since.
-            this.lastQuery = '';
             this.performSearch();
           },
           onClear: () => {
@@ -326,10 +261,6 @@ export class ZotSeekDialogVTable {
           openHistoryFromQueryField();
         }
       });
-      // A keystroke means the user is editing, not browsing history: close
-      // the popup rather than let it sit over the results it now covers.
-      query1Input?.addEventListener('input', () => closeSearchHistoryMenu(doc));
-
       // Multi-query UI handlers
       const addQueryBtn = doc.getElementById('zotseek-add-query-btn');
       addQueryBtn?.addEventListener('click', () => this.addQueryField());
@@ -337,14 +268,7 @@ export class ZotSeekDialogVTable {
       // Combine operator dropdown
       const operatorSelect = doc.getElementById('query-combine-operator');
       operatorSelect?.addEventListener('command', (e) => {
-        this.combineOperator = (e.target as any).value as 'and' | 'or';
-        this.updateOperatorHint();
-        this.updateFormulaVisibility();
-        // Re-search if we have multiple queries with content
-        if (this.getActiveQueries().length > 1) {
-          this.lastQuery = '';  // Force re-search
-          this.performSearch();
-        }
+        this.setCombineOperator((e.target as HTMLSelectElement).value as 'and' | 'or');
       });
 
       // AND formula dropdown (only relevant when AND is selected)
@@ -353,29 +277,9 @@ export class ZotSeekDialogVTable {
         this.andFormula = (e.target as any).value as 'min' | 'product' | 'average';
         // Re-search if we have multiple queries with AND
         if (this.combineOperator === 'and' && this.getActiveQueries().length > 1) {
-          this.lastQuery = '';  // Force re-search
           this.performSearch();
         }
       });
-
-      // Bind input events for all query fields (2, 3, 4)
-      for (let i = 2; i <= this.maxQueries; i++) {
-        const queryInput = doc.getElementById(`zotseek-query-${i}`) as HTMLInputElement;
-        queryInput?.addEventListener('input', (e) => this.onQueryInput(e));
-        queryInput?.addEventListener('keypress', (e) => {
-          if (e.key === 'Enter' && !this.isSearching) {
-            if (this.searchTimeout) {
-              win.clearTimeout(this.searchTimeout);
-              this.searchTimeout = null;
-            }
-            this.performSearch();
-          }
-        });
-
-        // Bind remove button for this query
-        const removeBtn = doc.getElementById(`zotseek-remove-query-${i}-btn`);
-        removeBtn?.addEventListener('click', () => this.removeQueryField(i));
-      }
 
       openBtn?.addEventListener('click', () => this.openSelected());
       const saveCollectionBtn = doc.getElementById('zotseek-save-collection-btn');
@@ -385,10 +289,6 @@ export class ZotSeekDialogVTable {
       // Settings button - opens ZotSeek preferences
       const settingsBtn = doc.getElementById('zotseek-settings-btn');
       settingsBtn?.addEventListener('click', () => this.openSettings());
-
-      // Find Pages button
-      const findPagesBtn = doc.getElementById('zotseek-find-pages-btn');
-      findPagesBtn?.addEventListener('click', () => this.findExactPages());
 
       // Add keyboard shortcuts
       win.addEventListener('keydown', (e) => {
@@ -456,41 +356,18 @@ export class ZotSeekDialogVTable {
         getSearchMode: () => this.getSearchMode(),
         setGranularity: (g: 'section' | 'location') => this.setGranularity(g),
         getGranularity: () => this.granularity,
-        performSearch: () => this.performSearch(),  // For triggering search from opener
-        setExcludeItemId: (id: number | undefined) => { this.excludeItemId = id; },  // For excluding current paper
+        performSearch: () => this.performSearch(),
+        searchSelection: (text: string, id?: number) => this.searchSelection(text, id),
         addQueryField: () => this.addQueryField(),  // For adding another query
         removeQueryField: (index?: number) => this.removeQueryField(index),  // For removing a query
-        setCombineOperator: (op: 'and' | 'or') => {
-          this.combineOperator = op;
-          const operatorSelect = doc.getElementById('query-combine-operator') as any;
-          if (operatorSelect) operatorSelect.value = op;
-          this.updateOperatorHint();
-        },
+        setCombineOperator: (op: 'and' | 'or') => this.setCombineOperator(op),
       };
 
       // Focus the input
       query1Input?.focus();
 
-      // Check for initial query and exclude item from window arguments (e.g., from PDF text selection)
-      const windowArgs = (win as any).arguments?.[0];
-      const initialQuery = windowArgs?.initialQuery;
-      const excludeItemId = windowArgs?.excludeItemId;
-
-      // Set exclude item ID if provided (to filter out the paper being read)
-      if (excludeItemId !== undefined) {
-        this.excludeItemId = excludeItemId;
-        this.logger.info(`Will exclude item ${excludeItemId} from search results`);
-      }
-
-      if (initialQuery && query1Input) {
-        query1Input.value = initialQuery;
-        this.logger.info('Pre-filling query from PDF selection');
-
-        // Trigger search after a brief delay to let UI settle
-        win.setTimeout(() => {
-          this.performSearch();
-        }, 150);
-      }
+      const args = (win as any).arguments?.[0];
+      if (args?.initialQuery) this.searchSelection(args.initialQuery, args.excludeItemId);
 
       this.logger.info(`Search dialog initialized (mode: ${this.searchMode})`);
     } catch (error) {
@@ -502,118 +379,136 @@ export class ZotSeekDialogVTable {
     }
   }
 
-  /**
-   * Perform the search using hybrid search
-   */
-  private async performSearch(): Promise<void> {
-    if (!this.window || this.isSearching) return;
-    const doc = this.window.document;
+  /** A selection starts a single search, just as it would in a new window. */
+  private searchSelection(text: string, excludeItemId?: number): Promise<void> {
+    const doc = this.window!.document;
+    closeSearchHistoryMenu(doc);
+    const input = doc.getElementById('zotseek-query-1') as HTMLInputElement;
+    input.value = text;
+    this.excludeItemId = excludeItemId;
+    for (let i = 2; i <= this.queryCount; i++) {
+      (doc.getElementById('zotseek-query-' + i) as HTMLInputElement).value = '';
+    }
+    this.queryCount = 1;
+    this.updateQueryFieldsVisibility();
+    return this.performSearch();
+  }
 
-    const activeQueries = this.getActiveQueries();
+  private cancelDelay(): void {
+    if (this.searchTimeout !== null) this.window?.clearTimeout(this.searchTimeout);
+    this.searchTimeout = null;
+  }
 
-    if (activeQueries.length === 0) {
+  private setSearching(busy: boolean): void {
+    const button = this.window?.document.getElementById('zotseek-btn') as HTMLButtonElement;
+    if (button) {
+      button.disabled = busy;
+      button.textContent = getString(busy ? 'search-searching' : 'search-searchLabel');
+    }
+  }
+
+  private clearResults(): void {
+    const hadRows = this.displayedResults.length > 0;
+    this.rawResults = [];
+    this.displayedResults = [];
+    this.setOpenButtonEnabled(false);
+    this.setSaveCollectionButtonEnabled(false);
+    if (hadRows) {
+      this.resultsTable?.setQueryTerms([]);
+      void this.resultsTable?.clear().catch(error => this.logger.error('Failed to clear results', error));
+    }
+  }
+
+  /** All entry points take the same snapshot. Only typing waits for a pause. */
+  private async performSearch(delay = 0): Promise<void> {
+    const win = this.window;
+    if (!win || win.closed) return;
+    const queries = this.getActiveQueries();
+    const first = (win.document.getElementById('zotseek-query-1') as HTMLInputElement).value.trim();
+    const mainQuery = first.length >= this.minQueryLength ? first : '';
+    const options: QueryOptions = {
+      mode: this.searchMode,
+      returnAllChunks: this.granularity === 'location',
+      operator: this.combineOperator,
+      andFormula: this.andFormula,
+      excludeItemId: this.excludeItemId,
+    };
+    const revision = getZotero()?.ZotSeek?.api?.searchRevision();
+    const key = JSON.stringify([queries, mainQuery, options, revision]);
+    if (this.latest?.key === key && this.searchTimeout === null &&
+        (this.running || this.rawResults.length)) return this.running;
+
+    this.cancelDelay();
+    this.pending = undefined;
+    this.latest = undefined;
+    this.clearResults();
+    this.setSearching(false);
+    if (!queries.length) {
       this.setStatus('');
       return;
     }
 
-    // Build cache key and skip if same as last search
-    const queryCacheKey = this.buildQueryCacheKey();
-    if (queryCacheKey === this.lastQuery && this.rawResults.length > 0 &&
-        this.lastRevision === this.searchRevision()) {
-      return;
-    }
+    const request = { queries, mainQuery, options, key };
+    this.latest = request;
+    const submit = () => {
+      if (!this.isCurrent(request)) return;
+      this.searchTimeout = null;
+      this.pending = request;
+      this.setSearching(true);
+      return this.running ??= this.drainSearches();
+    };
+    this.setStatus(getString('search-searchingMoment'));
+    if (!delay) return submit();
+    this.searchTimeout = win.setTimeout(submit, delay);
+  }
 
-    // Captured before the first await: the user keeps typing while the search
-    // runs, so reading the box afterwards would record a query that was never
-    // the one searched.
-    const mainQuery = (doc.getElementById('zotseek-query-1') as HTMLInputElement)?.value || '';
+  private isCurrent(request: DialogQuery): boolean {
+    return this.latest === request && !!this.window && !this.window.closed;
+  }
 
-    this.isSearching = true;
-    this.lastQuery = queryCacheKey;
-    const searchBtn = doc.getElementById('zotseek-btn') as HTMLButtonElement;
-    if (searchBtn) {
-      searchBtn.disabled = true;
-      searchBtn.textContent = getString('search-searching');
-    }
-
+  private async drainSearches(): Promise<void> {
     try {
-      this.setStatus(getString('search-initializing'));
-      this.setOpenButtonEnabled(false);
-      this.setSaveCollectionButtonEnabled(false);
+      while (this.pending) {
+        const request = this.pending;
+        this.pending = undefined;
+        await this.runSearch(request);
+      }
+    } finally {
+      this.running = undefined;
+    }
+  }
 
-      // Show search mode in status
-      const modeLabel = this.searchMode === 'hybrid' ? getString('search-hybrid') :
-                        this.searchMode === 'semantic' ? getString('search-semantic') : getString('search-keyword');
-
-      const api: SearchAPI = getZotero().ZotSeek.api;
-      const revision = this.searchRevision();
-      this.setStatus(activeQueries.length === 1
+  private async runSearch(request: DialogQuery): Promise<void> {
+    const { queries, mainQuery, options } = request;
+    try {
+      const modeLabel = options.mode === 'hybrid' ? getString('search-hybrid') :
+                        options.mode === 'semantic' ? getString('search-semantic') : getString('search-keyword');
+      this.setStatus(queries.length === 1
         ? getString('search-finding', { mode: modeLabel })
         : getString('search-findingMulti', { mode: modeLabel, op: this.combineOperator.toUpperCase() }));
-      const { raw, results } = await api.searchQueries(activeQueries, {
-        mode: this.searchMode,
-        returnAllChunks: this.granularity === 'location',
-        operator: this.combineOperator,
-        andFormula: this.andFormula,
-        excludeItemId: this.excludeItemId,
-      });
-      if (!this.window || this.window.closed) return;
+
+      const api: SearchAPI = getZotero().ZotSeek.api;
+      const { raw, results } = await api.searchQueries(queries, options);
+      if (!this.isCurrent(request)) return;
       this.rawResults = raw;
       this.displayedResults = results;
-      this.lastRevision = revision;
+      this.resultsTable?.setQueryTerms(options.mode === 'semantic'
+        ? [] : queries.flatMap(q => q.split(/\s+/)).filter(Boolean));
+      await this.resultsTable?.setHybridResults(results);
+      if (!this.isCurrent(request)) return;
 
-      // A search actually ran, so remember what it was. Only the main box:
-      // boxes 2-4 exist for AND/OR combination and are not reusable on their
-      // own. Recorded here rather than on input, so a half-typed query never
-      // reaches the history.
-      recordSearchQuery(mainQuery);
-
-      this.setSaveCollectionButtonEnabled(this.displayedResults.length > 0);
-
-      // Highlight query terms inside snippet tooltips only when a literal-term
-      // mode is active (keyword/hybrid). Pure-semantic queries have no literal
-      // term to mark, so we pass none.
-      const highlightTerms = this.searchMode === 'semantic'
-        ? []
-        : activeQueries.flatMap(q => q.split(/\s+/)).filter(Boolean);
-      this.resultsTable?.setQueryTerms(highlightTerms);
-
-      // Update table with results
-      await this.resultsTable?.setHybridResults(this.displayedResults);
-
-      // Force a re-render
-      if (this.resultsTable) {
-        await this.resultsTable.render();
-      }
-
-      // Update status with detailed info
-      const statusMsg = activeQueries.length === 1
-        ? this.buildStatusMessage()
-        : this.buildMultiQueryStatusMessage(activeQueries);
-      this.setStatus(statusMsg);
-
-      // Enable Find Pages button if we have results
-      this.setFindPagesEnabled(this.displayedResults.length > 0);
-
-      // Don't steal focus - let user continue typing in whichever field they're in
-
+      if (mainQuery) recordSearchQuery(mainQuery);
+      this.setSaveCollectionButtonEnabled(results.length > 0);
+      this.setStatus(queries.length === 1
+        ? this.buildStatusMessage() : this.buildMultiQueryStatusMessage(queries));
     } catch (error) {
+      if (!this.isCurrent(request)) return;
       const message = error instanceof Error ? error.message : String(error);
-      this.lastQuery = '';
-      this.rawResults = [];
-      this.displayedResults = [];
-      if (!this.window || this.window.closed) return;
-      this.setFindPagesEnabled(false);
-      this.setSaveCollectionButtonEnabled(false);
+      this.clearResults();
       this.setStatus(getString('search-failed', { error: message }));
-      await this.resultsTable?.clear();
       this.logger.error('Search failed:', error);
     } finally {
-      this.isSearching = false;
-      if (searchBtn) {
-        searchBtn.disabled = false;
-        searchBtn.textContent = getString('search-searchLabel');
-      }
+      if (this.isCurrent(request)) this.setSearching(false);
     }
   }
 
@@ -669,19 +564,9 @@ export class ZotSeekDialogVTable {
       this.logger.warn('Failed to save search mode preference:', e);
     }
 
-    // Clear results and re-search if there's a query
-    this.lastQuery = '';
-    this.rawResults = [];
-    this.displayedResults = [];
-    this.setSaveCollectionButtonEnabled(false);
-    this.resultsTable?.setHybridResults([]);
-
-    // Trigger new search if there are any active queries
-    if (this.getActiveQueries().length > 0) {
-      this.performSearch();
-    }
+    this.performSearch();
   }
-  
+
   /**
    * Get current search mode
    */
@@ -693,101 +578,22 @@ export class ZotSeekDialogVTable {
    * Set the results granularity
    */
   async setGranularity(granularity: 'section' | 'location'): Promise<void> {
-    const oldGranularity = this.granularity;
     this.granularity = granularity;
-    this.logger.info(`Granularity changed to: ${granularity}`);
-
-    // Update results table display mode
-    if (this.resultsTable) {
-      this.resultsTable.setGranularity(granularity);
-    }
-
-    // If granularity changed and we have a query, re-search to get appropriate data
-    // Location mode needs all chunks, section mode needs aggregated results
-    if (oldGranularity !== granularity && this.lastQuery) {
-      // Clear lastQuery to force re-search
-      const query = this.lastQuery;
-      this.lastQuery = '';
-      this.rawResults = [];
-      this.displayedResults = [];
-      this.setSaveCollectionButtonEnabled(false);
-      await this.performSearch();
-    }
+    this.resultsTable?.setGranularity(granularity);
+    await this.performSearch();
   }
 
-  // ==================== Multi-Query Methods ====================
-
-  /**
-   * Handle query input with debouncing (shared by all query fields)
-   */
-  private onQueryInput(e: Event): void {
-    const win = this.window;
-    if (!win) return;
-
-    // Clear existing timeout
-    if (this.searchTimeout) {
-      win.clearTimeout(this.searchTimeout);
-      this.searchTimeout = null;
-    }
-
-    const activeQueries = this.getActiveQueries();
-
-    // Don't search if no queries have content
-    if (activeQueries.length === 0) {
-      this.setStatus('');
-      this.rawResults = [];
-      this.displayedResults = [];
-      this.setSaveCollectionButtonEnabled(false);
-      this.enrichedData.clear();
-      this.resultsTable?.setResults([]);
-      this.lastQuery = '';
-      return;
-    }
-
-    // Check minimum query length (at least one query should meet the minimum)
-    const hasValidQuery = activeQueries.some(q => q.length >= this.minQueryLength);
-    if (!hasValidQuery) {
-      this.setStatus(`Type at least ${this.minQueryLength} characters...`);
-      return;
-    }
-
-    // Build a cache key from all queries to check if we need to re-search
-    const queryCacheKey = this.buildQueryCacheKey();
-    if (queryCacheKey === this.lastQuery && this.rawResults.length > 0 &&
-        this.lastRevision === this.searchRevision()) {
-      return;
-    }
-
-    // Set status to indicate we're waiting
-    this.setStatus(getString('search-searchingMoment'));
-
-    // Set new timeout for auto-search
-    this.searchTimeout = win.setTimeout(() => {
-      this.performSearch();
-    }, this.autoSearchDelay);
-  }
-
-  private searchRevision(): string {
-    return JSON.stringify([
-      getZotero()?.ZotSeek?.api?.searchRevision(), this.searchMode, this.granularity,
-      this.andFormula, this.excludeItemId,
-    ]);
+  private setCombineOperator(op: 'and' | 'or'): void {
+    this.combineOperator = op;
+    const select = this.window?.document.getElementById('query-combine-operator') as HTMLSelectElement;
+    if (select) select.value = op;
+    this.updateOperatorHint();
+    this.updateFormulaVisibility();
+    if (this.getActiveQueries().length > 1) this.performSearch();
   }
 
   /**
-   * Build a cache key from all active queries
-   */
-  private buildQueryCacheKey(): string {
-    const queries = this.getActiveQueries();
-    if (queries.length === 1) {
-      return queries[0];
-    }
-    // Include operator in key so changing AND/OR triggers re-search
-    return `${queries.join('|')}:${this.combineOperator}`;
-  }
-
-  /**
-   * Get all active queries (non-empty, from visible fields)
+   * Read the visible fields that meet the minimum length after trimming.
    */
   private getActiveQueries(): string[] {
     const queries: string[] = [];
@@ -854,7 +660,6 @@ export class ZotSeekDialogVTable {
     this.updateQueryFieldsVisibility();
 
     // Re-search with remaining queries
-    this.lastQuery = '';
     this.performSearch();
 
     this.logger.info(`Removed query field ${targetIndex}, now have ${this.queryCount} queries`);
@@ -977,7 +782,7 @@ export class ZotSeekDialogVTable {
    * Handle selection change in table
    */
   private onSelectionChange(indices: number[]): void {
-    this.setOpenButtonEnabled(indices.length > 0);
+    this.setOpenButtonEnabled(indices.length > 0 && this.displayedResults.length > 0);
 
     // Don't update status with selection - the table highlight is enough
   }
@@ -996,12 +801,7 @@ export class ZotSeekDialogVTable {
         this.setStatus('Item is not in your local Zotero library');
         return;
       }
-      // Get page number (exact from Find Pages, or estimated from index)
-      const exactPage = this.resultsTable?.getExactPage(localId);
-      const hybridResult = result as HybridSearchResult;
-      const pageNumber = exactPage || hybridResult.pageNumber;
-
-      this.openItem(localId, pageNumber, hybridResult.noteKey, hybridResult);
+      this.openItem(localId, result);
     }
   }
 
@@ -1026,10 +826,7 @@ export class ZotSeekDialogVTable {
         this.setStatus('Item is not in your local Zotero library');
         return;
       }
-      const exactPage = this.resultsTable?.getExactPage(localId);
-      const hybridResult = result as HybridSearchResult;
-      const pageNumber = exactPage || hybridResult.pageNumber;
-      this.openItem(localId, pageNumber, hybridResult.noteKey, hybridResult);
+      this.openItem(localId, result);
     } else {
       // Multiple selection: select all in Zotero library (skip orphans)
       const itemIds = results
@@ -1044,54 +841,9 @@ export class ZotSeekDialogVTable {
     }
   }
 
-  /**
-   * Open an item in Zotero, optionally to a specific page.
-   *
-   * When the result came from a child note, the note itself is selected
-   * rather than its parent: selecting a note already shows it in the
-   * right-hand pane, which is what every other result does too. When it came
-   * from an annotation, the reader opens on that annotation. A key that no
-   * longer resolves falls back to the parent item, so a stale key costs
-   * precision, not the click.
-   */
-  private async openItem(
-    itemId: number,
-    pageNumber?: number,
-    noteKey?: string,
-    annotation?: { annotationKey?: string; attachmentKey?: string }
-  ): Promise<void> {
+  private async openItem(itemId: number, result: SearchResult | HybridSearchResult): Promise<void> {
     try {
-      if (annotation?.annotationKey && annotation.attachmentKey) {
-        await this.zoteroAPI.selectItem(itemId);
-        if (await openAnnotation(itemId, annotation.attachmentKey, annotation.annotationKey)) {
-          this.logger.info(`Opened annotation ${annotation.annotationKey} of item ${itemId}`);
-          return;
-        }
-        this.logger.warn(`Annotation ${annotation.annotationKey} of item ${itemId} is gone; opening the item instead`);
-      }
-
-      const noteId = noteKey ? resolveNoteItemId(itemId, noteKey) : null;
-      if (noteId) {
-        this.zoteroAPI.selectItem(noteId);
-        this.logger.info(`Selected note ${noteKey} of item ${itemId}`);
-        return;
-      }
-      if (noteKey) {
-        this.logger.warn(`Note ${noteKey} of item ${itemId} is gone; selecting the item instead`);
-      }
-
-      // Select the item in the library, and wait for it: the selection ends
-      // by switching to the library tab, which must happen before the reader
-      // opens, not after
-      await this.zoteroAPI.selectItem(itemId);
-
-      // If we have a page number, open PDF to that page
-      if (pageNumber) {
-        await this.zoteroAPI.openPDFToPage(itemId, pageNumber);
-        this.logger.info(`Opened item ${itemId} to page ${pageNumber}`);
-      }
-
-      // Keep dialog open so user can browse more results
+      await this.zoteroAPI.openResult(itemId, result);
     } catch (error) {
       this.logger.error('Failed to open item:', error);
       this.setStatus('Failed to open item in Zotero');
@@ -1230,7 +982,7 @@ export class ZotSeekDialogVTable {
    */
   private suggestedNameForQuery(): string {
     const date = new Date().toISOString().slice(0, 10);
-    const rawQuery = (this.lastQuery || '').trim();
+    const rawQuery = this.latest?.queries.join(' ' + this.combineOperator.toUpperCase() + ' ') ?? '';
     const MAX = 60;
     const truncQuery = rawQuery.length > MAX ? rawQuery.slice(0, MAX - 1) + '…' : rawQuery;
     if (truncQuery.length === 0) {
@@ -1300,80 +1052,6 @@ export class ZotSeekDialogVTable {
   }
 
   /**
-   * Enable/disable find pages button
-   */
-  private setFindPagesEnabled(enabled: boolean): void {
-    const btn = this.window?.document.getElementById('zotseek-find-pages-btn') as HTMLButtonElement;
-    if (btn) {
-      btn.disabled = !enabled;
-    }
-  }
-
-  /**
-   * Find exact PDF page numbers for all search results
-   * Uses PDFWorker to search each PDF page-by-page
-   */
-  private async findExactPages(): Promise<void> {
-    if (!this.resultsTable || this.displayedResults.length === 0) return;
-
-    const findPagesBtn = this.window?.document.getElementById('zotseek-find-pages-btn') as HTMLButtonElement;
-    if (findPagesBtn) {
-      findPagesBtn.disabled = true;
-      findPagesBtn.textContent = 'Finding...';
-    }
-
-    try {
-      const itemIds = this.resultsTable.getResultItemIds();
-      const foundPages = new Map<number, number>();
-      let processed = 0;
-      let found = 0;
-
-      this.setStatus(`Finding page locations (0/${itemIds.length})...`);
-
-      for (const itemId of itemIds) {
-        processed++;
-
-        // Get search text (title) for this item
-        const searchText = this.resultsTable.getSearchTextForItem(itemId);
-        if (!searchText) continue;
-
-        // Find exact page using PDFWorker
-        try {
-          const page = await this.zoteroAPI.findExactPage(itemId, searchText);
-          if (page !== null) {
-            foundPages.set(itemId, page);
-            found++;
-          }
-        } catch (error) {
-          this.logger.warn(`Failed to find page for item ${itemId}:`, error);
-        }
-
-        // Update status periodically
-        if (processed % 3 === 0 || processed === itemIds.length) {
-          this.setStatus(`Finding page locations (${processed}/${itemIds.length})...`);
-        }
-      }
-
-      // Update the table with found pages
-      await this.resultsTable.updateExactPages(foundPages);
-
-      // Show completion status
-      this.setStatus(`Found ${found}/${processed} page locations`);
-      this.logger.info(`Found exact pages for ${found}/${processed} items`);
-
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(`Failed to find pages: ${message}`);
-      this.logger.error('Find pages failed:', error);
-    } finally {
-      if (findPagesBtn) {
-        findPagesBtn.disabled = false;
-        findPagesBtn.textContent = 'Find Pages';
-      }
-    }
-  }
-
-  /**
    * Close the dialog
    */
   private close(): void {
@@ -1414,20 +1092,15 @@ export class ZotSeekDialogVTable {
    * Cleanup (called from XHTML onunload)
    */
   cleanup(): void {
-    // Clear any pending search timeout
-    if (this.searchTimeout && this.window) {
-      this.window.clearTimeout(this.searchTimeout);
-      this.searchTimeout = null;
-    }
-
+    this.cancelDelay();
+    this.latest = undefined;
+    this.pending = undefined;
     this.resultsTable?.destroy();
     this.resultsTable = null;
     this.rawResults = [];
     this.displayedResults = [];
     this.setSaveCollectionButtonEnabled(false);
-    this.enrichedData.clear();
     this.window = null;
-    this.lastQuery = '';
     this.excludeItemId = undefined;  // Reset excluded item
     this.queryCount = 1;  // Reset to single query mode
     this.combineOperator = 'and';  // Reset operator

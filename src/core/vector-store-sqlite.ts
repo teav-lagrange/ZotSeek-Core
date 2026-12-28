@@ -41,7 +41,7 @@ declare const IOUtils: any;
 // Database configuration
 const DB_NAME = 'zotseek';           // Schema name when attached
 const DB_FILE = 'zotseek.sqlite';    // Database filename
-const SCHEMA_VERSION = 10;           // v10: chunks.note_key (which child note a note chunk came from)
+export const SCHEMA_VERSION = 11; // v11 adds chunks.attachment_key for physical PDF pages
 
 /**
  * Safety valve on the term-match read behind `getChunkTextsContaining()`.
@@ -55,6 +55,22 @@ const MAX_TERM_MATCH_CHUNKS = 600;
 // Both the read and replacement paths must agree on which rows survive.
 const DOCUMENT_SOURCES = [...DOCUMENT_TEXT_SOURCES];
 const DOCUMENT_PARAMS = DOCUMENT_SOURCES.map(() => '?').join(', ');
+
+// Both write paths use the same column order and SQLite parameter budget.
+const CHUNK_COLUMNS = [
+  'item_pk', 'chunk_index', 'model_id', 'chunk_text', 'text_source', 'embedding',
+  'page_number', 'paragraph_index', 'start_char', 'end_char', 'bbox', 'note_key', 'attachment_key',
+];
+const CHUNK_VALUES = `(${CHUNK_COLUMNS.map(() => '?').join(', ')})`;
+const CHUNK_BATCH_SIZE = Math.floor(480 / CHUNK_COLUMNS.length);
+
+function chunkParameters(itemPk: number, e: PaperEmbedding, vector: string) {
+  return [
+    itemPk, e.chunkIndex ?? 0, e.modelId, e.chunkText || null, e.textSource, vector,
+    e.pageNumber ?? null, e.paragraphIndex ?? null, e.startChar ?? null, e.endChar ?? null,
+    e.bbox ?? null, e.noteKey ?? null, e.attachmentKey ?? null,
+  ];
+}
 
 // Bound transient memory by passages, including very large single papers.
 // Periodic collection releases the mozStorage rows retained by Gecko.
@@ -294,7 +310,7 @@ export class VectorStoreSQLite {
 
   /** Inspect only the attached database, before writing any schema or metadata.
    * Older builds could stamp a newer version than the actual tables support. */
-  private async inspectSchema(): Promise<'empty' | 7 | 8 | 9 | 10> {
+  private async inspectSchema(): Promise<'empty' | 7 | 8 | 9 | 10 | 11> {
     const db = Zotero.DB;
     const tables = new Set<string>(await db.columnQueryAsync(
       `SELECT name FROM ${DB_NAME}.sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'`
@@ -319,7 +335,8 @@ export class VectorStoreSQLite {
     if (!items.has('library_key') || !items.has('item_pk') || !chunks.has('item_pk')) throw unsupported;
     if (!chunks.has('model_id')) return 8;
     if (!tables.has('item_models')) throw unsupported;
-    return chunks.has('note_key') ? 10 : 9;
+    if (!chunks.has('note_key')) return 9;
+    return chunks.has('attachment_key') ? 11 : 10;
   }
 
   private async prepareSchema(reconnecting: boolean): Promise<void> {
@@ -334,7 +351,7 @@ export class VectorStoreSQLite {
     if (version === 7) await this.migrateToV8();
     if (version <= 8) await this.migrateToV9();
     else await this.createIndexes();
-    if (version <= 9) await this.migrateToV10();
+    if (version < SCHEMA_VERSION) await this.addSourceKeys();
   }
 
   /** Backups must report the version detected from the actual columns. */
@@ -810,26 +827,16 @@ export class VectorStoreSQLite {
     this.invalidateCache();
   }
 
-  /**
-   * Migrate to schema v10: record which child note a note chunk came from.
-   *
-   * Adds a nullable `chunks.note_key` holding the note's stable 8-char Zotero
-   * key. Local item IDs are deliberately not stored (that was the point of the
-   * v8 identity work), so the database stays copyable between machines.
-   *
-   * No backup file and no back-fill: this only appends a nullable column, so
-   * there is nothing to rewrite and nothing to lose. Existing rows keep NULL,
-   * which is correct — they are either not note chunks at all, or note chunks
-   * written before this column existed, which simply open their parent item
-   * until the item is re-indexed.
-   *
-   * The column is authoritative on databases opened by older builds.
-   */
-  private async migrateToV10(): Promise<void> {
-    const cols: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(chunks)`);
-    if (cols.some(c => c.name === 'note_key')) return;
+  /** Append nullable source keys without rewriting passages. Rows from older
+   * indexes must keep NULL until the relevant note or PDF is read again. */
+  private async addSourceKeys(): Promise<void> {
     await Zotero.DB.executeTransaction(async () => {
-      await Zotero.DB.queryAsync(`ALTER TABLE ${DB_NAME}.chunks ADD COLUMN note_key TEXT`);
+      const columns: { name: string }[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(chunks)`);
+      for (const key of ['note_key', 'attachment_key']) {
+        if (!columns.some(c => c.name === key)) {
+          await Zotero.DB.queryAsync(`ALTER TABLE ${DB_NAME}.chunks ADD COLUMN ${key} TEXT`);
+        }
+      }
       await this.updateSchemaVersion(SCHEMA_VERSION);
     });
     this.invalidateCache();
@@ -871,6 +878,7 @@ export class VectorStoreSQLite {
         end_char INTEGER,
         bbox TEXT,
         note_key TEXT,
+        attachment_key TEXT,
         PRIMARY KEY (item_pk, chunk_index, model_id),
         FOREIGN KEY (item_pk) REFERENCES items(item_pk) ON DELETE CASCADE
       )
@@ -1019,6 +1027,7 @@ export class VectorStoreSQLite {
     endChar?: number | null;
     bbox?: string | null;
     noteKey?: string | null;
+    attachmentKey?: string | null;
   }): PaperEmbedding {
     const itemId = localItemIDFromIdentity({
       libraryKey: row.libraryKey,
@@ -1026,6 +1035,8 @@ export class VectorStoreSQLite {
     }) ?? undefined;
     const libraryId = localLibraryIDFromKey(row.libraryKey) ?? undefined;
 
+    // Metadata summaries in older indexes used a synthetic page 1.
+    const document = DOCUMENT_TEXT_SOURCES.has(row.textSource);
     return {
       itemPk: row.itemPk,
       libraryKey: row.libraryKey,
@@ -1041,12 +1052,13 @@ export class VectorStoreSQLite {
       modelId: row.modelId,
       indexedAt: row.indexedAt,
       contentHash: row.contentHash,
-      pageNumber: row.pageNumber != null ? Number(row.pageNumber) : undefined,
-      paragraphIndex: row.paragraphIndex != null ? Number(row.paragraphIndex) : undefined,
+      pageNumber: document && row.pageNumber != null ? Number(row.pageNumber) : undefined,
+      paragraphIndex: document && row.paragraphIndex != null ? Number(row.paragraphIndex) : undefined,
       startChar: row.startChar != null ? Number(row.startChar) : undefined,
       endChar: row.endChar != null ? Number(row.endChar) : undefined,
       bbox: row.bbox || undefined,
       noteKey: row.noteKey || undefined,
+      attachmentKey: row.attachmentKey || undefined,
     };
   }
 
@@ -1242,21 +1254,8 @@ export class VectorStoreSQLite {
 
       await Zotero.DB.queryAsync(`
         INSERT OR REPLACE INTO ${DB_NAME}.chunks
-        (item_pk, chunk_index, model_id, chunk_text, text_source, embedding,
-         page_number, paragraph_index, start_char, end_char, bbox, note_key)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `, [
-        itemPk, chunkIndex, embedding.modelId,
-        embedding.chunkText || null,
-        embedding.textSource,
-        embeddingStr,
-        embedding.pageNumber ?? null,
-        embedding.paragraphIndex ?? null,
-        embedding.startChar ?? null,
-        embedding.endChar ?? null,
-        embedding.bbox ?? null,
-        embedding.noteKey ?? null,
-      ]);
+        (${CHUNK_COLUMNS.join(', ')}) VALUES ${CHUNK_VALUES}
+      `, chunkParameters(itemPk, embedding, embeddingStr));
 
       this.logger.debug(`Stored chunk for (${embedding.libraryKey}, ${embedding.itemKey}) idx=${chunkIndex}`);
     } finally {
@@ -1358,27 +1357,20 @@ export class VectorStoreSQLite {
 
         // Keep the entire replacement atomic. Bound each statement to 480
         // parameters and encode only the batch about to be written.
-        for (let start = 0; start < embeddings.length; start += 40) {
-          const batch = embeddings.slice(start, start + 40);
+        for (let start = 0; start < embeddings.length; start += CHUNK_BATCH_SIZE) {
+          const batch = embeddings.slice(start, start + CHUNK_BATCH_SIZE);
           const params = batch.flatMap(e => {
             const key = `${e.libraryKey}|${e.itemKey}`;
             const itemPk = pkByIdent.get(key);
             if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`);
-            return [
-              itemPk, e.chunkIndex ?? 0, e.modelId, e.chunkText || null,
-              e.textSource, this.embeddingToBase64(e.embedding), e.pageNumber ?? null,
-              e.paragraphIndex ?? null, e.startChar ?? null, e.endChar ?? null,
-              e.bbox ?? null, e.noteKey ?? null,
-            ];
+            return chunkParameters(itemPk, e, this.embeddingToBase64(e.embedding));
           });
           // On a partial replacement, a collision with a retained passage
           // must roll back the checkpoint, including the metadata changes.
           const insert = options?.preserveDocument ? 'INSERT' : 'INSERT OR REPLACE';
           await Zotero.DB.queryAsync(
             `${insert} INTO ${DB_NAME}.chunks
-             (item_pk, chunk_index, model_id, chunk_text, text_source, embedding,
-              page_number, paragraph_index, start_char, end_char, bbox, note_key)
-             VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',')}`,
+             (${CHUNK_COLUMNS.join(', ')}) VALUES ${batch.map(() => CHUNK_VALUES).join(',')}`,
             params);
         }
       });
@@ -1402,13 +1394,13 @@ export class VectorStoreSQLite {
 
   /**
    * Delete all chunks AND the item row for a given stable identity.
-   * No-op if the item is not indexed.
+   * Return true only if the transaction removed an item row.
    *
    * SQLite foreign-key enforcement is OFF by default in Zotero's DB
    * connection, so we cannot rely on `ON DELETE CASCADE`. We delete
    * chunks explicitly inside a transaction.
    */
-  async deleteItem(libraryKey: string, itemKey: string): Promise<void> {
+  async deleteItem(libraryKey: string, itemKey: string): Promise<boolean> {
     await this.ensureInit();
 
     const pk = await Zotero.DB.valueQueryAsync(
@@ -1417,9 +1409,10 @@ export class VectorStoreSQLite {
     );
     if (!pk || Number(pk) <= 0) {
       this.logger.debug(`deleteItem: no item for (${libraryKey}, ${itemKey})`);
-      return;
+      return false;
     }
 
+    let removed = false;
     await this.invalidatingTransaction(async () => {
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
@@ -1433,13 +1426,15 @@ export class VectorStoreSQLite {
         `DELETE FROM ${DB_NAME}.items WHERE item_pk = ?`,
         [Number(pk)]
       );
+      removed = Number(await Zotero.DB.valueQueryAsync('SELECT changes()')) === 1;
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.orphan_items WHERE item_pk = ?`,
         [Number(pk)]
       );
     });
 
-    this.logger.debug(`Deleted item (${libraryKey}, ${itemKey})`);
+    if (removed) this.logger.debug(`Deleted item (${libraryKey}, ${itemKey})`);
+    return removed;
   }
 
   /**
@@ -1477,15 +1472,15 @@ export class VectorStoreSQLite {
   }
 
   /** @deprecated Use deleteItem(libraryKey, itemKey). Resolves identity via the resolver. */
-  async delete(itemId: number): Promise<void> {
+  async delete(itemId: number): Promise<boolean> {
     await this.ensureInit();
     const item = Zotero.Items.get(itemId);
     if (!item) {
       this.logger.warn(`delete(${itemId}): item not in Zotero`);
-      return;
+      return false;
     }
     const id = identityFromItem(item);
-    if (!id) return;
+    if (!id) return false;
     return this.deleteItem(id.libraryKey, id.itemKey);
   }
 
@@ -1613,20 +1608,22 @@ export class VectorStoreSQLite {
   }
 
   /** Reuse the active model's document in place, even with its PDF offline.
-   * Only the passage order, text (for change detection) and coverage are needed. */
+   * Change detection uses passage order, text, source keys and pages. */
   async getStoredDocument(libraryKey: string, itemKey: string, modelId: string): Promise<StoredDocument | null> {
     await this.ensureInit();
     const passages: StoredDocument['passages'] = [];
     let status: Omit<StoredDocument, 'passages'> | undefined;
     await this.readRows(
-      `SELECT c.chunk_index, c.chunk_text, im.was_truncated, im.pages_indexed, im.pages_total
+      `SELECT c.chunk_index, c.chunk_text, im.was_truncated, im.pages_indexed, im.pages_total,
+              c.attachment_key, c.page_number
        FROM ${DB_NAME}.items i JOIN ${DB_NAME}.chunks c USING(item_pk)
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = c.item_pk AND im.model_id = c.model_id
        WHERE i.library_key = ? AND i.item_key = ? AND c.model_id = ?
          AND c.text_source IN (${DOCUMENT_PARAMS}) ORDER BY c.chunk_index`,
       [libraryKey, itemKey, modelId, ...DOCUMENT_SOURCES], col => {
         status ??= { wasTruncated: !!col(2), pagesIndexed: Number(col(3)), pagesTotal: Number(col(4)) };
-        passages.push({ index: Number(col(0)), text: col(1) ?? '' });
+        passages.push({ index: Number(col(0)), text: col(1) ?? '',
+          attachmentKey: col(5) || undefined, pageNumber: col(6) ?? undefined });
       });
     return status ? { ...status, passages } : null;
   }
@@ -1695,7 +1692,7 @@ export class VectorStoreSQLite {
     await this.readRows(
       `SELECT i.item_pk, i.library_key, i.item_key, i.title, i.abstract, i.indexed_at, i.content_hash,
               c.model_id, c.chunk_index, c.chunk_text, c.text_source, c.embedding, c.page_number,
-              c.paragraph_index, c.start_char, c.end_char, c.bbox, c.note_key
+              c.paragraph_index, c.start_char, c.end_char, c.bbox, c.note_key, c.attachment_key
        FROM ${DB_NAME}.items i JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
        WHERE ${where}
        ORDER BY c.item_pk, c.chunk_index, c.model_id ${firstOnly ? 'LIMIT 1' : ''}`,
@@ -1705,7 +1702,7 @@ export class VectorStoreSQLite {
           abstract: col(4), indexedAt: col(5), contentHash: col(6), modelId: col(7),
           chunkIndex: Number(col(8)), chunkText: col(9), textSource: col(10), embedding: col(11),
           pageNumber: col(12), paragraphIndex: col(13), startChar: col(14), endChar: col(15),
-          bbox: col(16), noteKey: col(17),
+          bbox: col(16), noteKey: col(17), attachmentKey: col(18),
         }));
       });
     return rows;
@@ -1842,17 +1839,20 @@ export class VectorStoreSQLite {
       }
       const embedding = decoder.decode(column(7));
       if (embedding.length === 0) unreadable++;
-      const pageNumber = column(8);
-      const paragraphIndex = column(9);
+      const textSource = (column(5) as TextSourceType) || 'abstract';
+      const document = DOCUMENT_TEXT_SOURCES.has(textSource);
+      const pageNumber = document ? column(8) : null;
+      const paragraphIndex = document ? column(9) : null;
       rows.push({
         ...paper,
         chunkIndex: Number(column(4)),
-        textSource: (column(5) as TextSourceType) || 'abstract',
+        textSource,
         modelId: column(6) || '',
         embedding,
         pageNumber: pageNumber != null ? Number(pageNumber) : undefined,
         paragraphIndex: paragraphIndex != null ? Number(paragraphIndex) : undefined,
         noteKey: column(10) || undefined,
+        attachmentKey: column(11) || undefined,
       });
     };
 
@@ -1888,7 +1888,7 @@ export class VectorStoreSQLite {
       // multi-column result array may be empty.
       await Zotero.DB.queryAsync(
         `SELECT c.item_pk, i.library_key, i.item_key, i.title, c.chunk_index, c.text_source,
-                c.model_id, c.embedding, c.page_number, c.paragraph_index, c.note_key
+                c.model_id, c.embedding, c.page_number, c.paragraph_index, c.note_key, c.attachment_key
          FROM ${from}
          WHERE ${filters.join(' AND ')}${cursor}
          ORDER BY ${order} LIMIT ${CACHE_PAGE_ROWS}`,
@@ -2144,8 +2144,8 @@ export class VectorStoreSQLite {
   }
 
   /**
-   * Clear all embeddings (v9 schema): empties chunks, item_models, items, and orphan_items,
-   * and resets the autoincrement counter so item_pk starts back at 1.
+   * Clear every model and library, including last-run metadata. Keep the
+   * schema version, migration records and unrelated metadata.
    */
   async clear(): Promise<void> {
     await this.ensureInit();
@@ -2155,6 +2155,9 @@ export class VectorStoreSQLite {
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.items`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.orphan_items`);
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${DB_NAME}.metadata WHERE key IN ('indexingMode', 'lastIndexDurationMs')`
+      );
       // Reset autoincrement counter so item_pks start from 1 again.
       // sqlite_sequence is the SQLite system table; failure here is non-fatal
       // (e.g. if AUTOINCREMENT was never used), so isolate the error.
@@ -2166,7 +2169,7 @@ export class VectorStoreSQLite {
         this.logger.warn(`clear(): could not reset sqlite_sequence: ${e}`);
       }
     });
-    this.logger.info('Cleared all embeddings (v9 schema)');
+    this.logger.info('Cleared all embeddings and last-run metadata');
   }
 
   /**

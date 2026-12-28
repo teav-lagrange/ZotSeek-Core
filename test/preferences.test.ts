@@ -163,6 +163,26 @@ test('public discovery needs no key and changing credentials invalidates the pro
   assert.deepEqual(headers, [null,null]);
 });
 
+test('agent access depends on the HTTP listener independently of Zotero library API access', () => {
+  for (const libraryAPI of [true, false]) {
+    for (const port of [undefined, 23127]) {
+      const z = installZoteroStub({ 'zotseek.mcpServer.enabled': true, 'httpServer.localAPI.enabled': libraryAPI });
+      z.Server = { port };
+      const { doc, elements } = pane('mcpserver-info', 'mcpserver-warning', 'mcpserver-command');
+      new IndexPreferences(doc, logger).init();
+      assert.equal(elements['mcpserver-warning'].style.display, port ? 'none' : 'block');
+      assert.equal(elements['mcpserver-info'].style.display, port ? 'block' : 'none');
+      if (port) assert.match(elements['mcpserver-command'].textContent, /localhost:23127\/zotseek\/mcp/);
+      assert.equal(z.prefs.get('httpServer.localAPI.enabled'), libraryAPI);
+    }
+  }
+  for (const file of ['content/preferences.xhtml', 'locale/en-US/zotseek.ftl']) {
+    const text = readFileSync(file, 'utf8');
+    assert.match(text, /mcpServerWarning.*HTTP.*Enable and Restart/);
+    assert.doesNotMatch(text, /Allow other applications on this computer/);
+  }
+});
+
 test('a stopped Zotero HTTP server leaves the rest of the preferences available', () => {
   const z = installZoteroStub({'zotseek.mcpServer.enabled':true});
   z.Server = { get port() { throw Error('Server not initialized'); } };
@@ -175,4 +195,52 @@ test('a stopped Zotero HTTP server leaves the rest of the preferences available'
   elements['pref-indexNotes'].checked = true;
   elements['pref-indexNotes'].dispatchEvent(new Event('command'));
   assert.equal(z.prefs.get('zotseek.indexNotes'),true);
+});
+
+test('numeric controls preserve both limits, clamp outliers and restore the saved value on empty input', () => {
+  const z = installZoteroStub();
+  const paneSource = readFileSync('content/preferences.xhtml', 'utf8');
+  for (const [id, min, max, initial] of [
+    ['maxTokens', 200, 8000, 2000], ['maxChunksPerPaper', 1, 200, 100],
+    ['topK', 5, 100, 20], ['minSimilarity', 0, 100, 30],
+  ] as const) {
+    const key = 'zotseek.' + (id === 'minSimilarity' ? 'minSimilarityPercent' : id);
+    const input = 'pref-' + id;
+    const markup = paneSource.split(' id="zotseek-' + input + '"')[1].split('/>')[0];
+    assert.ok(markup.includes(`min="${min}" max="${max}"`));
+    const { doc, elements } = pane(input);
+    const index = new IndexPreferences(doc, logger);
+    index.init();
+    index.bind(new PreferenceEvents(), () => {});
+    const field = elements[input];
+    assert.equal(field.value, String(initial));
+    for (const [value, expected] of [[max, max], [min, min], [max + 1, max], [min - 1, min],
+      [initial, initial], ['', initial], ['invalid', initial]]) {
+      field.value = String(value);
+      field.dispatchEvent(new Event('change'));
+      assert.equal(z.prefs.get(key), expected, key);
+      assert.equal(field.value, String(expected));
+      const reopened = pane(input);
+      new IndexPreferences(reopened.doc, logger).init();
+      assert.equal(reopened.elements[input].value, String(expected));
+    }
+  }
+});
+
+test('an empty exclusion tag survives closing and reopening the pane', () => {
+  const z = installZoteroStub();
+  const { doc, elements } = pane('pref-excludeTag');
+  const index = new IndexPreferences(doc, logger);
+  const events = new PreferenceEvents();
+  index.init();
+  index.bind(events, () => {});
+  const field = elements['pref-excludeTag'];
+  assert.equal(field.value, 'zotseek-exclude');
+  field.value = '   ';
+  field.dispatchEvent(new Event('change'));
+  events.destroy();
+  assert.equal(z.prefs.get('zotseek.excludeTag'), '');
+  const reopened = pane('pref-excludeTag');
+  new IndexPreferences(reopened.doc, logger).init();
+  assert.equal(reopened.elements['pref-excludeTag'].value, '');
 });

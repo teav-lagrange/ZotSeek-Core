@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { IndexingEngine } from '../src/core/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
-import { hashContent, textExtractor } from '../src/core/text-extractor';
+import { hashPassages, textExtractor } from '../src/core/text-extractor';
 import type { PaperEmbedding } from '../src/core/storage-types';
 
 async function fixture(kind: 'auto' | 'backfill') {
@@ -34,7 +34,7 @@ async function fixture(kind: 'auto' | 'backfill') {
   const body = Array.from({ length: 19 }, (_, i) => ({
     ...first, chunkIndex: i + 1, chunkText: 'Body ' + i, embedding: [i + 1, 1],
     textSource: sources[i % sources.length], pageNumber: i + 1, paragraphIndex: 2,
-    startChar: 10, endChar: 25, bbox: '[1,2,3,4]',
+    attachmentKey: 'BBBB3333', startChar: 10, endChar: 25, bbox: '[1,2,3,4]',
   }));
   const old = { ...first, chunkIndex: 20, textSource: 'note' as const, noteKey: 'NOTE2222', chunkText: 'Old' };
   await store.putBatch(kind === 'auto' ? [first, ...body, old] : [first, ...body]);
@@ -71,8 +71,10 @@ for (const kind of ['auto', 'backfill'] as const) {
     assert.equal((await store.getAllCached(undefined, model)).length, 21);
     const [status] = db.prepare(`SELECT pages_indexed, pages_total, was_truncated, content_hash
       FROM zotseek.item_models WHERE model_id=?`).all(model);
-    assert.deepEqual(Object.values(status), [19, 21, 1, hashContent(rows.map(r => r.chunkText).join('\n\n'))]);
-    assert.equal((await update()).guarded, 1);
+    assert.equal(rows[1].attachmentKey, 'BBBB3333');
+    const passages = rows.map(r => ({ text: r.chunkText!, attachmentKey: r.attachmentKey, pageNumber: r.pageNumber }));
+    assert.deepEqual(Object.values(status), [19, 21, 1, hashPassages(passages)]);
+    assert.equal((await update()).unchanged, 1);
     removeNote();
     assert.equal((await update()).recorded, 1);
     assert.equal((await store.getAllCached(undefined, model)).length, 20);

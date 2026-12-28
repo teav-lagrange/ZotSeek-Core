@@ -52,9 +52,8 @@ export function registerEndpoints(): void {
     logger.info(`Local endpoints registered on http://127.0.0.1:${port} (MCP: ${MCP_PATH})`);
   } else {
     logger.warn(
-      'Endpoints registered, but Zotero HTTP server is not running. ' +
-      'Enable "Allow other applications on this computer to communicate ' +
-      'with Zotero" in Zotero Settings > Advanced.'
+      'Zotero HTTP port unavailable. If the HTTP server is disabled, choose Enable and Restart ' +
+      'in Settings → Advanced. The library API can stay off.'
     );
   }
 }

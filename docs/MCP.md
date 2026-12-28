@@ -2,9 +2,7 @@
 
 ZotSeek can expose your indexed library to AI agents and scripts through a local MCP server and matching REST endpoints, served on Zotero's own HTTP server.
 
-This needs no extra software: the endpoints run inside the Zotero you already have open. They are **opt-in** (off by default), **read-only** (nothing can modify your library or the index), and bound to **localhost only** — no data leaves your machine.
-
-Everything routes through the running Zotero, where your embeddings and index already live, so **Zotero must be running** for the endpoints to respond.
+Access is **off by default**. Zotero must be running. When enabled, local applications can read library metadata and full matching passages. Review [client access](#security) before connecting an agent.
 
 > Looking for the in-Zotero JavaScript API for other plugins (`Zotero.ZotSeek.api`)? See [API.md](API.md).
 
@@ -12,11 +10,13 @@ Everything routes through the running Zotero, where your embeddings and index al
 
 ### 1. Enable AI Agent Access
 
-In Zotero, open **Settings → ZotSeek → AI Agent Access** and check **"Allow AI agents to search your library (local MCP server)"**. This is off by default. Toggling it takes effect immediately — no restart needed.
+In Zotero, open **Settings → ZotSeek → Integrations & Maintenance → AI Agent Access** and check **"Allow AI agents to search your library (local MCP server)"**. This is off by default. Toggling it takes effect immediately — no restart needed.
 
-### 2. Allow Zotero's local HTTP server
+### 2. Check the HTTP listener
 
-The endpoints ride on Zotero's built-in HTTP server, which must be enabled: **Settings → Advanced → "Allow other applications on this computer to communicate with Zotero"**. If this is off, the ZotSeek pane shows a warning. Zotero serves on `localhost:23119`.
+Use the port shown by ZotSeek. The examples below use Zotero’s default port, 23119. If the pane reports an unavailable port, check **Settings → Advanced**. When the HTTP server is disabled, choose **Enable and Restart**. If it is already enabled, check Zotero’s debug output for a port conflict.
+
+Zotero 11 starts the listener according to `extensions.zotero.httpServer.enabled`. The separate library API permission (`extensions.zotero.httpServer.localAPI.enabled`) can stay off.
 
 ### 3. Connect your MCP client
 
@@ -41,19 +41,19 @@ or equivalently in `~/.codex/config.toml`:
 url = "http://localhost:23119/zotseek/mcp"
 ```
 
-Any other MCP client that supports the HTTP transport works the same way (for example, a Claude Desktop custom connector). Point it at the URL above.
+The process that sends HTTP requests must be able to reach Zotero on this computer. A cloud-hosted connector resolves localhost on its own host.
 
 ## MCP Tools
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `search` | `query` *(required)*; `max_results` (1–100, default 10); `mode` (`hybrid` \| `semantic` \| `keyword`, default `hybrid`); `granularity` (`papers` \| `passages`, default `papers`); `min_similarity` (0–1, defaults to your ZotSeek preference); `library_key` (`user` or `group:<groupID>`, omit to search all indexed libraries) | Ranked results from a semantic/keyword search over the library |
+| `search` | `query` *(required)*; `max_results` (1–100, default 10); `mode` (`hybrid` \| `semantic` \| `keyword`, default `hybrid`); `granularity` (`papers` \| `passages`, default `papers`); `min_similarity` (0–1, defaults to your ZotSeek preference); `library_key` (`user` or `group:<groupID>`, optional) | Ranked results from a semantic/keyword search over the library |
 | `find_similar` | `item_key` *(required, 8-character Zotero key)*; `library_key` (`user` or `group:<groupID>`, default `user`); `max_results` (1–100, default 10) | Papers similar to a known library item, by its stored embeddings |
 | `index_status` | *(none)* | `{ready, modelLoaded, indexedPapers, totalChunks, modelId, activeModel, coverage, lastIndexed, storageUsedBytes}` |
 
-`mode` mirrors the ZotSeek UI: **hybrid** fuses semantic and keyword results with RRF, honoring your ZotSeek preferences including automatic weight adjustment, so it returns the same ranking you see in the ZotSeek dialog; **semantic** uses embeddings only (same code path as the [JS API](API.md)'s `search()`); **keyword** uses Zotero's keyword search only. `granularity` controls whether you get one result per paper (`papers`, best-matching chunk) or every matching chunk as its own result (`passages`).
+`hybrid` combines semantic and keyword ranks using reciprocal rank fusion (RRF) and the configured weights. `semantic` uses embeddings alone. `keyword` uses Zotero search alone. With `granularity: "passages"`, several passages from one paper may count toward `max_results`. Keyword hits alone produce one row per item.
 
-`library_key` narrows `search` to one library. By default, semantic search covers all libraries indexed with the active model. Keyword search covers the personal library and accessible groups with at least one item indexed under any model. An explicit group filter also allows keyword search in an unindexed group. For `find_similar`, `library_key` identifies the source item's library and defaults to `user`.
+`library_key` narrows `search` to one library. By default, semantic search covers all libraries indexed with the active model. Keyword search covers the personal library and accessible groups with at least one item indexed under any model. An explicit group filter also allows keyword search in an unindexed group. For `find_similar`, `library_key` identifies the source item's library and defaults to `user`. Candidates can come from other libraries.
 
 `index_status` and `GET /zotseek/stats` set `ready` to `true` when the active model covers at least one paper. After a model switch, `indexedPapers` may be positive while `ready` is `false`. For example, `coverage: { covered: 1, total: 6 }` means one of the six papers in the index has completed indexing for `activeModel`. This counts as ready with partial coverage.
 
@@ -61,7 +61,7 @@ Any other MCP client that supports the HTTP transport works the same way (for ex
 
 ### Result shape
 
-`search` and `find_similar` both return `{ "results": [...] }`, where each result item looks like this:
+Both tools return `{ "results": [...] }`. Here is one hybrid `search` result.
 
 ```json
 {
@@ -88,22 +88,29 @@ Any other MCP client that supports the HTTP transport works the same way (for ex
 }
 ```
 
-Notes on the shape:
+### Reading search results
 
 - `source` (`"both"` | `"semantic"` | `"keyword"`) is present on `search` results only — it reports which engine found the item.
 - `libraryKey` is `"user"` or `"group:<groupID>"`, or `null` for items that can no longer be resolved locally (e.g. indexed on another machine and not present in this library); a `null` `libraryKey` also means no `links` are emitted.
-- `authors` is a formatted string for `search` results and an array of strings for `find_similar` results.
-- `matchedChunk` is `null` when no excerpt or page is available; `page` and `textSource` may be absent within it. `textSource` is `"note"` when the match came from a note attached to the item rather than from its abstract or its PDF, and those chunks never carry a `page`, because a note has no page in the document. They carry `noteKey` instead — the matched note's own item key, which each note being chunked separately makes unambiguous. Select the note with `zotero://select/<prefix>/items/<noteKey>`, using the same `library`/`groups/<groupID>` prefix as the result's own `links.select`; the note may have been deleted since indexing, in which case that link lands on nothing and `links.select` is the one to offer. `textSource` is `"annotation"` when a hit found only by the keyword engine matched the comment or highlighted text of an annotation, and no passage of the item holds as many of the query's words: the `snippet` is then the comment followed by the highlighted passage in quotes, `page` is the annotation's page (absent for EPUB and snapshot annotations), and `annotationKey` is the annotation's own item key. Annotations are not indexed, so they never appear in `semantic` mode, and in `hybrid` mode a hit the semantic engine also found keeps its own passage. In `hybrid` mode a `null` `matchedChunk` is now rare: hits found only by the keyword engine are matched against the item's own chunks before the response is built, so they carry an excerpt like any other result. It stays `null` for items that match on Zotero metadata but have never been indexed by ZotSeek.
-- `score` is a relevance score (RRF score for `search`, cosine similarity for `find_similar`), rounded to three decimals. RRF scores are small by construction (typically 0.005-0.03) and only meaningful for ranking within a single result set; don't read them as percentages. Cosine scores (semantic mode, `find_similar`) range 0-1.
-- `semanticScore` and `keywordScore` are the two values behind a fused `search` result: the cosine similarity (0-1) and the normalised keyword relevance. Either is `null` when that engine did not find the item, matching `source`. Use `semanticScore` whenever you need to compare results **across** searches — pooling several query variations, applying your own threshold, or explaining to a user why a source was retrieved. `score` cannot do that: it is a rank-fusion value, so a rank-1 result from a weak query looks identical to a rank-1 result from a good one.
+- `authors` and `year` depend on available Zotero metadata. `search` formats the authors as a string.
+- `matchedChunk.snippet` can contain the entire indexed passage or annotation text. Treat it as library content.
+- `matchedChunk` is `null` when no passage or page is available. The fields `page` and `textSource` are optional. A summary has no page. A page marked `pageIsEstimate: true` is approximate or comes from an older index with no PDF key.
+- A `"note"` excerpt has no page. Its optional `noteKey` identifies a child note in the same library. If the key is missing, the note was deleted or it no longer belongs to the paper, offer `links.select`.
+- An `"annotation"` excerpt can come from a keyword hit on a comment or highlight. It carries the annotation’s own `annotationKey` and may have a PDF page. An EPUB or snapshot annotation has no PDF page. Semantic search does not index annotations.
+- `score` is rounded to three decimals. In hybrid mode it ranks results by RRF within this response. Semantic mode returns cosine similarity and keyword mode returns normalized keyword relevance.
+- `semanticScore` and `keywordScore` give the available component scores. A missing score is `null`. A score of zero is a measured value.
 
-#### `minSimilarity`
+#### Similarity threshold
 
-`minSimilarity` is a floor on **cosine similarity to the query vector**, so it applies exactly where a similarity is the right test: the semantic engine. In `semantic` mode that is the whole result set. In `hybrid` mode it filters the semantic leg only — a hit the keyword engine contributed is never dropped by it, whatever its `semanticScore` says. In `keyword` mode nothing is compared against the query vector, so the parameter has no effect there.
+`min_similarity` (REST `minSimilarity`) filters semantic matches only. For example, with a threshold of 0.7, hybrid search can still return `source: "keyword"` and `semanticScore: 0.638`. The keyword engine found the item. ZotSeek then scored an indexed passage to provide an excerpt. This leaves `source` unchanged.
 
-A keyword hit exists because the query string is literally present in the item. Its `semanticScore` measures how close the item's *meaning* is to that string, which for a rare literal such as a conference acronym or a dataset name is close to noise: `"RCIS 2025"` at a 0.7 threshold used to return nothing at all, because the article whose note contains the string scores far below 0.7 against it. The score is therefore reported and not enforced. To apply your own policy, read `semanticScore` and `source` off each result and filter client-side — that is what those fields are for.
+Pure keyword searches skip semantic scoring. Even without an indexed passage, a matching annotation can supply an excerpt.
 
-Items that cannot be scored at all — matched on Zotero metadata but never indexed by ZotSeek — carry a `null` `semanticScore` and a `null` `matchedChunk`.
+### Similar papers
+
+`find_similar` (REST `/zotseek/similar`) requires the source paper to be indexed with the active model. It excludes the source and returns one row per paper with a minimum cosine of 0.3. Only the result limit is configurable. The `score` is the best cosine between any source and target passage.
+
+Authors, when available, are an array of strings. The year is optional. `matchedChunk` is `null` and the response omits `source`, `semanticScore` and `keywordScore`. Use the item selection links when available.
 
 ### Deep links
 
@@ -112,11 +119,11 @@ Each result carries `zotero://` deep links so an agent can cite a paper with a l
 | Field | Opens | Notes |
 |-------|-------|-------|
 | `links.select` | The item in the Zotero main pane | Always present for a resolvable item |
-| `links.openPdf` | The item's PDF in Zotero's reader, at the matched page | Present only when the item has a PDF; the `?page=N` lands you on the exact page that matched. For an `"annotation"` excerpt it points at the annotation's own attachment (PDF, EPUB or snapshot) with `annotation=<annotationKey>`, which opens the reader on that annotation |
+| `links.openPdf` | The recorded PDF page or annotation | Only when the original target still resolves under this paper. An annotation can belong to a PDF, EPUB or snapshot. |
 | `links.selectHttp` | Same as `select`, via a local http launcher | For clients that only linkify `http(s)` URLs |
 | `links.openPdfHttp` | Same as `openPdf`, via a local http launcher | Present whenever `openPdf` is |
 
-These links work only on the machine where this Zotero instance is running. Used together with `matchedChunk.page`, they give an agent page-precise grounding: it can quote the matched passage and hand the user a link that opens the PDF right at that page. A match whose `textSource` is `"note"` has no `page`, so there is nothing to open the PDF at; quote the excerpt and link to the item instead.
+Use the returned links on the machine running Zotero. When the reader links are absent, use `links.select` or `links.selectHttp`. Never build a PDF link from a page number alone. A paper can have several attachments.
 
 **Which form to use:** some chat clients only turn `http(s)://` URLs into clickable links and leave custom schemes like `zotero://` as plain text — and embedded webviews often block the protocol handoff even when the link is clicked. The `*Http` variants exist for those clients: they point at `GET /zotseek/open` on the local server, and since that request is answered by Zotero itself, the action happens directly inside Zotero (the item is selected, or the PDF opens at the page) — no `zotero://` handoff involved. The page that loads just confirms it. Clients that render `zotero://` links directly (Claude Code, for example) get a smoother jump with the plain `select`/`openPdf` forms.
 
@@ -126,7 +133,7 @@ The same operations and result shapes are available as plain `GET` endpoints for
 
 | Endpoint | Query parameters |
 |----------|------------------|
-| `GET /zotseek/search` | `q` *(required)*, `topK`, `mode`, `granularity`, `minSimilarity` (0–1, see below), `libraryKey` (`user` or `group:N`, omit to search all indexed libraries) |
+| `GET /zotseek/search` | `q` *(required)*, `topK`, `mode`, `granularity`, `minSimilarity` (0–1, [semantic matches](#similarity-threshold)), `libraryKey` (`user` or `group:N`, optional) |
 | `GET /zotseek/similar` | `itemKey` *(required)*, `libraryKey` (`user` or `group:N`), `topK` |
 | `GET /zotseek/stats` | *(none)* |
 | `GET /zotseek/open` | `target` (`select` \| `pdf`) *(required)*, `key` *(required)*, `library` (`user` or `group:N`), `page` (pdf only), `annotation` (pdf only, an annotation's 8-character key) — selects the item or opens the PDF directly in Zotero and returns a confirmation page (`404` if the item isn't in this library) |
@@ -147,6 +154,8 @@ curl 'http://localhost:23119/zotseek/search?q=transformer+attention&topK=2&mode=
       "authors": "Vaswani et al.",
       "year": 2017,
       "score": 0.016,
+      "semanticScore": 0.763,
+      "keywordScore": 0.65,
       "source": "both",
       "matchedChunk": { "snippet": "The Transformer relies entirely on self-attention...", "page": 3, "textSource": "methods" },
       "links": { "select": "zotero://select/library/items/ABCD2345", "selectHttp": "http://localhost:23119/zotseek/open?target=select&key=ABCD2345", "openPdf": "zotero://open-pdf/library/items/WXYZ6789?page=3", "openPdfHttp": "http://localhost:23119/zotseek/open?target=pdf&key=WXYZ6789&page=3" }
@@ -166,13 +175,9 @@ curl 'http://localhost:23119/zotseek/search?q=transformer+attention&topK=2&mode=
 
 ## Security
 
-| Property | Guarantee |
-|----------|-----------|
-| **Opt-in** | Off by default; you enable it explicitly in ZotSeek settings |
-| **Read-only** | Nothing exposed here can modify your library or the index — search and stats only |
-| **Localhost only** | Endpoints bind to the loopback interface; not reachable from the network |
-| **Not reachable from web pages** | Zotero's server blocks browser-originated requests to the search and stats endpoints before they reach ZotSeek, and ZotSeek additionally validates the `Origin` header. The one deliberate exception is the `GET /zotseek/open` link launcher, which browsers can reach by design — it exposes no data and can only select an item or open a PDF in Zotero (strictly validated input, prefetch requests ignored) |
-| **100% local** | All search and inference run on your machine; no data leaves it |
+ZotSeek registers read-only search and status routes on Zotero’s loopback listener. It does not authenticate individual local applications. Any local process able to call those routes may obtain results. The browser-facing `/zotseek/open` route can select an item or open an attachment in Zotero.
+
+Clients control how they store, log or forward results, including any text sent to a remote AI provider. Only enable access on a trusted machine. Turning it off removes the routes. Previously returned data remains with the client.
 
 ## See also
 

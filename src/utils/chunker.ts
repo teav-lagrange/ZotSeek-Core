@@ -1,14 +1,12 @@
 /**
  * Chunker - Semantic section-based chunking for nomic-embed-text-v1.5
  * 
- * Philosophy: With 8K context, chunk by SEMANTIC PURPOSE, not token limits.
- * This improves retrieval quality by creating focused embeddings.
- * 
- * Two clear indexing modes:
- * - abstract: Title + Abstract only (fast, good for most uses)
- * - full: Title + Abstract + PDF sections (thorough, for deep research)
+ * Abstract mode indexes the title and abstract. Full Document mode also
+ * indexes body passages. Either mode can append child note passages.
  */
 
+import { NUMBER_SETTINGS, boundedSetting } from '../core/index-settings';
+export { getIndexingMode } from '../core/index-settings';
 import { MAX_EMBEDDING_CHARS } from './embedding-limits';
 import {
   findReferencesHeader,
@@ -28,7 +26,8 @@ export interface Chunk {
   noteKey?: string;
 
   // Passage-level location (Phase 2: evidence linking)
-  pageNumber?: number;        // 1-based estimated page number
+  attachmentKey?: string;     // Only for pages read directly from this PDF
+  pageNumber?: number;        // 1-based, estimated without an attachment key
   paragraphIndex?: number;    // 0-based paragraph index within the chunk's source
   startChar?: number;         // Character offset in source fulltext
   endChar?: number;           // End character offset in source fulltext
@@ -45,8 +44,8 @@ export interface ChunkWithLocation extends Chunk {
 }
 
 export interface ChunkOptions {
-  maxTokens?: number;      // Safety limit (default: 7000)
-  maxChunks?: number;      // Max chunks per paper (default: 5)
+  maxTokens?: number;      // Estimated token ceiling per passage
+  maxChunks?: number;      // Passage limit per paper
   maxChars?: number;       // Hard character limit per chunk (must match embedding worker MAX_CHARS)
   totalPages?: number;     // Total pages from Zotero.Fulltext.getPages() for calibrated estimation
   // Index child notes for this run regardless of the zotseek.indexNotes pref.
@@ -69,14 +68,10 @@ export interface ChunkResult {
 // Two clear modes
 export type IndexingMode = 'abstract' | 'full';
 
-// Default options for nomic-embed-v1.5 (8192 token limit)
-// PERFORMANCE: Smaller chunks embed MUCH faster due to O(n²) attention
-// - 7000 tokens: ~45 seconds per chunk (too slow!)
-// - 500 tokens: ~0.3-0.5 seconds per chunk (very fast!)
-// With paragraph-level chunking, we need many more chunks
+// Use the same defaults as startup and the settings pane when no overrides are supplied.
 const DEFAULT_OPTIONS: Omit<Required<ChunkOptions>, 'totalPages' | 'includeNotes'> = {
-  maxTokens: 2000,    // ~6000 chars - larger chunks for better context capture on Firefox 140+
-  maxChunks: 100,     // Allow up to 100 paragraphs per paper (covers most papers)
+  maxTokens: NUMBER_SETTINGS.maxTokens.initial,
+  maxChunks: NUMBER_SETTINGS.maxChunksPerPaper.initial,
   maxChars: MAX_EMBEDDING_CHARS,
 };
 
@@ -660,8 +655,6 @@ export function chunkDocumentEx(
     type: 'summary',
     tokenCount: estimateTokens(summaryText),
     // Summary has no fulltext location (comes from item metadata, not PDF)
-    pageNumber: 1,  // Abstracts are typically on page 1
-    paragraphIndex: 0,
     startChar: undefined,  // No fulltext offset for metadata-sourced chunks
     endChar: undefined,
   });
@@ -857,18 +850,10 @@ export function getChunkOptionsFromPrefs(Zotero: any): ChunkOptions {
   const maxChunks = Zotero?.Prefs?.get('zotseek.maxChunksPerPaper', true);
 
   return {
-    maxTokens: typeof maxTokens === 'number' ? maxTokens : DEFAULT_OPTIONS.maxTokens,
-    maxChunks: typeof maxChunks === 'number' ? maxChunks : DEFAULT_OPTIONS.maxChunks,
+    maxTokens: boundedSetting('maxTokens', maxTokens),
+    maxChunks: boundedSetting('maxChunksPerPaper', maxChunks),
     maxChars: DEFAULT_OPTIONS.maxChars,
   };
-}
-
-/**
- * Get indexing mode from Zotero preferences
- */
-export function getIndexingMode(Zotero: any): IndexingMode {
-  const mode = Zotero?.Prefs?.get('zotseek.indexingMode', true);
-  return mode === 'full' ? 'full' : 'abstract';
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1053,8 +1038,6 @@ export function chunkDocumentWithPagesEx(
     text: summaryText,
     type: 'summary',
     tokenCount: estimateTokens(summaryText),
-    pageNumber: 1,  // Abstracts are typically on page 1
-    paragraphIndex: 0,
   });
 
   // For abstract mode, we're done
@@ -1232,7 +1215,7 @@ export function chunkDocumentWithPagesEx(
   // Enforce character limit as safety net (token estimates can undercount for dense text)
   const enforced = enforceCharLimitEx(chunks, opts.maxChars, opts.maxChunks);
 
-  // pagesIndexed: count distinct pages reflected in surviving chunks (excluding summary on p.1)
+  // pagesIndexed: count distinct pages reflected in surviving chunks
   const distinctPages = new Set<number>();
   for (const c of enforced.chunks) {
     if (c.type !== 'summary' && c.pageNumber != null) distinctPages.add(c.pageNumber);

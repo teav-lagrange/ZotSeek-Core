@@ -26,6 +26,7 @@ export interface CachedEmbedding {
   pageNumber?: number;
   paragraphIndex?: number;
   noteKey?: string;
+  attachmentKey?: string;
 }
 
 /** Raised by every write, through whichever cache. */

@@ -10,15 +10,10 @@ pref("extensions.zotero.zotseek.autoIndexDelay", 10);
 // Index scope: "user" (My Library only) or "all" (all libraries including groups)
 pref("extensions.zotero.zotseek.indexScope", "user");
 
-// Indexing mode: "abstract" (title+abstract) or "full" (abstract + PDF sections)
-pref("extensions.zotero.zotseek.indexingMode", "abstract");
-
-// Chunking options for nomic-embed-text-v1.5 (8192 token context)
-// PERFORMANCE: Smaller chunks = faster embedding (~O(n²) attention cost)
-// - 7000 tokens: ~45 sec/chunk (too slow!)
-// - 800 tokens: ~0.3-0.5 sec/chunk (very fast!)
-// Paragraph-level chunking creates many small chunks for precise page location
-pref("extensions.zotero.zotseek.maxTokens", 800);
+// Keep extension defaults aligned with the global settings used by the plugin.
+// Both modes can also index child notes.
+pref("extensions.zotero.zotseek.indexingMode", "full");
+pref("extensions.zotero.zotseek.maxTokens", 2000);
 pref("extensions.zotero.zotseek.maxChunksPerPaper", 100);
 
 // Has the index-status column been auto-shown once after installation?

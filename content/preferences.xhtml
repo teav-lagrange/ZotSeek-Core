@@ -188,7 +188,7 @@
               data-l10n-id="zotseek-pref-rebuildIndex" />
     </hbox>
     <html:p data-l10n-id="zotseek-pref-rebuildIndexDesc" style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 6px 0 0 0;">
-      Clear and re-index all items with current settings. Use after changing indexing mode.
+      Clear the index for all libraries and models, then index eligible items in the selected scope with the active model.
     </html:p>
   </vbox>
 </groupbox>
@@ -267,7 +267,7 @@
     but your current setting is <html:strong id="zotseek-warning-current-mode">Abstract Only</html:strong>.
   </html:p>
   <html:p data-l10n-id="zotseek-pref-indexModeMismatchAction" style="color: var(--zotseek-text-secondary); margin: 4px 0;">
-    Click "Rebuild Index" below to apply your new indexing mode setting.
+    Use "Rebuild Index" to apply the new mode across the selected scope.
   </html:p>
 </html:div>
 
@@ -311,7 +311,7 @@
       </html:div>
       <html:div style="font-size: 11px; color: var(--zotseek-text-secondary); line-height: 1.4;">
         <html:div data-l10n-id="zotseek-pref-fullSpeed" style="color: var(--zotseek-blue); font-weight: 500; margin-bottom: 2px;">Thorough • ~1-2 chunks per page</html:div>
-        <html:span data-l10n-id="zotseek-pref-fullDesc">Indexes full PDF content with page numbers. Finds specific passages.</html:span>
+        <html:span data-l10n-id="zotseek-pref-fullDesc">Indexes document passages and records PDF pages when available.</html:span>
       </html:div>
     </html:div>
   </html:div>
@@ -404,7 +404,7 @@
                 style="width: 160px; padding: 4px 8px; border-radius: 4px; border-width: 1px; border-style: solid;" />
   </html:div>
   <html:p data-l10n-id="zotseek-pref-excludeTagDesc" style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 4px 0 0 24px;">
-    Items with this tag will be skipped during indexing. Leave empty to disable.
+    Skip tagged items during indexing. Saved passages remain searchable. Leave empty to disable.
   </html:p>
 </groupbox>
 
@@ -451,7 +451,7 @@
                   id="zotseek-pref-maxTokens"
                   class="zotseek-input"
                   min="200" max="8000" step="100"
-                  value="800"
+                  value="2000"
                   style="width: 70px; padding: 4px 8px; border-radius: 4px; border-width: 1px; border-style: solid;" />
       <html:span data-l10n-id="zotseek-pref-maxTokensDesc" style="font-size: 11px; color: var(--zotseek-text-secondary); margin-left: 12px;">Chunk size ceiling (200-8000)</html:span>
 
@@ -459,7 +459,7 @@
       <html:input type="number"
                   id="zotseek-pref-maxChunksPerPaper"
                   class="zotseek-input"
-                  min="1" max="200" step="10"
+                  min="1" max="200" step="1"
                   value="100"
                   style="width: 70px; padding: 4px 8px; border-radius: 4px; border-width: 1px; border-style: solid;" />
       <html:span data-l10n-id="zotseek-pref-maxChunksDesc" style="font-size: 11px; color: var(--zotseek-text-secondary); margin-left: 12px;">Limit for long documents (1-200)</html:span>
@@ -482,7 +482,7 @@
             data-l10n-id="zotseek-pref-mcpServerLabel"
             native="true" />
   <html:p style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 4px 0 0 24px;">
-    <html:span data-l10n-id="zotseek-pref-mcpServerDesc">Lets MCP clients such as Claude Code run read-only semantic searches over your library. Everything stays on this computer (localhost only).</html:span>
+    <html:span data-l10n-id="zotseek-pref-mcpServerDesc">Local apps can read search results, including full passages. Connected clients may share them with external services.</html:span>
   </html:p>
 
   <html:div id="zotseek-mcpserver-info" style="margin: 8px 0 0 24px; display: none;">
@@ -496,7 +496,7 @@
   </html:div>
   <html:p id="zotseek-mcpserver-warning"
           style="color: var(--zotseek-orange); font-size: 11px; margin: 4px 0 0 24px; display: none;">
-    <html:span data-l10n-id="zotseek-pref-mcpServerWarning">Zotero&apos;s local HTTP server is disabled. Enable &quot;Allow other applications on this computer to communicate with Zotero&quot; in Settings, Advanced.</html:span>
+    <html:span data-l10n-id="zotseek-pref-mcpServerWarning">Zotero’s HTTP port is unavailable. In Settings → Advanced, choose Enable and Restart if the HTTP server is disabled. The library API can stay off.</html:span>
   </html:p>
 </groupbox>
 

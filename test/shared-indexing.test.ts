@@ -85,7 +85,7 @@ test('unchanged notes cause no write', async t => {
   const { process, store, writes } = fixture(t);
   store.needsReindexByIdentity = async () => false;
   const result = await process({ kind: 'backfill' });
-  assert.equal(result.guarded, 1);
+  assert.equal(result.unchanged, 1);
   assert.deepEqual(writes, []);
 });
 

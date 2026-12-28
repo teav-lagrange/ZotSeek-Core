@@ -1,6 +1,6 @@
 # ZotSeek Plugin API
 
-ZotSeek exposes a JavaScript API at `Zotero.ZotSeek.api` that other Zotero plugins can use to run local semantic searches against the user's indexed library.
+The JavaScript API at `Zotero.ZotSeek.api` runs inside Zotero. Other plugins and the Browser Toolbox console can use it to search the library.
 
 ZotSeek stores embeddings locally in SQLite. It runs the selected model using the local ONNX runtime or a configured loopback inference server. Keyword search uses Zotero directly.
 
@@ -24,7 +24,7 @@ if (Zotero.ZotSeek.api.isReady()) {
 
 ## Cold start
 
-The embedding pipeline (ONNX model, ~30s to load) initializes automatically on the first call to `search()`. Subsequent calls are instant. If you want to pre-warm the pipeline, call `search()` with a dummy query during your plugin's startup.
+A text query can load the active model on first use. Later queries reuse the loaded pipeline. A precomputed `queryEmbedding` skips query inference entirely.
 
 Methods that don't need the embedding pipeline (`findSimilar`, `getStats`, `isReady`) are available immediately.
 
@@ -47,7 +47,7 @@ Search failures reject the promise. A successful search with no hits returns emp
 
 ### `search(query, options?)`
 
-Run a semantic search against the indexed library. The embedding pipeline initializes on first use. All search modes and similar-document queries honour the book exclusion preference before ranking.
+Run a semantic search over the active model’s index. All search modes and similar-document queries honour the book exclusion preference before ranking.
 
 ```js
 const results = await Zotero.ZotSeek.api.search("transformer attention mechanisms", {
@@ -65,59 +65,70 @@ const results = await Zotero.ZotSeek.api.search("transformer attention mechanism
 | `options.minSimilarity` | `number` | `0.3` | Minimum cosine similarity threshold (0–1) |
 | `options.libraryId` | `number` | — | Restrict search to a specific library |
 | `options.excludeItemIds` | `number[]` | — | Item IDs to exclude from results |
-| `options.returnAllChunks` | `boolean` | `false` | Return all matching chunks instead of one result per paper |
+| `options.returnAllChunks` | `boolean` | `false` | Rank individual passages before applying `topK`. One paper may occupy several rows. |
+| `options.queryEmbedding` | `Float32Array` | — | Use a precomputed, L2-normalized query vector directly. |
+| `options.candidateFilter` | `(candidate) => boolean` | — | Keep a passage for scoring when this synchronous predicate returns `true`. |
+
+If you supply `queryEmbedding`, use the active model’s query preprocessing (including any prefix) and exact output dimension. For example, the bundled Nomic model uses 768 dimensions. The engine uses the vector as supplied, without embedding `query` again or normalizing the input.
+
+`candidateFilter` runs after item exclusions and before scoring. It receives `{ itemPk: number, itemId?: number, libraryKey: string, textSource: string }`. For example, exclude note passages while allowing the same paper to match through its other passages.
+
+```js
+const papers = await Zotero.ZotSeek.api.search("river restoration", {
+  candidateFilter: passage => passage.textSource !== "note",
+});
+```
 
 **Returns:** `Promise<SearchResult[]>`
 
 ```ts
 interface SearchResult {
-  itemId: number;          // Zotero internal item ID
-  itemKey: string;         // Portable Zotero item key (syncs across libraries)
+  itemPk: number;          // Surrogate key within this SQLite index
+  libraryKey: string;      // "user" or "group:<groupID>"
+  itemKey: string;         // Identifies the paper within that library
+  itemId?: number;         // Local Zotero ID when resolved
+  libraryId?: number;      // Local library ID for a scoped search
   title: string;
   similarity: number;      // 0–1 cosine similarity score
-  textSource: string;      // "summary" | "methods" | "findings" | "content" | "abstract" | "note"
+  textSource: string;      // Origin of the matching passage, e.g. "summary" or "note"
   matchedChunkIndex?: number;
+  chunkText?: string;      // Matched text when available
   chunkIndex?: number;     // Present when returnAllChunks=true
   authors?: string[];
   year?: number;
-  pageNumber?: number;     // 1-based page number of matched chunk
+  pageNumber?: number;     // 1-based, possibly estimated
+  attachmentKey?: string;  // Source PDF key for a passage read page by page
   paragraphIndex?: number; // 0-based paragraph index within page
   noteKey?: string;        // Key of the child note the match came from ("note" only)
 }
 ```
 
-`textSource` is `"note"` when the match came from a note attached to the item rather than
-from its abstract or its PDF. Note-sourced results carry no location data: `pageNumber` and
-`paragraphIndex` are always absent, because a note has no page in the document. Treat a
-falsy `pageNumber` as "no location" rather than as page zero.
+Use `(libraryKey, itemKey)` together to identify a paper across machines. Different libraries can share the same item key. Keep `itemPk` local to the index and numeric Zotero IDs local to the profile. Only use a positive `itemId` for a local lookup. An unresolved ID may be absent or `-1`.
 
-Those results carry `noteKey` instead: the matched note's own Zotero key, portable like
-`itemKey`. Each note is chunked on its own, so a result points at exactly one note. Resolve
-it with `Zotero.Items.getIDFromLibraryAndKey(item.libraryID, noteKey)` — a child note lives
-in its parent's library — and expect that to return nothing for a note deleted since
-indexing; fall back to the parent item. `noteKey` is absent on every other `textSource`,
-and on note results indexed before ZotSeek 1.22.0, which need re-indexing to gain one.
+The title and abstract come from item metadata and have no PDF location.
+For a body passage, use `pageNumber` to navigate only when `attachmentKey` resolves
+to a live PDF child of this item in the same library. The physical page starts at
+1. The reader takes `pageIndex = pageNumber - 1`. A page without a key is an
+estimate or an older location with unknown origin. Select the item in that case.
+
+A `"note"` result has no page. Its optional `noteKey` identifies the child note.
+Resolve it with `Zotero.Items.getByLibraryAndKey(item.libraryID, noteKey)`.
+If the key is missing or the note was deleted or moved, select the parent item.
 
 Results are ranked by similarity (descending). When `returnAllChunks` is `false` (default), MaxSim aggregation is used: each paper appears once with the score of its best-matching chunk.
 
 ### `findSimilar(itemId, options?)`
 
-Find papers similar to a given item. Uses the item's stored embeddings as the query — does not need the embedding pipeline.
+`findSimilar` resolves the source from a local Zotero item ID. With a known library and item key, call `findSimilarByIdentity(libraryKey, itemKey, options?)` directly. Both methods require usable source passages indexed with the active model. They reject the promise if the source cannot be found or has no usable vectors.
 
 ```js
-const similar = await Zotero.ZotSeek.api.findSimilar(item.id, {
-  topK: 10,
-});
+const similar = await Zotero.ZotSeek.api.findSimilar(item.id, { topK: 10 });
+const byKey = await Zotero.ZotSeek.api.findSimilarByIdentity("user", "ABCD2345", { topK: 10 });
 ```
 
-**Parameters:**
+Both methods use only `topK` (default 20), `minSimilarity` (default 0.3), `libraryId` (restricts candidates) and `excludeItemIds`. They always exclude the source and compare stored vectors directly. They ignore `queryEmbedding`, `candidateFilter` and `returnAllChunks`.
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `itemId` | `number` | *(required)* | Zotero item ID of the source paper (must be indexed) |
-| `options` | `SearchOptions` | — | Same options as `search()` |
-
-**Returns:** `Promise<SearchResult[]>` — same format as `search()`, excluding the source item.
+The returned `Promise<SearchResult[]>` contains one row per paper, ranked by the highest cosine similarity between any source and target passage. Rows include the target’s `textSource` and `matchedChunkIndex`. Both `search` and `findSimilar` can supply authors and year from live Zotero metadata. Similar-document rows omit `chunkText`, `chunkIndex` and passage locations. See the [REST and MCP result fields](MCP.md#result-shape) for the corresponding wire format.
 
 ### `indexItems(items)`
 
@@ -136,13 +147,16 @@ if (result.status === "partial") {
 | `empty` | No items were supplied. |
 | `busy` | Another job owns the writer. Retry after it finishes. |
 | `cancelled` | The user stopped the run. Committed batches are retained. |
-| `unchanged` | No passages needed writing or no usable content was found. |
+| `unchanged` | The checked inputs match the saved index. |
+| `skipped` | No eligible items or usable passages remained to write. |
 | `completed` | The run saved passages without reported extraction or embedding failures. |
 | `partial` | Some extractions or embeddings failed. The run may have saved zero passages. |
 
-Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
+Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. When a Full Document refresh cannot read PDF text for a previously indexed item, `partial` includes `retainedPdfs`. This count is part of `failedExtractions`. The old passages and hash remain intact so you can retry after restoring access.
 
-The writer commits batches of up to ten items. A pass that saves no passages keeps the previous indexing mode and duration.
+A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
+
+The writer commits batches of up to ten items. An update that saves no passages keeps the last writing mode and duration. Clearing the whole index removes those details. The settings pane hides them when the index is empty.
 
 ### `getStats()`
 
@@ -228,26 +242,17 @@ async function searchWithZotSeek(query) {
     throw new Error("ZotSeek plugin is not installed");
   }
 
-  // search() auto-initializes the pipeline on first call (~30s)
-  // Subsequent calls are instant
   const results = await Zotero.ZotSeek.api.search(query, {
     topK: 10,
     minSimilarity: 0.4,
   });
 
-  // Each result has itemId, itemKey, title, similarity, pageNumber, etc.
   return results.map(r => ({
-    key: r.itemKey,
+    libraryKey: r.libraryKey,
+    itemKey: r.itemKey,
     title: r.title,
     score: r.similarity,
     page: r.pageNumber,
   }));
 }
 ```
-
-## Notes
-
-- **This is an in-process JavaScript API, not a web service.** It can only be called from code running inside Zotero — other plugins, the Browser Toolbox console, or via the MCP Bridge's `zotero_execute_js`. External tools (Python scripts, CLI, HTTP requests) cannot call it directly.
-- All methods are async except `isReady()`.
-- `itemId` is Zotero's internal numeric ID (local to this profile). `itemKey` is the portable string key that syncs across libraries.
-- The embedding model is `Xenova/nomic-embed-text-v1.5` (768 dimensions). Query text is automatically prefixed with `search_query:` for asymmetric search.

@@ -1,5 +1,6 @@
 /** Indexing, search and automatic maintenance settings for one pane. */
 import { getZotero, getZoteroServerPort } from '../utils/zotero-helper';
+import { NUMBER_SETTINGS, boundedSetting, getExcludeTag, getIndexingMode, type NumberSetting } from '../core/index-settings';
 import { autoIndexManager } from '../core/auto-index-manager';
 import type { Logger } from '../utils/logger';
 import type { PreferenceEvents } from './preferences-events';
@@ -16,13 +17,9 @@ export class IndexPreferences {
 
     // Read current preference values
     const prefs = {
-      indexingMode: Z.Prefs.get('zotseek.indexingMode', true) || 'abstract',
-      maxTokens: Z.Prefs.get('zotseek.maxTokens', true) ?? 7500,
-      maxChunksPerPaper: Z.Prefs.get('zotseek.maxChunksPerPaper', true) ?? 5,
-      topK: Z.Prefs.get('zotseek.topK', true) ?? 20,
-      minSimilarity: Z.Prefs.get('zotseek.minSimilarityPercent', true) ?? 30,
+      indexingMode: getIndexingMode(Z),
       excludeBooks: Z.Prefs.get('zotseek.excludeBooks', true) ?? true,
-      excludeTag: Z.Prefs.get('zotseek.excludeTag', true) || 'zotseek-exclude',
+      excludeTag: getExcludeTag(Z),
       autoIndex: Z.Prefs.get('zotseek.autoIndex', true) ?? false,
       autoIndexDelay: Z.Prefs.get('zotseek.autoIndexDelay', true) ?? 10,
       mcpServer: Z.Prefs.get('zotseek.mcpServer.enabled', true) ?? false,
@@ -37,11 +34,12 @@ export class IndexPreferences {
     // Set menulist values
     this.setMenulistValue('zotseek-pref-indexingMode', prefs.indexingMode);
 
-    // Set input values
-    this.setInputValue('zotseek-pref-maxTokens', prefs.maxTokens);
-    this.setInputValue('zotseek-pref-maxChunksPerPaper', prefs.maxChunksPerPaper);
-    this.setInputValue('zotseek-pref-topK', prefs.topK);
-    this.setInputValue('zotseek-pref-minSimilarity', prefs.minSimilarity);
+    for (const key of Object.keys(NUMBER_SETTINGS) as NumberSetting[]) {
+      const field = this.numberField(key);
+      if (!field) continue;
+      const stored = Z.Prefs.get('zotseek.' + key, true);
+      field.value = String(boundedSetting(key, stored));
+    }
 
     // Set checkbox values
     this.setCheckboxValue('zotseek-pref-excludeBooks', prefs.excludeBooks);
@@ -78,7 +76,7 @@ export class IndexPreferences {
     const Z = getZotero();
     if (!Z) return;
 
-    const currentMode = Z.Prefs.get('zotseek.indexingMode', true) || 'abstract';
+    const currentMode = getIndexingMode(Z);
 
     // Abstract card elements
     const abstractCard = doc.getElementById('zotseek-mode-abstract-card') as HTMLElement;
@@ -119,6 +117,11 @@ export class IndexPreferences {
     updateRadio(fullRadio, !abstract);
   }
 
+  private numberField(key: NumberSetting): HTMLInputElement | null {
+    const name = key === 'minSimilarityPercent' ? 'minSimilarity' : key;
+    return this.doc.getElementById('zotseek-pref-' + name) as HTMLInputElement | null;
+  }
+
   bind(events: PreferenceEvents, refreshStats: () => void): void {
     const Z = getZotero();
     if (!Z) return;
@@ -133,12 +136,15 @@ export class IndexPreferences {
       if (scope.selectedItem?.value) save('indexScope', scope.selectedItem.value);
     });
 
-    for (const key of ['maxTokens', 'maxChunksPerPaper', 'topK', 'minSimilarity']) {
-      const field = input(key);
+    for (const key of Object.keys(NUMBER_SETTINGS) as NumberSetting[]) {
+      const field = this.numberField(key);
       if (!field) continue;
       events.on(field, 'change', () => {
-        const value = parseInt(field.value, 10);
-        if (!isNaN(value)) save(key === 'minSimilarity' ? 'minSimilarityPercent' : key, value);
+        const entered = field.value.trim() ? Number(field.value) : NaN;
+        // An empty or invalid field restores the previous value, including zero.
+        const value = boundedSetting(key, Number.isInteger(entered) ? entered : Z.Prefs.get('zotseek.' + key, true));
+        field.value = String(value);
+        save(key, value);
       });
     }
     for (const key of ['autoIndexDelay', 'noteIndexDelay']) {
@@ -151,7 +157,10 @@ export class IndexPreferences {
       });
     }
     const tag = input('excludeTag');
-    if (tag) events.on(tag, 'change', () => save('excludeTag', tag.value.trim()));
+    if (tag) events.on(tag, 'change', () => {
+      tag.value = tag.value.trim();
+      save('excludeTag', tag.value);
+    });
     const toggle = (key: string, effect?: (enabled: boolean) => void) => {
       const field = input(key);
       if (!field) return;

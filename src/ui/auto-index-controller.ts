@@ -4,7 +4,7 @@ import { getActiveModelId } from '../core/model-registry';
 import { getIndexingMode } from '../utils/chunker';
 import { getString } from '../utils/locale';
 import { getZotero } from '../utils/zotero-helper';
-import type { IndexingContext, IndexingResult } from './indexing-context';
+import { extractionWarnings, type IndexingContext, type IndexingResult } from './indexing-context';
 
 function showProgress(Z: any, items: any[]) {
   const progressWin = new (Z.ProgressWindow as any)({ closeOnClick: true });
@@ -24,29 +24,34 @@ function showProgress(Z: any, items: any[]) {
 }
 
 function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count: number): void {
-  const autoTruncatedCount = stats.truncated.length;
-  const noContent = stats.skipped === count;
-  const unchanged = stats.guarded > 0 && stats.guarded + stats.skipped === count;
-  if (noContent || stats.failed) itemRow.setError();
+  const warnings = extractionWarnings(stats);
+  if (stats.truncated.length) {
+    warnings.push(getString('indexing-completeTruncated', { count: stats.truncated.length }));
+  }
+  const unchanged = stats.unchanged === count;
+  if (!stats.chunks && !unchanged && !stats.failed && !warnings.length) {
+    warnings.push(getString('indexing-noContent'));
+  }
+  const needsAttention = warnings.length > 0 || stats.failed > 0;
+  if (needsAttention) itemRow.setError();
   else {
     itemRow.setItemTypeAndIcon('document', 'tick');
     itemRow.setProgress(100);
   }
-  if (noContent) itemRow.setText(getString('indexing-noContent'));
-  else if (unchanged) itemRow.setText(getString('indexing-alreadyUpToDate'));
-  else itemRow.setText(stats.failed > 0
-    ? getString('indexing-chunksIndexedWithFailed', { count: stats.chunks, failed: stats.failed })
-    : getString('indexing-chunksIndexed', { count: stats.chunks }));
-  if (autoTruncatedCount > 0) {
-    // Append a partial-content warning so the user sees it before the window auto-closes
-    const warnRow = new progressWin.ItemProgress(
-      'document', getString('indexing-completeTruncated', { count: autoTruncatedCount })
-    );
-    warnRow.setError();
-    progressWin.startCloseTimer(8000);
+  if (stats.failed) {
+    itemRow.setText(getString('indexing-chunksIndexedWithFailed', { count: stats.chunks, failed: stats.failed }));
+  } else if (unchanged) {
+    itemRow.setText(getString('indexing-alreadyUpToDate'));
+  } else if (!stats.chunks) {
+    itemRow.setText(warnings.shift());
   } else {
-    progressWin.startCloseTimer(3000);
+    itemRow.setText(getString('indexing-chunksIndexed', { count: stats.chunks }));
   }
+  for (const warning of warnings) {
+    const row = new progressWin.ItemProgress('document', warning);
+    row.setError();
+  }
+  progressWin.startCloseTimer(needsAttention ? 8000 : 3000);
 }
 
 /** Automatic work is queued and serialized by indexingEngine.auto. */

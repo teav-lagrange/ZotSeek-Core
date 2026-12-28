@@ -51,7 +51,7 @@ export interface HybridSearchResult {
   semanticRank: number | null;
   keywordRank: number | null;
 
-  // Source indicator: 'both' | 'semantic' | 'keyword'
+  // Engines that retrieved the hit, independent of any later excerpt scoring.
   source: 'both' | 'semantic' | 'keyword';
 
   // Original text source from semantic search (e.g., 'methods', 'findings', 'summary')
@@ -68,12 +68,16 @@ export interface HybridSearchResult {
   paragraphIndex?: number;    // 0-based paragraph index within page
   noteKey?: string;           // Key of the child note the matched chunk came from
   annotationKey?: string;     // Key of the annotation a keyword hit came from (textSource 'annotation')
-  attachmentKey?: string;     // Key of that annotation's attachment, which the reader opens
+  attachmentKey?: string;     // Source of a PDF passage or annotation
 
   // Multi-query scores (for tooltip display in multi-query search)
   combinedScore?: number;    // Overall relevance across boxes, including literal matches
   queryScores?: number[];     // Individual scores from each query
 }
+
+type SemanticHit = Pick<HybridSearchResult,
+  'itemId' | 'textSource' | 'chunkIndex' | 'chunkText' | 'pageNumber' | 'paragraphIndex' | 'noteKey' | 'attachmentKey'
+> & { score: number };
 
 export interface HybridSearchOptions {
   // How many results to fetch from each source before fusion
@@ -327,27 +331,9 @@ export class HybridSearchEngine {
   }
 
   /**
-   * Give keyword-only hits the similarity and location they arrived without.
-   *
-   * Zotero's quick search matches at item level, so its hits carry no chunk and
-   * no score, which left those results with nothing citable and nothing to
-   * display (issue #44). The item is indexed and the query is already embedded,
-   * so recovering both is a cosine over that item's own chunks, read from the
-   * cache the semantic leg just used.
-   *
-   * The score is reported, never used to reject: see the note in `search()` on
-   * why a keyword hit is not judged by a semantic similarity. Items with no
-   * chunks under the active model simply stay unscored.
-   *
-   * The query's terms go with it, because the chunk worth showing for a keyword
-   * hit is one that actually contains them. Cosine alone picked a passage that
-   * merely read like the query, which for a literal such as a conference
-   * acronym is close to random, and the result then reported a page the string
-   * is not on. Term coverage decides, cosine breaks ties, and an item whose
-   * chunks contain no term falls back to cosine exactly as before.
-   *
-   * This applies to keyword-only hits and to nothing else: where the semantic
-   * leg found the item, its closest chunk is the reason it matched and is kept.
+   * Enrich keyword-only hits with a passage from the active model when available.
+   * scoreItems prioritizes term coverage over cosine. The extra score changes
+   * neither the retrieval source nor the decision to keep the hit.
    *
    * @returns the matched chunk per item ID, for the chunk-text fetch afterwards.
    */
@@ -386,6 +372,7 @@ export class HybridSearchEngine {
       if (match.pageNumber !== undefined) result.pageNumber = match.pageNumber;
       if (match.paragraphIndex !== undefined) result.paragraphIndex = match.paragraphIndex;
       if (match.noteKey !== undefined) result.noteKey = match.noteKey;
+      if (match.attachmentKey !== undefined) result.attachmentKey = match.attachmentKey;
     }
 
     this.logger.info(`Back-filled ${matches.size}/${needing.length} keyword-only hits`);
@@ -396,8 +383,7 @@ export class HybridSearchEngine {
    * Fetch the chunk text for back-filled results, so they have a snippet to
    * show and an agent has something to quote.
    *
-   * Deliberately runs after the top-K slice: chunk text is one query per row,
-   * and only the rows actually being returned need it.
+   * Fetch the selected passages in batches after applying the result limit.
    */
   private async populateBackfilledChunkText(
     results: HybridSearchResult[],
@@ -450,6 +436,7 @@ export class HybridSearchEngine {
       pageNumber: r.pageNumber,
       paragraphIndex: r.paragraphIndex,
       noteKey: r.noteKey,
+      attachmentKey: r.attachmentKey,
     }));
 
     await this.populateItemMetadata(hybridResults.slice(0, opts.finalTopK));
@@ -496,7 +483,7 @@ export class HybridSearchEngine {
     query: string,
     opts: SearchSettings,
     queryEmbedding?: Float32Array
-  ): Promise<Array<{ itemId: number; score: number; textSource?: TextSourceType; chunkIndex?: number; chunkText?: string; pageNumber?: number; paragraphIndex?: number; noteKey?: string }>> {
+  ): Promise<SemanticHit[]> {
     if (!this.semanticSearch.isReady()) await this.semanticSearch.init();
     const results = await this.semanticSearch.search(query, {
       topK: opts.semanticTopK,
@@ -518,6 +505,7 @@ export class HybridSearchEngine {
         pageNumber: r.pageNumber,
         paragraphIndex: r.paragraphIndex,
         noteKey: r.noteKey,
+        attachmentKey: r.attachmentKey,
       }));
   }
 
@@ -642,7 +630,7 @@ export class HybridSearchEngine {
    * @param opts - Options including rrfK and semanticWeight
    */
   private reciprocalRankFusion(
-    semanticResults: Array<{ itemId: number; score: number; textSource?: TextSourceType; chunkIndex?: number; chunkText?: string; pageNumber?: number; paragraphIndex?: number; noteKey?: string }>,
+    semanticResults: SemanticHit[],
     keywordResults: Array<{ itemId: number; score: number }>,
     opts: typeof DEFAULT_OPTIONS
   ): HybridSearchResult[] {
@@ -656,22 +644,12 @@ export class HybridSearchEngine {
 
     // Build maps for quick lookup
     // Key is either "itemId" or "itemId-chunkIndex" depending on mode
-    const semanticMap = new Map<string, { itemId: number; chunkIndex?: number; chunkText?: string; rank: number; score: number; textSource?: TextSourceType; pageNumber?: number; paragraphIndex?: number; noteKey?: string }>();
+    const semanticMap = new Map<string, SemanticHit & { rank: number }>();
     semanticResults.forEach((r, index) => {
       const key = useChunkKey ? `${r.itemId}-${r.chunkIndex ?? 0}` : String(r.itemId);
       // In all-chunks mode, keep all entries; in MaxSim mode, keep only first (best) per item
       if (!semanticMap.has(key)) {
-        semanticMap.set(key, {
-          itemId: r.itemId,
-          chunkIndex: r.chunkIndex,
-          chunkText: r.chunkText,
-          rank: index + 1,
-          score: r.score,
-          textSource: r.textSource,
-          pageNumber: r.pageNumber,
-          paragraphIndex: r.paragraphIndex,
-          noteKey: r.noteKey,
-        });
+        semanticMap.set(key, { ...r, rank: index + 1 });
       }
     });
 
@@ -738,6 +716,7 @@ export class HybridSearchEngine {
         pageNumber: semantic?.pageNumber,
         paragraphIndex: semantic?.paragraphIndex,
         noteKey: semantic?.noteKey,
+        attachmentKey: semantic?.attachmentKey,
       });
     }
 

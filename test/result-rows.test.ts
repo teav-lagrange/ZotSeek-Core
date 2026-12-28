@@ -19,8 +19,9 @@ const data = new Map([[1, { authors: ['C', 'D'], year: 2020, title: 'Updated tit
 test('enrichment, orphan labels, author order and passage location survive rendering', () => {
   assert.deepEqual(resultRow(record, data), {
     indicator: '', similarity: '60%', title: 'Updated title', authors: 'C & D',
-    year: '2020', page: 'p. 8, ¶1', source: 'zotseek-source-content',
+    year: '2020', page: '≈ p. 8, ¶1', source: 'zotseek-source-content',
   });
+  assert.equal(resultRow({ ...record, attachmentKey: 'BBBB3333' }, data).page, 'p. 8, ¶1');
   const orphan = resultRow({ ...record, itemId: undefined, authors: ['A', '', 'B', 'C'] }, data);
   assert.equal(orphan.title, '[Not synced] Apples');
   assert.equal(orphan.authors, 'A et al.');

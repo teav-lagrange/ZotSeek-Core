@@ -7,6 +7,7 @@
  *
  * All operations are read-only adapters over the existing search engines.
  */
+import { resolveResultTarget } from '../utils/zotero-api';
 import { getZoteroServerPort } from '../utils/zotero-helper';
 import { searchService } from '../core/search-service';
 import type { SearchResult } from '../core/search-engine';
@@ -20,6 +21,7 @@ declare const Zotero: any;
 export interface MatchedChunk {
   snippet?: string;
   page?: number;
+  pageIsEstimate?: boolean;
   textSource?: string;
   /** Key of the child note the excerpt came from ('note' chunks only). */
   noteKey?: string;
@@ -48,10 +50,11 @@ export interface ToolResultItem {
   authors?: string[] | string;
   year?: number;
   score: number;
-  /** Cosine similarity 0-1, or null when the semantic leg did not find the item. Hybrid results only. */
+  /** Cosine when available, including a passage scored after keyword retrieval. */
   semanticScore?: number | null;
-  /** Normalised keyword relevance, or null when the keyword leg did not find the item. Hybrid results only. */
+  /** Normalized keyword relevance when available. */
   keywordScore?: number | null;
+  /** Engines that found the result before any passage scoring. */
   source?: 'both' | 'semantic' | 'keyword';
   matchedChunk: MatchedChunk | null;
   links?: ResultLinks;
@@ -64,7 +67,11 @@ export interface SearchToolArgs {
   granularity?: 'papers' | 'passages';
   /** 0-1; defaults to the user's minSimilarityPercent preference */
   min_similarity?: number;
-  /** 'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. Omit to search all indexed libraries. */
+  /**
+   * 'user' or 'group:<groupID>' restricts both engines to one library.
+   * By default semantic search uses the active model. Keyword search covers
+   * My Library and accessible groups with index data under any model.
+   */
   library_key?: string;
 }
 
@@ -93,13 +100,8 @@ function round3(n: number): number {
 }
 
 /**
- * The two scores behind a fused hybrid result, rounded like `score` itself.
- *
- * The RRF value a consumer sees is only comparable inside one result set, so a
- * client that runs several queries and pools the results has nothing to rank on
- * (issue #45). These are: the cosine (0-1) and the normalised keyword
- * relevance. `null` means that leg did not find the item — which is not the
- * same fact as a score of zero, so zero is preserved.
+ * Round available search scores and preserve zero. A missing score is null.
+ * Read `source` to see which engines found the item.
  */
 export function componentScores(r: {
   semanticScore: number | null;
@@ -111,13 +113,14 @@ export function componentScores(r: {
   };
 }
 
-function chunkOf(
-  r: { chunkText?: string; pageNumber?: number; textSource?: string; noteKey?: string; annotationKey?: string }
-): MatchedChunk | null {
+function chunkOf(r: Pick<HybridSearchResult,
+  'chunkText' | 'pageNumber' | 'textSource' | 'noteKey' | 'annotationKey' | 'attachmentKey'
+>): MatchedChunk | null {
   if (!r.chunkText && r.pageNumber === undefined) return null;
   return {
     snippet: r.chunkText || undefined,
     page: r.pageNumber,
+    pageIsEstimate: r.pageNumber && !r.attachmentKey && r.textSource !== 'annotation' ? true : undefined,
     textSource: r.textSource || undefined,
     noteKey: r.noteKey || undefined,
     annotationKey: r.annotationKey || undefined,
@@ -134,20 +137,12 @@ function libraryKeyForItemId(itemId: number | undefined): string | null {
   }
 }
 
-/**
- * zotero:// deep links for a result. `select` always works; `openPdf` is
- * added when the item has a PDF attachment, pointing at the matched page
- * when known. Note: open-pdf needs the ATTACHMENT key, not the parent
- * item key — resolved via getBestAttachment(), except for an annotation
- * excerpt, which names its own attachment: the link opens the reader on the
- * annotation, in whichever attachment holds it (PDF, EPUB or snapshot).
- */
-async function buildLinks(
+/** Always offer the parent. Only link to a verified reader target. */
+function buildLinks(
   libraryKey: string | null,
-  itemKey: string,
-  page?: number,
-  annotation?: { annotationKey?: string; attachmentKey?: string }
-): Promise<ResultLinks | undefined> {
+  result: SearchResult | HybridSearchResult,
+): ResultLinks | undefined {
+  const { itemKey, itemId } = result;
   if (!itemKey) return undefined;
   const isGroup = !!libraryKey && libraryKey.startsWith('group:');
   if (libraryKey !== 'user' && !isGroup) return undefined; // orphan/unknown: no stable link
@@ -160,31 +155,19 @@ async function buildLinks(
     select: `zotero://select/${prefix}/items/${itemKey}`,
     selectHttp: `${openBase}?target=select&key=${itemKey}${libParam}`,
   };
-  if (annotation?.annotationKey && annotation.attachmentKey) {
-    const query = (page ? `page=${page}&` : '') + `annotation=${annotation.annotationKey}`;
-    links.openPdf = `zotero://open-pdf/${prefix}/items/${annotation.attachmentKey}?${query}`;
-    links.openPdfHttp = `${openBase}?target=pdf&key=${annotation.attachmentKey}${libParam}&${query}`;
-    return links;
-  }
-  try {
-    const libraryId = isGroup
-      ? Zotero.Groups.getLibraryIDFromGroupID(Number(libraryKey!.slice('group:'.length)))
-      : Zotero.Libraries.userLibraryID;
-    const item = Zotero.Items.getByLibraryAndKey(libraryId, itemKey);
-    const att = item ? await item.getBestAttachment() : null;
-    if (att && (typeof att.isPDFAttachment !== 'function' || att.isPDFAttachment())) {
-      const pageSuffix = page ? `?page=${page}` : '';
-      links.openPdf = `zotero://open-pdf/${prefix}/items/${att.key}${pageSuffix}`;
-      links.openPdfHttp =
-        `${openBase}?target=pdf&key=${att.key}${libParam}` + (page ? `&page=${page}` : '');
-    }
-  } catch {
-    // keep the select links only
+  const target = itemId && resolveResultTarget(itemId, result);
+  if (target && target.kind !== 'note') {
+    const params: string[] = [];
+    if (target.pageNumber) params.push('page=' + target.pageNumber);
+    if (target.kind === 'annotation') params.push('annotation=' + target.annotationKey);
+    const query = params.join('&');
+    links.openPdf = `zotero://open-pdf/${prefix}/items/${target.attachmentKey}?${query}`;
+    links.openPdfHttp = `${openBase}?target=pdf&key=${target.attachmentKey}${libParam}&${query}`;
   }
   return links;
 }
 
-async function mapHybridResult(r: HybridSearchResult): Promise<ToolResultItem> {
+function mapHybridResult(r: HybridSearchResult): ToolResultItem {
   const libraryKey = libraryKeyForItemId(r.itemId);
   return {
     itemKey: r.itemKey,
@@ -196,11 +179,11 @@ async function mapHybridResult(r: HybridSearchResult): Promise<ToolResultItem> {
     ...componentScores(r),
     source: r.source,
     matchedChunk: chunkOf(r),
-    links: await buildLinks(libraryKey, r.itemKey, r.pageNumber, r),
+    links: buildLinks(libraryKey, r),
   };
 }
 
-async function mapSearchResult(r: SearchResult): Promise<ToolResultItem> {
+function mapSearchResult(r: SearchResult): ToolResultItem {
   return {
     itemKey: r.itemKey,
     libraryKey: r.libraryKey || null,
@@ -209,7 +192,7 @@ async function mapSearchResult(r: SearchResult): Promise<ToolResultItem> {
     year: r.year,
     score: round3(r.similarity),
     matchedChunk: chunkOf(r),
-    links: await buildLinks(r.libraryKey || null, r.itemKey, r.pageNumber),
+    links: buildLinks(r.libraryKey || null, r),
   };
 }
 
@@ -261,7 +244,7 @@ export async function runSearchTool(
     mode, finalTopK, returnAllChunks, libraryId,
     ...(minSimilarity === undefined ? {} : { minSimilarity }),
   });
-  return { results: await Promise.all(results.map(mapHybridResult)) };
+  return { results: results.map(mapHybridResult) };
 }
 
 export async function runFindSimilarTool(args: FindSimilarToolArgs): Promise<{ results: ToolResultItem[] }> {
@@ -272,7 +255,7 @@ export async function runFindSimilarTool(args: FindSimilarToolArgs): Promise<{ r
   const libraryKey = typeof args.library_key === 'string' && args.library_key.trim() ? args.library_key.trim() : 'user';
   const topK = clampInt(args.max_results, 1, 100, 10);
   const results = await searchService.findSimilarByIdentity(libraryKey, key, { topK });
-  return { results: await Promise.all(results.map(mapSearchResult)) };
+  return { results: results.map(mapSearchResult) };
 }
 
 export async function runIndexStatusTool(store: Pick<IVectorStore, 'getStats'> = getVectorStore()) {

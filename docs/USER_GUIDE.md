@@ -1,0 +1,131 @@
+# ZotSeek-Core user guide
+
+Start with [installation and your first search](../README.md#install-and-run-your-first-search). In Zotero 11, open **Settings → ZotSeek** to change the options below.
+
+[Search](#search-and-open-results) · [Indexing](#choose-what-to-index) · [Status](#indexing-status-column) · [Settings](#adjust-search-and-passage-limits) · [Models](#choose-an-embedding-model) · [Maintenance](#update-repair-or-rebuild) · [Local data](#back-up-or-upgrade-an-index)
+
+## Search and open results
+
+Open **Tools → ZotSeek**. Type at least three characters and pause for half a second, or press **Enter** to search immediately.
+
+| Choose | When you want to find |
+| --- | --- |
+| **Hybrid** | Both related ideas and exact words. The match icon distinguishes hits from both searches (🔗), semantic matches (🧠) and keyword matches (🔤). |
+| **Semantic Only** | Passages related to a topic, even when the words differ. Only items indexed with the active model qualify. |
+| **Keyword Only** | Words Zotero can find, including annotation comments. This can return papers outside the semantic index. |
+
+The default keyword search covers **My Library** and accessible groups with indexed items. Choosing a collection to index does not restrict later searches to it.
+
+### Read a match
+
+Hover over a result to preview the matching text. **By Section** groups matches by paper. **By Location** lists individual passages, so one paper can appear several times. Double-click a row or press **Enter** to open it.
+
+- A recorded PDF page opens in its source attachment. An annotation opens in its own PDF.
+- **≈** marks an estimate or a page without a recorded PDF key. ZotSeek opens the parent paper for these results, for summaries and when the source is missing. To restore older page links, make the PDFs available locally and [run a repair](#update-repair-or-rebuild).
+
+### Refine or repeat a search
+
+- Use **+** for up to four queries. For example, combine *machine learning* and *healthcare* with **AND** to require both topics. Use **OR** to accept either. Multiple queries return one row per paper.
+- For **AND**, **Minimum** uses the weakest match, **Product** uses the geometric mean and **Average** uses the arithmetic mean. See [multi-query ranking](SEARCH_ARCHITECTURE.md#multi-query-search).
+- Click the empty first field or press the down arrow there to recall a search. ZotSeek keeps the last ten distinct first-field queries that displayed results, including empty result sets. Additional fields and filters stay out of history. Choose **Clear search history** in the same list to remove the entries.
+
+### Start from a paper or a passage
+
+Right-click a paper and choose **Find Similar Documents**. To search from the reader, select text in a PDF and choose **Find Related Documents**. The selection replaces the current query, clears extra fields and excludes its source paper. Editing the first field or choosing a recent search removes that exclusion.
+
+### Save a set of results
+
+Choose **Save Results as Collection** to save the listed papers. For a subset, select the rows, right-click and choose **Add to Collection → New collection…**. If several libraries appear, choose the destination library. ZotSeek creates a collection at its root and reports items skipped from other libraries.
+
+## Choose what to index
+
+Right-click selected papers and choose **ZotSeek → Index Selected Items**. For one or more collections, right-click them and choose **ZotSeek → Index Current Collection**. This includes subcollections and processes each paper once.
+
+**Update Entire Library** follows **Index scope**. The default, **My Library**, covers your personal library. **All libraries** adds your groups. This setting also controls automatic indexing. Narrowing the scope leaves existing entries in the index.
+
+| Indexing mode | What it reads |
+| --- | --- |
+| **Full paper** (default) | Title, abstract and available document text. ZotSeek uses the first PDF with readable page text. Cached text can provide passages with estimated locations. |
+| **Abstract only** | Title and abstract. Useful for a quick first pass over a large collection. |
+
+### Include child notes
+
+**Also index child notes** is off by default. In either mode, it adds text from notes attached to a paper. Standalone notes, images inside notes and PDF annotation comments are outside this option.
+
+- To add notes to papers already indexed, right-click a paper and choose **ZotSeek → Add Note Text to Existing Items**. Use **Update Entire Library** to pick up deleted notes or new papers.
+- Turning the option off leaves previously indexed note text searchable. To remove it, turn the option off, remove the affected papers from the index and index them again.
+- **Automatically index new items** is off by default. When enabled, it waits 10 seconds after the last addition. With child notes enabled, it also waits 60 seconds after the last note edit before updating the parent. Both delays are adjustable from 1 to 300 seconds.
+
+### Exclude a paper or remove it from the index
+
+Under **Indexing → Exclusions**, set **Exclude tag** (default `zotseek-exclude`) and apply that tag to the paper in Zotero. Leave the field empty to disable tag filtering. The **Exclude books from indexing and search** option is on by default.
+
+A tag prevents future indexing. Existing passages remain searchable. To remove them too, select the papers and choose **ZotSeek → Remove from Index**. This removes their passages across all models while keeping the Zotero items. The notification counts each paper actually removed once. Repeating the operation reports zero. Keyword search can still return those papers.
+
+## Indexing status column
+
+Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. The column reflects coverage for the active model.
+
+| Symbol | Meaning and next step |
+| --- | --- |
+| ✓ | The active model covers the paper. |
+| ◐ | A passage limit left some text out. For long documents, raise **Max chunks per paper** and run **Verify and Repair Index**. Notes have a separate limit. |
+| ↻ | The parent item changed after indexing. ZotSeek compares the timestamps in UTC. Run **Update Entire Library** to check for changes. |
+| ⊘ | The configured exclusion tag applies, even if earlier passages are still stored. |
+| Blank | No completed coverage for this model, or a child item without its own entry. |
+
+## Adjust search and passage limits
+
+| Setting | Default | Range | Effect |
+| --- | ---: | ---: | --- |
+| Results to show | 20 | 5–100 | Caps the result list. |
+| Min similarity | 30% | 0–100% | Filters semantic matches only. Keyword matches can still appear. |
+| Max tokens per chunk | 2,000 | 200–8,000 | Limits the estimated length of a document passage. |
+| Max chunks per paper | 100 | 1–200 | Limits how many document passages to keep per paper. |
+
+These fields take whole numbers. Values outside the range move to the nearest limit. Clearing a field restores its last valid value, including 0% similarity.
+
+## Choose an embedding model
+
+Under **Embedding Model**, the bundled `nomic-embed-text-v1.5` works offline and targets English. For multilingual text, choose a [multilingual model](SEARCH_ARCHITECTURE.md#curated-model-set) and confirm the download from Hugging Face.
+
+Each model has its own coverage. After switching, accept the prompt or choose **Index remaining** to fill gaps. Switching back reuses saved passages. Under **Manage downloaded models**, removing a model also removes its embeddings. The bundled and active models cannot be removed.
+
+### Use a local inference server
+
+1. Start an OpenAI-compatible embedding server on this computer. Under **Local inference server**, enter its loopback URL, for example `http://127.0.0.1:1234`.
+2. Enter an **API key** if required and click **Test connection**. Changing the URL clears the key field.
+3. Choose an embedding model. Check the reported dimensions and any query or document prefixes required by the model. Click **Add model**, then select it under **Embedding Model**.
+
+The server receives the text to embed, including queries and passages. Saved keys are stored in plain text in the Zotero profile. A server model has its own index even if its name matches a bundled model. See [server-backed embeddings](SEARCH_ARCHITECTURE.md#server-backed-embeddings).
+
+## Update, repair or rebuild
+
+| Goal | Action |
+| --- | --- |
+| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. Unchanged inputs skip PDF extraction. |
+| Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. This checks the active model’s entire index, skipping excluded items and using each paper’s previous mode and note coverage. It can take time to reread the files. |
+| Apply a new indexing mode throughout the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
+
+If a full-text update cannot read a previously indexed PDF, ZotSeek warns you and keeps the existing passages. Restore access to the file and retry. If only the file changed, run **Verify and Repair Index**.
+
+During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. After an interruption, ZotSeek can offer to resume a large job in its original scope. Resuming a rebuild does not clear the index again.
+
+> [!WARNING]
+> **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
+
+Use **Refresh Stats** to check coverage. **Compact Database** reclaims free space after deletions. Automatic compaction runs during idle time when enough space can be reclaimed.
+
+## Back up or upgrade an index
+
+ZotSeek stores text and embeddings in `zotseek.sqlite` in the Zotero data directory. Zotero Sync does not transfer this file. Quit Zotero before backing up the directory. Keep the backup until you have checked the new index.
+
+ZotSeek-Core upgrades index schemas v7 through v10 to v11 on first use. If ZotSeek reports an unsupported older index, quit Zotero, back up the directory and set aside only `zotseek.sqlite` and its matching sidecar files. Leave `zotero.sqlite` in place. Restart Zotero and index your papers again.
+
+### Privacy and removal
+
+- The bundled model runs locally. Search history and saved server credentials are in your Zotero profile. Optional model downloads require network access.
+- **AI Agent Access** is off by default. Review [MCP and REST access](MCP.md#security) before allowing clients to read passages. Clients can retain or forward results.
+- Disabling or upgrading preserves the index and preferences. Uninstalling removes the active index, its SQLite sidecars and ZotSeek preferences, including history and keys. Zotero items, downloaded models, migration backups and copies held by clients remain.
+
+For diagnostics, open **Help → Debug Output Logging → View Output** and look for `[ZotSeek]` or a component name such as `[ZotSeek:IndexColumn]`. Review logs before sharing them.

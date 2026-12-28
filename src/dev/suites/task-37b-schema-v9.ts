@@ -1,31 +1,45 @@
-import { selfTest, scenario, assertEq, assertContains } from '../self-test';
-import { vectorStoreSQLite } from '../../core/vector-store-sqlite';
+import { selfTest, scenario, assertEq, assertTrue, type Scenario } from '../self-test';
+import { SCHEMA_VERSION } from '../../core/vector-store-sqlite';
 
 declare const Zotero: any;
-const DB = 'zotseek';
 
-async function columns(table: string): Promise<string[]> {
-  const rows: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB}.table_info(${table})`);
-  return (rows || []).map((r: any) => r.name);
+interface Column {
+  name: string;
+  type: string;
+  notnull: number;
 }
 
-selfTest.register('task-37b-schema-v9', async () => {
-  // Force init/migration to have run.
-  await vectorStoreSQLite.getStats();
-  return [
+/** Inspect the attached index as it stands. Initializing or migrating here could hide a defect. */
+export async function checkCurrentSchema(): Promise<Scenario[]> {
+  const chunks: Column[] = await Zotero.DB.queryAsync('PRAGMA zotseek.table_info(chunks)');
+  const models: Column[] = await Zotero.DB.queryAsync('PRAGMA zotseek.table_info(item_models)');
+  const checks = [
     await scenario('chunks table has model_id column', async () => {
-      assertContains(await columns('chunks'), 'model_id', 'chunks.model_id missing');
+      assertTrue(chunks.some(c => c.name === 'model_id'), 'chunks.model_id missing');
     }),
     await scenario('item_models table exists with expected columns', async () => {
-      const cols = await columns('item_models');
-      assertContains(cols, 'item_pk');
-      assertContains(cols, 'model_id');
-      assertContains(cols, 'pages_indexed');
+      for (const name of ['item_pk', 'model_id', 'pages_indexed']) {
+        assertTrue(models.some(c => c.name === name), `item_models.${name} missing`);
+      }
     }),
-    await scenario('schema_version is 9', async () => {
-      const v = await Zotero.DB.valueQueryAsync(
-        `SELECT value FROM ${DB}.metadata WHERE key = 'schema_version'`);
-      assertEq(String(v), '9');
+    await scenario('schema_version matches the current store', async () => {
+      const version = await Zotero.DB.valueQueryAsync(
+        "SELECT value FROM zotseek.metadata WHERE key = 'schema_version'");
+      assertTrue(version != null && version !== false, 'metadata.schema_version missing');
+      assertEq(String(version), String(SCHEMA_VERSION), 'metadata.schema_version');
     }),
   ];
-});
+
+  for (const key of ['note_key', 'attachment_key']) {
+    checks.push(await scenario(`chunks.${key} accepts text and NULL for older passages`, async () => {
+      const column = chunks.find(c => c.name === key);
+      assertTrue(column, `chunks.${key} missing`);
+      assertEq(column.type.toUpperCase(), 'TEXT', `chunks.${key} type`);
+      assertEq(Number(column.notnull), 0, `chunks.${key} must be nullable`);
+    }));
+  }
+  return checks;
+}
+
+// Keep the original runner ID. The v9 migration checkpoint is tested in sqlite-migrations.test.ts.
+selfTest.register('task-37b-schema-v9', checkCurrentSchema);

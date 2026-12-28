@@ -28,15 +28,13 @@ export function formatSource(source?: TextSourceType): string {
   return key ? getString(key) : '';
 }
 
-/**
- * "p. 8, ¶3" for a passage, "p. 8" when the paragraph is unknown, as it is for
- * an annotation (issue #65): defaulting the paragraph to the first claimed a
- * position the result does not have.
- */
-export function formatLocation(pageNumber: number, paragraphIndex?: number): string {
-  return paragraphIndex === undefined || paragraphIndex === null
-    ? `p. ${pageNumber}`
-    : `p. ${pageNumber}, ¶${paragraphIndex + 1}`;
+/** A page without a verified PDF source is only a hint. */
+export function formatLocation(row: AnySearchResult): string {
+  const { pageNumber, paragraphIndex } = row;
+  if (!pageNumber) return '—';
+  const prefix = row.attachmentKey || row.textSource === 'annotation' ? '' : '≈ ';
+  const paragraph = paragraphIndex == null ? '' : `, ¶${paragraphIndex + 1}`;
+  return `${prefix}p. ${pageNumber}${paragraph}`;
 }
 
 function formatAuthors(value: unknown): string {
@@ -80,7 +78,7 @@ export function resultRow(row: AnySearchResult | undefined, data: Metadata): Rec
     title: row.itemId === undefined ? '[Not synced] ' + title : title,
     authors: authors(row, data),
     year: String(year(row, data) || ''),
-    page: row.pageNumber ? formatLocation(row.pageNumber, row.paragraphIndex) : '—',
+    page: formatLocation(row),
     source: formatSource(row.textSource),
   };
 }

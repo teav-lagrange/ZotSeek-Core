@@ -1,10 +1,5 @@
-/**
- * Self-test suite for issue #50: schema v10 (chunks.note_key) and the note
- * identity it carries. Read-only against the production DB state, except for
- * the round-trip scenario, which writes and deletes its own throwaway item.
- */
-
-import { selfTest, scenario, assertEq, assertTrue, assertContains } from '../self-test';
+import { selfTest, scenario, assertEq } from '../self-test';
+import { checkCurrentSchema } from './task-37b-schema-v9';
 import { vectorStoreSQLite } from '../../core/vector-store-sqlite';
 import { getActiveModelId } from '../../core/model-registry';
 
@@ -13,43 +8,17 @@ declare const Zotero: any;
 const DB = 'zotseek';
 const PROBE_KEY = 'ZSV10PRB';
 
-async function chunkColumns(): Promise<string[]> {
-  const rows: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB}.table_info(chunks)`);
-  return (rows || []).map((r: any) => r.name);
-}
-
 selfTest.register('task-50-note-identity', async () => {
-  // Force init/migration to have run.
-  await vectorStoreSQLite.getStats();
+  const checks = await checkCurrentSchema();
+  if (checks.some(check => check.status === 'fail')) return checks;
   const modelId = getActiveModelId();
 
   return [
-    await scenario('chunks table has the note_key column', async () => {
-      assertContains(await chunkColumns(), 'note_key', 'chunks.note_key missing');
-    }),
-    await scenario('note_key is nullable, so pre-v10 rows survive', async () => {
-      const rows: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB}.table_info(chunks)`);
-      const col = (rows || []).find((r: any) => r.name === 'note_key');
-      assertTrue(!!col, 'note_key column missing');
-      assertEq(Number(col.notnull), 0, 'note_key must be nullable');
-      assertEq(String(col.type).toUpperCase(), 'TEXT');
-    }),
-    await scenario('schema_version is 10', async () => {
-      const v = await Zotero.DB.valueQueryAsync(
-        `SELECT value FROM ${DB}.metadata WHERE key = 'schema_version'`);
-      assertEq(String(v), '10');
-    }),
-    await scenario('migration is idempotent: a second init adds no second column', async () => {
-      // Also proves the method reached the runtime prototype: SpiderMonkey does
-      // not always register class methods added to this esbuild IIFE bundle.
-      const migrate = (vectorStoreSQLite as any).migrateToV10;
-      assertTrue(typeof migrate === 'function', 'migrateToV10 missing from the prototype');
-      await migrate.call(vectorStoreSQLite);
-      const cols = await chunkColumns();
-      assertEq(cols.filter((c) => c === 'note_key').length, 1, 'note_key duplicated');
-    }),
+    ...checks,
     await scenario('note_key survives a write/read round trip', async () => {
-      // Throwaway identity; removed at the end of the scenario.
+      const existing = await Zotero.DB.valueQueryAsync(
+        `SELECT COUNT(*) FROM ${DB}.items WHERE library_key = 'user' AND item_key = ?`, [PROBE_KEY]);
+      assertEq(Number(existing), 0, 'note probe key is already in use');
       await vectorStoreSQLite.put({
         libraryKey: 'user',
         itemKey: PROBE_KEY,

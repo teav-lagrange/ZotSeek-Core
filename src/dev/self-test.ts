@@ -2,10 +2,10 @@
  * ZotSeek Self-Test Harness
  *
  * Mounted only in a development build with `zotseek.devMode` enabled. Exposes a
- * runner that executes named test suites and returns a deterministic
- * JSON result. Each suite corresponds to one task in the v8 refactor plan.
+ * runner that executes named suites and returns a JSON report. Some suites
+ * write test data. Use a disposable Zotero profile with synthetic items.
  *
- * Invoke from MCP via:
+ * Run from Zotero's JavaScript window after the plugin starts.
  *   await Zotero.ZotSeek._selfTest.runSelfTest('task-N-name')
  *
  * Future task suites should live in their own files under `src/dev/suites/`

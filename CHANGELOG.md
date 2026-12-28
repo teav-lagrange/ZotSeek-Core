@@ -2,7 +2,27 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
-## [2.1.0-alpha-1] - Unreleased
+## [2.1.0-alpha-2] - 2026-12-28
+
+### Before upgrading
+
+[Back up your index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before installing this alpha. ZotSeek-Core upgrades `zotseek.sqlite` schemas v7 through v10 to v11 to record which PDF supplied each page. For older passages, run **Verify and Repair Index** with the files available locally to restore page links.
+
+### Fixed
+
+- Search results and history follow the latest query. Searching from a new PDF selection replaces the previous query and updates which paper is excluded.
+- Opening a match uses its recorded PDF and page. When the source is missing or the location is estimated, ZotSeek selects the parent item. [MCP and REST links](docs/MCP.md#deep-links) follow the same rule.
+- The [indexing status column](docs/USER_GUIDE.md#indexing-status-column) compares timestamps in UTC and honors the configured exclusion tag. An empty tag disables filtering across restarts. Numeric settings respect their limits and preserve a 0% similarity threshold.
+- Index removal counts each paper actually removed once across models. Clearing the index also clears the last indexing mode and duration. Rebuild confirmations explain which libraries and models will be cleared and which items will be indexed.
+- When a refresh cannot read a previously indexed PDF, ZotSeek keeps its passages and warns you to retry. [`api.indexItems()`](docs/API.md#indexitemsitems) reports retained PDFs in `partial` results and distinguishes `skipped` from `unchanged`.
+- Uninstalling clears search history and saved server credentials. Disabling or upgrading preserves them. The settings pane explains what [local clients](docs/MCP.md#security) can read and how to enable Zotero’s HTTP server.
+
+### Development
+
+- The [SQLite self-tests](docs/DEVELOPMENT.md#sqlite-self-tests) check the installed schema. Migration tests check the intermediate v9 state separately.
+- The [user guide](docs/USER_GUIDE.md) covers search, index maintenance, models and local data. The [roadmap](docs/ROADMAP.md#test-coverage) links to the automated checks.
+
+## [2.1.0-alpha-1] - 2026-12-28
 
 ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This alpha is based on ZotSeek 2.0.0-beta.1.
 

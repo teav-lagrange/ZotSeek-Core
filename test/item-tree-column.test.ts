@@ -68,3 +68,96 @@ test('native column settings preserve user choices and refresh every library vie
   assert.deepEqual(calls, ['a:reload', 'a:rows', 'a:paint', 'b:rows', 'b:paint']);
   await column.unregister();
 });
+
+async function columnFixture() {
+  const z = installZoteroStub({ 'zotseek.indexStatusColumn.firstShown': true });
+  const item = {
+    id: 1, key: 'TEST0001', libraryID: 1, dateModified: '2026-03-16 10:00:00',
+    tag: '', getTags() { return [{ tag: this.tag }]; },
+  };
+  z.getMainWindow = () => null;
+  z.Items.get = () => item;
+  z.Libraries.get = () => ({ libraryType: 'user' });
+  let glyph!: (row: typeof item) => string;
+  z.ItemTreeManager = {
+    registerColumn(options: any) { glyph = options.dataProvider; return NAMESPACED_KEY; },
+    unregisterColumn() {},
+  };
+  const column = new ItemTreeIndexColumn();
+  await column.register({
+    getIndexStatusByIdentity: async () => new Map([
+      ['user|' + item.key, { indexedAt: '2026-03-16T11:00:00.000Z', wasTruncated: false }],
+    ]),
+  } as any);
+  glyph(item);
+  await new Promise(resolve => setImmediate(resolve));
+  return { column, item, glyph, prefs: z.prefs };
+}
+
+test('the column compares SQL and ISO timestamps as UTC instants', async t => {
+  const { column, item, glyph } = await columnFixture();
+  t.after(() => column.unregister());
+  for (const [modified, expected] of [
+    ['2026-03-16 10:59:59', '✓'], ['2026-03-16 11:00:00', '✓'],
+    ['2026-03-16 11:00:01', '↻'], ['2026-03-16T11:00:00Z', '✓'],
+    ['2026-03-16T13:00:00+02:00', '✓'], ['2026-03-16T11:00:00.001Z', '↻'],
+    ['2026-03-17 01:00:00', '↻'], ['invalid', '✓'],
+  ]) {
+    item.dateModified = modified;
+    assert.equal(glyph(item), expected, modified);
+  }
+});
+
+test('the configured exclusion overrides coverage and disabling it restores the existing status', async t => {
+  const { column, item, glyph, prefs } = await columnFixture();
+  t.after(() => column.unregister());
+  item.tag = 'zotseek-exclude';
+  assert.equal(glyph(item), '⊘');
+  prefs.set('zotseek.excludeTag', 'skip');
+  assert.equal(glyph(item), '✓');
+  item.tag = 'skip';
+  assert.equal(glyph(item), '⊘');
+  prefs.set('zotseek.excludeTag', '');
+  assert.equal(glyph(item), '✓');
+  item.tag = 'zotseek:exclude';
+  assert.equal(glyph(item), '✓');
+});
+
+test('one paint batches status reads and a delayed response cannot undo a clear', async t => {
+  const z = installZoteroStub({ 'zotseek.indexStatusColumn.firstShown': true });
+  const items = Array.from({length: 201}, (_, n) => ({
+    id: n + 1, libraryID: 1, key: 'ITEM' + String(n + 1).padStart(4, '0'),
+  }));
+  z.getMainWindow = () => null;
+  z.Items.get = (id: number) => items[id - 1];
+  z.Libraries.get = () => ({ libraryType: 'user' });
+  let glyph!: (row: typeof items[number]) => string;
+  z.ItemTreeManager = {
+    registerColumn(options: any) { glyph = options.dataProvider; return NAMESPACED_KEY; },
+    unregisterColumn() {},
+  };
+  const column = new ItemTreeIndexColumn();
+  t.after(() => column.unregister());
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const sizes: number[] = [];
+  await column.register({
+    async getIndexStatusByIdentity(batch: { itemKey: string }[]) {
+      sizes.push(batch.length);
+      if (sizes.length === 1) {
+        await gate;
+        return new Map([['user|ITEM0001', { wasTruncated: false }]]);
+      }
+      return new Map();
+    },
+  } as any);
+  items.forEach(glyph);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sizes, [200]);
+  column.invalidate();
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(items.every(item => glyph(item) === ''));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sizes, [200, 200, 1]);
+});

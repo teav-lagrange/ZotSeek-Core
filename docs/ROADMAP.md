@@ -78,23 +78,18 @@ Fixed, ships in the next release. Zotero 10 stopped the progress popup from floa
 The paragraph-based chunker has grown complex with section detection, token estimation, and page-aware splitting. Could benefit from a cleaner abstraction or configurable pipeline.
 
 ### Test coverage
-Partially addressed.
 
-- ✅ **Chunker** — 25 unit tests via `npm test` (102 across the whole suite),
-  validated by mutation testing (widening the default token, character or chunk
-  limits, changing the token estimate, or moving the abstract threshold all
-  fail the suite).
-- ✅ **Vector store** — covered by the in-Zotero self-test harness
-  (`src/dev/suites/`), which needs a running Zotero and so cannot run in CI.
-- ✅ **Model registry, collection resolution, loopback guard** — unit tested.
-- ❌ **Search engine and hybrid search** — deliberately not unit tested. They
-  need real embeddings and real Zotero items; mocking those produces tests that
-  always pass and say nothing about retrieval quality. Measuring that is the
-  eval framework's job.
-- ⚠️ **Retrieval quality** — no regression net. The eval framework and its
-  citation-pair dataset are not in the repository, so a change that quietly
-  degrades search results would not be caught by anything.
+Run `npm test` for the [Node suites](../test/). The [test runner](../scripts/test.js) also accepts a filename filter such as `npm test -- sqlite` or `npm test -- search`. The test report for a given commit shows what actually ran.
 
----
+| Area | Automated checks |
+| --- | --- |
+| SQLite storage | The [SQLite adapter](../test/helpers/sqlite-db.ts) runs real SQL against temporary databases. Tests cover [item identity](../test/sqlite-identity.test.ts), [migrations and restart](../test/sqlite-migrations.test.ts), [schema diagnostics](../test/sqlite-self-test.test.ts) and [cache invalidation](../test/vector-store-cache.test.ts). |
+| Search | Synthetic inputs exercise [semantic ranking and hybrid fusion](../test/search-accuracy.test.ts), [multi-query results](../test/shared-search.test.ts), [keyword passages](../test/keyword-backfill.test.ts) and [search window updates](../test/search-dialog.test.ts). |
+| Indexing | Tests cover [chunk limits](../test/chunker.test.ts), [manual updates](../test/manual-indexing.test.ts), [interrupted runs](../test/indexing-resume.test.ts) and [collection selection](../test/collection-items.test.ts). |
+| Models and local servers | Tests check [model registration](../test/model-registry.test.ts), [loopback URLs](../test/http-tools.test.ts) and [server-backed indexing](../test/server-indexing.test.ts). |
 
-*Last updated: 2026-08-30*
+**Build and packaging.** The [CI workflow](../.github/workflows/ci.yml) runs TypeScript, Node tests and version checks on pull requests. Pull requests to `main` and manual runs also build the plugin, verify the production XPI and compile the development entry.
+
+**Inside Zotero.** Run the [development self-tests](DEVELOPMENT.md#sqlite-self-tests) in a disposable Zotero 11 profile. CI checks the [bundle boundary](../test/native-boundaries.test.ts) but does not launch Zotero. Test the installed XPI separately using the [runtime checklist](DEVELOPMENT.md#runtime-boundaries).
+
+**Remaining gap.** Ranking tests use known scores and synthetic vectors. Measuring retrieval quality across models and languages still requires a representative collection, queries and relevance judgments.

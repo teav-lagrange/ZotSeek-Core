@@ -11,23 +11,6 @@ import { DOCUMENT_TEXT_SOURCES } from './index-integrity';
 declare const Zotero: any;
 
 /**
- * Check if an item has the exclusion tag (module-level to avoid prototype issues)
- */
-export function hasExcludeTag(item: any): boolean {
-  // Use Zotero global directly (not getZotero()) to avoid IIFE scope issues
-  try {
-    const excludeTag = Zotero.Prefs.get('zotseek.excludeTag', true);
-    if (!excludeTag) return false;
-    return item.getTags?.()?.some((t: any) => t.tag === excludeTag) ?? false;
-  } catch {
-    return false;
-  }
-}
-
-/** Chunk types that carry document body text (one definition, in index-integrity). */
-const DOCUMENT_CHUNK_TYPES = DOCUMENT_TEXT_SOURCES;
-
-/**
  * Whether the file of each PDF or snapshot attachment of the item is on this
  * computer, one entry per attachment. Linked URLs have no file and are left
  * out; an attachment whose check fails counts as missing.
@@ -60,7 +43,7 @@ export async function hasPDFAttachment(item: any): Promise<boolean> {
     for (const attId of attachmentIDs) {
       const att = await Zotero.Items.getAsync(attId);
       if (!att || typeof att.isAttachment !== 'function' || !att.isAttachment()) continue;
-      if ((att.attachmentMIMEType || '') === 'application/pdf') return true;
+      if (att.isPDFAttachment?.() || att.attachmentMIMEType === 'application/pdf') return true;
       const path = att.getFilePath?.() || '';
       if (path && /\.pdf$/i.test(path)) return true;
     }
@@ -151,16 +134,18 @@ export async function filterReindexTargets(
   indexingMode: string,
   logger: { info: (...args: any[]) => void; warn: (...args: any[]) => void },
   updates?: ManualUpdates,
-): Promise<ExtractedChunks[]> {
+) {
   const modelId = getActiveModelId();
-  const keep: ExtractedChunks[] = [];
+  const targets: ExtractedChunks[] = [];
+  let unchanged = 0;
+  let retainedPdfs = 0;
 
   for (let e of extracted) {
     const item = Zotero.Items.get(e.itemId);
     const identity = item ? identityFromItem(item) : null;
 
     if (updates && !updates.has(e.itemId)) {
-      keep.push(e);
+      targets.push(e);
       continue;
     }
     const previousNotes = updates?.get(e.itemId);
@@ -169,12 +154,20 @@ export async function filterReindexTargets(
       const chunks = [...e.chunks, ...extra];
       e = { ...e, chunks, contentHash: hashPassages(chunks) };
     }
-    if (identity) {
-      if (indexingMode === 'abstract') {
-        const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
-        if (doc) e = withStoredDocument(e, doc);
-      }
+    if (identity && indexingMode === 'abstract') {
+      const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
+      if (doc) e = withStoredDocument(e, doc);
     }
+    // A missing PDF can produce the same summary as a previous run. Check
+    // this before comparing hashes, so that case never looks up to date.
+    if (identity && indexingMode === 'full' && !e.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type))
+        && await hasPDFAttachment(item)
+        && (updates?.has(e.itemId) || await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey))) {
+      logger.warn(`Item ${e.itemId}: PDF yielded no text. Keeping the previous passages for a retry.`);
+      retainedPdfs++;
+      continue;
+    }
+
     // A verified edit can change the stored title or note identity without
     // changing the embedded text, for example a very short abstract.
     if (identity && !updates) {
@@ -188,35 +181,14 @@ export async function filterReindexTargets(
         logger.warn(`Re-index check failed for item ${e.itemId}: ${err?.message || err}`);
       }
       if (!changed) {
+        unchanged++;
         logger.info(`Skipping item ${e.itemId}: content unchanged since the last index`);
         continue;
       }
     }
 
-    if (indexingMode === 'full' && !e.chunks.some(c => DOCUMENT_CHUNK_TYPES.has(c.type))) {
-      let alreadyIndexed = false;
-      if (identity) {
-        try {
-          alreadyIndexed = await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey);
-        } catch (err: any) {
-          // A failed lookup must not block indexing; fall through and write.
-          logger.warn(`Indexed-status check failed for item ${e.itemId}: ${err?.message || err}`);
-        }
-      }
-
-      if (alreadyIndexed && item && await hasPDFAttachment(item)) {
-        logger.warn(
-          `Skipping re-index of item ${e.itemId}: full mode produced no document text ` +
-          `although the item has a PDF and was already indexed (file unreachable or ` +
-          `extraction failed). Keeping the existing chunks rather than replacing them ` +
-          `with a summary.`
-        );
-        continue;
-      }
-    }
-
-    keep.push(e);
+    targets.push(e);
   }
 
-  return keep;
+  return { targets, unchanged, retainedPdfs };
 }

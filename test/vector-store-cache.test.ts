@@ -139,6 +139,7 @@ function normalizedAsBefore(e: PaperEmbedding): CachedEmbedding {
     pageNumber: e.pageNumber,
     paragraphIndex: e.paragraphIndex,
     noteKey: e.noteKey,
+    attachmentKey: e.attachmentKey,
   };
 }
 
@@ -158,7 +159,7 @@ async function pagedStore() {
   await store.putBatch([
     ...keys.flatMap((key, n) => [
       paper(key, { embedding: [n + 1, 2, 3], abstract: 'An abstract', chunkText: 'A passage' }),
-      paper(key, { chunkIndex: 1, embedding: [1, n, 0], textSource: 'methods', pageNumber: 2, paragraphIndex: 0 }),
+      paper(key, { chunkIndex: 1, embedding: [1, n, 0], textSource: 'methods', pageNumber: 2, paragraphIndex: 0, attachmentKey: 'BBBB3333' }),
     ]),
     paper(keys[0], { chunkIndex: 2, textSource: 'note', noteKey: 'NOTE0001' }),
     paper(keys[0], { modelId: 'model-b', embedding: [1, 2, 3, 4] }),
@@ -381,7 +382,9 @@ test('the cache cursor can split two models of the same passage across pages', a
     ...Array.from({ length: 1024 }, (_, chunkIndex) => paper(key, { chunkIndex, modelId: BGE })),
     paper(key, { chunkIndex: 1023, modelId: NOMIC }),
   ]);
-  assert.equal(sql.filter(q => /INTO zotseek\.chunks/.test(q)).length, 26);
+  const inserts = sql.filter(q => /INTO zotseek\.chunks/.test(q));
+  assert.equal(inserts.length, Math.ceil(1025 / Math.floor(480 / 13)));
+  assert.ok(inserts.every(q => (q.match(/\?/g) ?? []).length <= 480));
   assert.equal(sql.filter(q => /COUNT\(\*\).*FROM zotseek\.chunks/.test(q)).length, 0);
   sql.length = 0;
   const rows = await store.getAllCached();

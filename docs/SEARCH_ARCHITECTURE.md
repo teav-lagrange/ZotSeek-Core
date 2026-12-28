@@ -20,7 +20,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
    - [Parent-Child Retrieval Pattern](#parent-child-retrieval-pattern)
 6. [Chunking Strategy](#chunking-strategy)
    - [Trade-offs: Chunk Size Selection](#trade-offs-chunk-size-selection)
-   - [Version-Aware Defaults](#version-aware-defaults)
+   - [Default maxTokens](#default-maxtokens)
    - [Paragraph-Based Chunking](#paragraph-based-chunking)
    - [Truncation Detection (Max Chunks per Paper)](#truncation-detection-max-chunks-per-paper)
    - [Token Estimation](#token-estimation)
@@ -42,6 +42,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
     - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
     - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
     - [Note Identity (Schema v10)](#note-identity-schema-v10)
+    - [PDF Sources (Schema v11)](#pdf-sources-schema-v11)
 11. [Query Analysis](#query-analysis)
     - [Resolving Keyword Matches to Papers](#resolving-keyword-matches-to-papers)
     - [Keyword Scoring](#keyword-scoring)
@@ -63,7 +64,9 @@ of the vector cache.
 | Search window and reader text selection | `searchService.searchQueries` | Select semantic, keyword or hybrid mode, apply weights, combine queries, exclude the source and group passages |
 | Similar Documents window | `searchService.findSimilar` | Resolve a local ID and score the indexed source against other items |
 | REST and MCP | `http-tools.ts` → `searchQueries` or `findSimilarByIdentity` | Validate input, resolve scope, map scores and links to the existing wire format |
-| JavaScript | `api.search`, `api.findSimilar`, `api.searchQueries` | Preserve semantic search options, including `candidateFilter`, and expose the same query combinations as the dialog |
+| JavaScript | `api.search` | Embed text or reuse `queryEmbedding`. Apply `candidateFilter` to eligible passages before scoring and ranking papers or passages. |
+| JavaScript | `api.findSimilar`, `api.findSimilarByIdentity` | Compare stored vectors, excluding the source and `excludeItemIds`. Always rank papers. Neither method invokes `candidateFilter`. |
+| JavaScript | `api.searchQueries` | Use the dialog’s modes, preferences and multi-query combinations. |
 | Selection, collection, library, reader prompt, JavaScript and resume | `indexingEngine` with `bulk` or `backfill` | Select eligible items and report progress, pause and cancellation |
 | Notifications, missing model coverage and repair | `indexingEngine` with `auto`, `model` or `repair` | Use the same checkpoints and write rules with operation-specific selection and extraction |
 
@@ -72,6 +75,16 @@ semantic `SearchEngine` that scores similar documents. Keyword-only queries
 can start without loading a model. A dialog can reuse its last displayed
 results only while its query, settings, model and index generation still match.
 HTTP callers retain their own result limit and response schema.
+
+The dialog invalidates the previous request as soon as the active inputs change.
+It waits 500 ms after typing. Explicit searches and reader selections skip the
+delay. While the service is busy, the dialog keeps only the newest replacement.
+It checks the request again after the search and after table rendering before
+updating history, status or collection actions.
+
+Use the pair `(libraryKey, itemKey)` across profiles. `itemPk` belongs to one
+index. Numeric Zotero IDs belong to one profile. See the [JavaScript API](API.md)
+for option defaults and the fields returned by each method.
 
 `src/core/search-scope.ts` resolves a collection to its library before either
 branch runs. An incompatible library filter yields no results. Unscoped native
@@ -93,8 +106,8 @@ changes received while busy, resolves the latest items by ID and drops deleted
 items before replay. `process()` handles batches of up to ten items. Each
 batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or
 generate vectors, check the active model and item identities, and commit
-through a single `putBatch()` call. Each insert binds up to 40 passages
-(480 parameters). All inserts and any replacements share one transaction.
+through a single `putBatch()` call. Each insert binds up to 36 passages
+(13 parameters each, within the 480-parameter budget). All inserts and any replacements share one transaction.
 Only a completed transaction advances
 the recorded item count. Repair reads the original extraction policy in
 `src/core/index-repair.ts`.
@@ -106,7 +119,7 @@ New summary and note chunks use free slots. A collision rolls back the batch.
 The store resolves each inserted item by its unique library and item keys so
 an unrelated full-text write on the same connection cannot change its identity.
 
-The index starts at schema v10 for an empty file. Upgrades start at v7 and
+The index starts at schema v11 for an empty file. Upgrades start at v7 and
 use the actual columns to determine the version. The v7 and v8 backups carry
 the source version. The v9 migration recreates both passage indexes in the
 same transaction as the table replacement. Earlier files require a new index.
@@ -128,9 +141,12 @@ transaction for the reserved `orphan` library key.
 Normal indexing and searches share the existing embedding pipeline and
 SQLite store. Maintenance operations, including switching models and
 compacting the database, wait for active queries to finish before admitting
-new ones. A requested rebuild checks its scope and initializes the model
-before clearing the old index. The refactor requires no schema migration
-or automatic rebuild.
+new ones. A rebuild requires two confirmations. The second names the scope
+to repopulate. The writer selects eligible items and prepares the active
+model before clearing the index. The clear removes all libraries, all models
+and the last writing mode and duration in one transaction. Schema and migration
+metadata survive. Subsequent batches cover only the confirmed scope and active
+model. Cancelling after the clear can leave a partial index.
 
 The plugin offers three search modes.
 
@@ -314,7 +330,7 @@ RRF is a technique for combining ranked lists from different search systems with
 |------|---------|----------------|
 | 🔗 | Found by BOTH | High confidence - matches semantically AND by keywords |
 | 🧠 | Semantic only | Conceptually related but may use different terminology |
-| 🔤 | Keyword only | Exact match but not indexed for semantic search |
+| 🔤 | Keyword only | Retrieved by Zotero search. An indexed passage can still supply an excerpt and a score. |
 
 ### The Similarity Threshold
 
@@ -346,7 +362,7 @@ It is deliberately **not** applied to the fused result set, which means a keywor
 
 Measured on a 15,000-item library with the threshold at the user's 70%: `RCIS 2025` in hybrid mode returned **0 results**, while the same query at 0.3 returned 10, including the article whose note contains the string. Ordinary semantic queries were unaffected either way.
 
-The back-fill introduced in 1.21.0 (issue #44) is still there, and keyword-only hits still arrive with a score and a citable chunk. What changed in 1.22.0 is that the score is **reported, not enforced**: it tells the reader how semantically related the hit also happens to be, and nothing is filtered on it.
+For a keyword-only hybrid hit, `scoreItems` can add a passage and its cosine using the active model’s stored vectors. This leaves `source` and the ranking unchanged. Without a usable vector, `semanticScore` stays `null`.
 
 ### Which Chunk Represents a Keyword Hit
 
@@ -617,10 +633,10 @@ This ensures that if *any* part of a paper matches your query, the paper ranks h
 
 The scoring loop deliberately works on vectors only: the in-memory embedding cache (`getAllCached()`) holds vectors plus light metadata (item identity, chunk index, page/paragraph, section), **not** chunk text. Keeping `chunk_text` out of the cache avoids hundreds of MB of RAM on large libraries.
 
-The matched passage is fetched lazily, only for the rows the user will actually see:
+Text search fetches excerpts after ranking. Similar-document searches report the winning passage index and skip this text lookup.
 
 ```
-    1. Score all chunks → MaxSim per item → sort by similarity
+    1. Score eligible passages → optional MaxSim per item → sort by similarity
     2. slice(0, topK)                ← typically 20-50 rows
     3. populateChunkText(topResults) ← batch-fetch chunk_text for the
                                         matchedChunkIndex of each visible row
@@ -648,7 +664,7 @@ ZotSeek implements a **parent-child retrieval pattern** that supports two granul
 │  INDEXING: Paragraph-level (child chunks)                           │
 │  ┌─────────────────────────────────────────────────────────────┐   │
 │  │ Paper A                                                      │   │
-│  │ ├── Chunk 0: Abstract (page 1, para 0)                      │   │
+│  │ ├── Chunk 0: Abstract (metadata only)                       │   │
 │  │ ├── Chunk 1: Intro paragraph 1 (page 2, para 0)             │   │
 │  │ ├── Chunk 2: Intro paragraph 2 (page 2, para 1)             │   │
 │  │ ├── Chunk 3: Methods paragraph 1 (page 3, para 0)           │   │
@@ -680,14 +696,14 @@ ZotSeek implements a **parent-child retrieval pattern** that supports two granul
 
 - **Aggregation**: MaxSim - returns highest similarity across all chunks
 - **Results**: 1 result per paper
-- **Display**: Shows which section matched (Abstract, Methods, Results) **and the location of that best-matching chunk** (page & paragraph). The MaxSim result already carries the best chunk's `pageNumber`/`paragraphIndex`, so the Location column is populated here too — one diverse result per paper without losing the exact location. Falls back to "—" for keyword-only matches or abstract-only indexing.
+- The Location column uses the best passage’s location. A dash means no page is available.
 - **Use case**: Overview of matching papers
 
 #### By Location Mode
 
-- **Aggregation**: None - returns every matching chunk
-- **Results**: Multiple results per paper (one per matching paragraph)
-- **Display**: Shows exact page & paragraph number
+- A single query ranks matching passages individually up to the result limit. Several can belong to one paper.
+- Multiple queries combine matches by paper.
+- Each row uses its own page and paragraph when available. The ≈ symbol marks an estimate or an older page without a PDF key.
 - **Use case**: Finding specific passages, evidence linking
 
 #### Technical Implementation
@@ -725,7 +741,7 @@ Embedding time scales **O(n²)** with sequence length due to transformer attenti
 
 ### Default maxTokens
 
-The default is **2000 tokens** per chunk. Firefox 140+ (Zotero 8) handles this efficiently. You can override it in Settings > ZotSeek.
+Startup, the settings pane and the chunker share defaults of **2000 tokens** per chunk and **100 chunks** per paper. The worker also enforces its character limit.
 
 ### Paragraph-Based Chunking
 
@@ -765,9 +781,9 @@ chunkDocumentWithPagesEx(...) → {
 }
 ```
 
-These three values are stored on the `items` table (`was_truncated`, `pages_indexed`, `pages_total` — added in schema v7) so the index-status column and the indexing progress window can surface partial coverage to the user. See [README §Indexing Status Column](../README.md#indexing-status-column) for the user-facing glyphs.
+The column reads these values from `item_models` for the active model. See [Indexing Status Column](USER_GUIDE.md#indexing-status-column) for the glyphs.
 
-To capture the full content of long papers, raise *Max Chunks per Paper* in **Settings → ZotSeek** or switch the affected papers to Abstract mode (tag them with `zotseek-exclude` if you want only the abstract).
+To include more passages, raise **Max chunks per paper** and run **Verify and Repair Index**. Abstract mode reads title and abstract, plus child notes if enabled. A matching exclusion tag skips the whole item during indexing and leaves previously stored passages intact.
 
 ### Token Estimation
 
@@ -827,7 +843,7 @@ The notes share a separate per-item budget. `chunkNotesEx()` splits each passage
 
 Note chunks carry **no location data**. `pageNumber`, `paragraphIndex`, `startChar` and `endChar` are cleared by `chunkNoteText()`: the shared splitter estimates a page number from character offset, which is meaningful for PDF text and fiction for a note (it would climb one "page" per ~3000 characters of note text). Those fields are persisted and consumed — the Location column in the results table, opening a hit at a page in the PDF reader, and the MCP payload — so a note hit shows an empty Location and never opens the PDF at a page.
 
-What a note chunk carries instead is `noteKey`, the child note's stable 8-char Zotero key, stored in `chunks.note_key` (schema v10). Activating a note result resolves that key against the parent item's library and selects the **note**, which Zotero shows in the right-hand pane, instead of leaving the user to work out which note matched. A key that no longer resolves — the note was deleted or merged since indexing — falls back to selecting the parent item.
+A note chunk can carry the child note’s stable eight-character `noteKey`. Activating the row selects that note only while it belongs to the indexed paper in the same library. If the key is absent or stale, ZotSeek selects the paper.
 
 `noteHtmlToText()` strips `<script>`/`<style>` blocks and `<img>` tags entirely — every embedding model ZotSeek ships is text-only, so an image contributes nothing, but the text around it is preserved. Entities (`&amp;`, `&lt;`, ...) are unescaped only after tags are stripped, so an escaped `&lt;p&gt;` in a note's body is never mistaken for real markup.
 
@@ -890,7 +906,11 @@ The last row means a failed re-index never leaves an item worse than it was befo
 
 ### Index Repair (Verify and Repair Index)
 
-Three problems shared one cause, that an indexed item is never looked at again unless its text changes: partial writes from before the rule above (#53), note chunks written before schema v10 with `note_key IS NULL` (#52), and items chunked before the references fix (#68). One pass covers all three, because the content hash is computed from the chunk texts and embedding reuse matches stored chunk text exactly: re-extracting an item and comparing it with what is stored finds every case, and rewriting it re-embeds only chunk text that is new.
+The repair pass checks for partial writes (#53), missing note links (#52),
+outdated reference filtering (#68) and missing or changed PDF locations.
+The item hash includes the text, PDF key and physical page when known.
+Embedding reuse compares text alone, so restoring a source link can reuse
+the existing vector.
 
 ```
 runIndexRepair(context, invalidate)          (src/core/index-repair.ts)
@@ -1193,11 +1213,13 @@ The shared indexing engine protects previously indexed items during automatic up
 | The content hash for the active model is unchanged | The write would produce byte-identical chunks. Most note notifications land here, because Zotero fires `modify` on saves that do not change a note's text. |
 | Full mode produced no document body (`methods`/`findings`/`content`) although the item has a PDF attachment | The PDF is unreachable (linked file on an unmounted volume, download-as-needed) or extraction failed. Writing would replace a fully indexed paper with a single summary chunk — invisible damage, since `item_models` survives, the status column still shows a full tick, and every bulk path skips the item afterwards. |
 
-First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. A full update retains the previous index if an existing PDF yields no text.
+First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. For existing coverage, failure to obtain PDF text in full mode takes precedence over a matching summary hash. Automatic and bulk updates report a warning, preserve existing passages and allow a retry.
 
 ### Performance Benchmarks
 
-Tested on MacBook Pro M3:
+These historical ZotSeek measurements predate ZotSeek-Core. They illustrate how library size and cache state affect timing. No equivalent measurements have been recorded here for this alpha.
+
+The first sample used a MacBook Pro M3.
 
 | Operation | Time |
 |-----------|------|
@@ -1207,6 +1229,8 @@ Tested on MacBook Pro M3:
 | First search | ~200ms on a small library (see [Embedding Cache](#embedding-cache) for a large one) |
 | Subsequent searches | <50ms |
 | Hybrid search | ~150ms |
+
+A second sample used an Apple Silicon Mac with 2,601 papers and about 150,000 passages. Loading the index took 1.0 s. The first search after launching Zotero took 1.5 s, and subsequent searches took 0.13–0.14 s. Peak memory during the first search rose 1.6 GB above idle, including the model.
 
 ---
 
@@ -1341,7 +1365,7 @@ For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If a
 ZotSeek stores embeddings in a separate SQLite database (`zotseek.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
 
 - **`items`** — one row per indexed paper, keyed by an internal autoincrement `item_pk`, with its stable identity (`library_key`, `item_key`) and metadata (title, abstract).
-- **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and, for note chunks, the key of the note the chunk came from (`note_key`).
+- **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and optional source keys (`note_key` or `attachment_key`).
 - **`item_models`** — one row per (item, model), holding that pairing's indexing status: timestamp, content hash, and truncation/coverage fields (`was_truncated`, `pages_indexed`, `pages_total`).
 
 The indexing status lives on `item_models` rather than `items` because it is inherently per-model; see [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9) below.
@@ -1379,7 +1403,26 @@ The **key** is stored rather than the note's local `Zotero.Item.id`, for the sam
 
 An existing column was deliberately not reused. `bbox` is TEXT and unused for note chunks, but it is documented as PDF bounding-box coordinates, and overloading it would mislead the next reader.
 
-**Migration v9 → v10:** `ALTER TABLE chunks ADD COLUMN note_key TEXT`, and nothing else. No backup file and no back-fill: appending a nullable column rewrites no rows, so there is nothing to lose, and existing rows keeping `NULL` is correct — they are either not note chunks at all, or note chunks written before the column existed, which open their parent item until the item is re-indexed. Like every other migration here, it detects its own done-ness with `PRAGMA table_info(chunks)` rather than by reading the stored `schema_version`, which `createTables()` bumps unconditionally.
+### PDF Sources (Schema v11)
+
+`chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
+Full Document extraction uses the first PDF with readable page text. Empty pages
+keep their place in the numbering. A summary has no page. When page extraction
+fails, the fallback estimates positions from text offsets and the current item’s
+page count, if known. Its passages have no PDF key.
+
+The writer, cache and search results keep each page with its source. A change of
+PDF key or physical page changes the item hash. Unchanged text can reuse its
+embedding. Abstract-mode updates preserve the stored document and its locations.
+
+The dialog, REST and MCP resolve the attachment in the paper’s library and check
+the parent before offering a reader target. A missing or stale key leaves the
+paper as the target. An annotation uses its own attachment and annotation keys.
+
+Migration appends any missing `note_key` and `attachment_key` columns and records
+the version in one transaction. Existing rows keep null for unknown sources.
+**Verify and Repair Index** can recover PDF keys by reading local pages again
+for the active model.
 
 ---
 
