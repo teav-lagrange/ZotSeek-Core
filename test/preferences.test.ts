@@ -4,6 +4,9 @@ import assert from 'node:assert/strict';
 import { IndexPreferences } from '../src/ui/index-preferences';
 import { MaintenancePreferences } from '../src/ui/maintenance-preferences';
 import { PreferenceEvents } from '../src/ui/preferences-events';
+import { readFileSync } from 'node:fs';
+import { ServerEmbeddingClient } from '../src/core/server-embedding-client';
+import { getServerModelEntries } from '../src/core/model-registry';
 import { initServerSection } from '../src/ui/server-preferences';
 import { getString } from '../src/utils/locale';
 
@@ -77,7 +80,7 @@ test('editing the server URL invalidates an in-flight model list', async t => {
   let resolve!: (models: string[]) => void;
   const list = () => new Promise<string[]>(done => { resolve = done; });
   const { doc, elements } = pane('server-test', 'server-url', 'server-status', 'server-add');
-  initServerSection(doc, new PreferenceEvents(), list);
+  initServerSection(doc, new PreferenceEvents(), () => ({ listModels: list, probe: async () => 0 }));
   elements['server-url'].value = 'http://127.0.0.1:8080';
   elements['server-test'].dispatchEvent(new Event('command'));
   elements['server-url'].value = 'http://127.0.0.1:8081';
@@ -86,4 +89,76 @@ test('editing the server URL invalidates an in-flight model list', async t => {
   await new Promise(done => setImmediate(done));
   assert.equal(elements['server-status'].textContent, '');
   assert.equal(elements['server-add'].disabled, true);
+});
+
+function serverPane(send: typeof fetch) {
+  const z = installZoteroStub();
+  const { doc, elements } = pane('server-test', 'server-url', 'server-status', 'server-add',
+    'server-apiKey', 'server-model-row', 'server-model-menu', 'server-advanced');
+  const el = (name: string) => elements['server-' + name];
+  el('url').value = 'http://localhost:1234';
+  el('model-menu').querySelector = () => null;
+  el('model-menu').selectedItem = { getAttribute: () => 'fixture/model' };
+  initServerSection(doc, new PreferenceEvents(), config => new ServerEmbeddingClient(config, send));
+  const command = async (name: string) => {
+    el(name).dispatchEvent(new Event('command'));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const edit = (name: string, value: string) => {
+    el(name).value = value;
+    el(name).dispatchEvent(new Event('input'));
+  };
+  return { el, command, edit, z };
+}
+
+test('the password field is available before discovery and stays usable after a 401', async () => {
+  const xhtml = readFileSync('content/preferences.xhtml', 'utf8');
+  const form = xhtml.slice(xhtml.indexOf('id="zotseek-server-url"'), xhtml.indexOf('id="zotseek-server-model-row"'));
+  assert.match(form, /<html:input type="password"[^>]+id="zotseek-server-apiKey"/);
+  const calls: string[] = [];
+  const { el, command, edit, z } = serverPane(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const token = new Headers(init?.headers).get('authorization');
+    calls.push(path);
+    if (token !== 'Bearer synthetic-token') return new Response('Unauthorized', {status:401});
+    assert.equal(init?.redirect, 'error');
+    return Response.json({data: path === '/v1/models' ? [{ id:'fixture/model' }] : [{embedding:[0,1]}]});
+  });
+  await command('test');
+  assert.match(el('status').textContent, /401.*API key/);
+  assert.equal(el('add').disabled, true);
+  edit('apiKey', 'synthetic-token');
+  await command('test');
+  await command('model-menu');
+  assert.equal(el('add').disabled, false);
+  assert.deepEqual(getServerModelEntries(), []);
+  await command('add');
+  assert.deepEqual(calls, ['/v1/models','/v1/models','/v1/embeddings']);
+  assert.equal(getServerModelEntries()[0].apiKey, 'synthetic-token');
+  assert.equal(getServerModelEntries()[0].dimensions, 2);
+  assert.doesNotMatch(z.debugLog.join(' ') + el('status').textContent, /synthetic-token/);
+  edit('url', 'http://localhost:4000');
+  assert.equal(el('apiKey').value, '');
+  assert.equal(el('add').disabled, true);
+});
+
+test('public discovery needs no key and changing credentials invalidates the probe', async () => {
+  const headers: Array<string | null> = [];
+  const { command, edit, el } = serverPane(async (url, init) => {
+    headers.push(new Headers(init?.headers).get('authorization'));
+    return Response.json({data: String(url).endsWith('/models') ? [{id:'fixture/model'}] : [{embedding:[1]}]});
+  });
+  await command('test');
+  await command('model-menu');
+  assert.equal(el('add').disabled, false);
+  edit('apiKey', 'changed');
+  await command('add');
+  assert.equal(el('add').disabled, true);
+  assert.equal(el('model-row').style.display, 'none');
+  assert.deepEqual(getServerModelEntries(), []);
+  edit('url', 'https://example.invalid');
+  edit('apiKey', 'synthetic-token');
+  await command('test');
+  assert.match(el('status').textContent, /127.0.0.1/);
+  assert.deepEqual(headers, [null,null]);
 });

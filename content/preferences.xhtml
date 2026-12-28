@@ -229,6 +229,10 @@
     <html:input type="text" id="zotseek-server-url" placeholder="http://127.0.0.1:1234" style="width: 220px;" />
     <button id="zotseek-server-test" label="Test connection" />
   </hbox>
+  <hbox align="center" style="margin-top: 6px;">
+    <html:label for="zotseek-server-apiKey" style="min-width: 120px;">API key (optional)</html:label>
+    <html:input type="password" autocomplete="off" id="zotseek-server-apiKey" style="width: 220px;" />
+  </hbox>
   <html:div id="zotseek-server-status" style="margin: 4px 0 0 120px; font-size: 11px; opacity: .8; min-height: 14px;"></html:div>
   <hbox align="center" id="zotseek-server-model-row" style="margin-top: 6px; display: none;">
     <label value="Model:" style="min-width: 120px;" />
@@ -243,8 +247,6 @@
       <html:input type="text" id="zotseek-server-queryPrefix" />
       <html:label for="zotseek-server-docPrefix">Document prefix:</html:label>
       <html:input type="text" id="zotseek-server-docPrefix" />
-      <html:label for="zotseek-server-apiKey">API key (optional):</html:label>
-      <html:input type="password" id="zotseek-server-apiKey" />
     </html:div>
     <html:p style="color: var(--zotseek-text-secondary); font-size: 10px; margin: 4px 0 0 0;">
       Filled automatically for known model families (Nomic, E5). Leave empty unless the model card says otherwise.

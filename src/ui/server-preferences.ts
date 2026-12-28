@@ -1,13 +1,16 @@
 /** Probe state belongs to this pane. Only a successful, current probe can be added. */
 import { sanitizeServerModelId, inferServerPrefixes, addServerModel } from '../core/model-registry';
-import { ServerEmbeddingClient } from '../core/server-embedding-client';
+import { ServerEmbeddingClient, type ServerClientConfig } from '../core/server-embedding-client';
 import { assertLoopbackUrl } from '../core/loopback-url';
 import { populateModelMenu, renderManageModels } from './model-preferences';
 import { docAlive, type PreferenceEvents } from './preferences-events';
 
+const XUL = 'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul';
+
 interface ProbeState {
   generation: number;
   testing: boolean;
+  connected: boolean;
   probe: { baseUrl: string; modelName: string; dims: number; apiKey?: string } | null;
 }
 
@@ -40,35 +43,37 @@ function setServerStatus(doc: any, text: string): void {
   if (el) el.textContent = text;
 }
 
-/**
- * Invalidate any completed or in-flight probe: bumps the generation counter (so stale
- * probeServerModel callbacks bail out before writing back), clears the cached probe result,
- * and disables Add. Called whenever the URL or apiKey field is edited, since either would
- * make a previously-verified probe describe a server/credential that's no longer current.
- */
-function invalidateServerProbe(doc: any, state: ProbeState): void {
+type ServerClient = Pick<ServerEmbeddingClient, 'listModels' | 'probe'>;
+type Connect = (config: ServerClientConfig) => ServerClient;
+
+/** A changed connection invalidates both the model list and any probe. */
+function invalidateServerProbe(doc: Document, state: ProbeState): void {
   state.generation++;
+  state.testing = false;
+  state.connected = false;
   state.probe = null;
   setServerStatus(doc, '');
   const els = serverSectionEls(doc);
   if (els.add) els.add.disabled = true;
+  if (els.modelRow) els.modelRow.style.display = 'none';
+  if (els.advanced) els.advanced.style.display = 'none';
 }
 
-const listServerModels = (baseUrl: string) =>
-  new ServerEmbeddingClient({ baseUrl, serverModelName: '' }).listModels();
+function connection(els: ReturnType<typeof serverSectionEls>) {
+  const baseUrl = assertLoopbackUrl((els.url?.value || '').trim()).origin;
+  return { baseUrl, apiKey: els.apiKey?.value.trim() || undefined };
+}
 
-async function testServerConnection(doc: any, state: ProbeState, list: typeof listServerModels): Promise<void> {
+async function testServerConnection(doc: Document, state: ProbeState, connect: Connect): Promise<void> {
   if (state.testing) return;
-  state.testing = true;
-  const gen = ++state.generation;
+  invalidateServerProbe(doc, state);
+  const gen = state.generation;
   const els = serverSectionEls(doc);
-  state.probe = null;
-  if (els.add) els.add.disabled = true;
+  state.testing = true;
   try {
-    const raw = (els.url?.value || '').trim();
-    const base = assertLoopbackUrl(raw); // throws with a user-readable message
+    const client = connect({ ...connection(els), serverModelName: '' });
     setServerStatus(doc, 'Connecting...');
-    const models = await list(base.origin);
+    const models = await client.listModels();
     if (gen !== state.generation || !docAlive(doc)) return;
     if (models.length === 0) {
       setServerStatus(doc, 'Connected, but the server lists no models. Load a model in the server first.');
@@ -80,29 +85,36 @@ async function testServerConnection(doc: any, state: ProbeState, list: typeof li
       // Placeholder first: an unselected XUL menulist sizes itself to nothing (no label to
       // measure), collapsing to a few px wide. Selecting this placeholder is a safe no-op:
       // probeServerModel returns early when the selected value is falsy.
-      const placeholder = doc.createXULElement('menuitem');
+      const placeholder = doc.createElementNS(XUL, 'menuitem');
       placeholder.setAttribute('value', '');
       placeholder.setAttribute('label', 'Choose a model...');
       popup.appendChild(placeholder);
       for (const name of models) {
-        const mi = doc.createXULElement('menuitem');
+        const mi = doc.createElementNS(XUL, 'menuitem');
         mi.setAttribute('value', name);
         mi.setAttribute('label', name);
         popup.appendChild(mi);
       }
       if (els.modelMenu) els.modelMenu.selectedIndex = 0;
     }
+    state.connected = true;
     if (els.modelRow) els.modelRow.style.display = 'flex';
     if (els.advanced) els.advanced.style.display = 'block';
     setServerStatus(doc, `Connected. ${models.length} model(s) available: pick one to test it.`);
   } catch (e: any) {
-    if (gen === state.generation && docAlive(doc)) setServerStatus(doc, `Failed: ${e?.message || e}`);
+    if (gen !== state.generation || !docAlive(doc)) return;
+    if (e?.status === 401 || e?.status === 403) {
+      setServerStatus(doc, `HTTP ${e.status}. Check the API key and test the connection again.`);
+    } else {
+      setServerStatus(doc, `Failed: ${e?.message || e}`);
+    }
   } finally {
-    state.testing = false;
+    if (gen === state.generation) state.testing = false;
   }
 }
 
-async function probeServerModel(doc: any, state: ProbeState): Promise<void> {
+async function probeServerModel(doc: Document, state: ProbeState, connect: Connect): Promise<void> {
+  if (!state.connected) return;
   const gen = ++state.generation;
   const els = serverSectionEls(doc);
   const name = els.modelMenu?.selectedItem?.getAttribute('value');
@@ -115,18 +127,13 @@ async function probeServerModel(doc: any, state: ProbeState): Promise<void> {
   if (els.queryPrefix) els.queryPrefix.value = inferred.queryPrefix;
   if (els.docPrefix) els.docPrefix.value = inferred.docPrefix;
   try {
-    const base = assertLoopbackUrl(raw);
-    const apiKey = els.apiKey?.value || undefined;
+    const { baseUrl, apiKey } = connection(els);
     setServerStatus(doc, `Testing ${name}...`);
-    const client = new ServerEmbeddingClient({
-      baseUrl: base.origin, serverModelName: name,
-      apiKey,
-    });
-    const dims = await client.embed(['zotseek probe'], 0).then(v => v[0]?.length || 0);
+    const dims = await connect({ baseUrl, serverModelName: name, apiKey }).probe();
     if (gen !== state.generation) return; // superseded by a newer probe or URL/key edit
     if (!docAlive(doc)) return;
     if (dims <= 0) { setServerStatus(doc, `Failed: ${name} returned no embedding.`); return; }
-    state.probe = { baseUrl: base.origin, modelName: name, dims, apiKey };
+    state.probe = { baseUrl, modelName: name, dims, apiKey };
     if (els.add) els.add.disabled = false;
     let statusMsg = `${name}: ${dims} dimensions. Review the prefixes below, then Add model.`;
     if (!looksLikeEmbeddingModel(name)) {
@@ -159,15 +166,21 @@ async function addProbedServerModel(doc: any, state: ProbeState): Promise<void> 
   }
 }
 
-export function initServerSection(doc: Document, events: PreferenceEvents, list = listServerModels): void {
-  const state: ProbeState = { generation: 0, probe: null, testing: false };
+export function initServerSection(
+  doc: Document, events: PreferenceEvents, connect: Connect = config => new ServerEmbeddingClient(config),
+): void {
+  const state: ProbeState = { generation: 0, probe: null, testing: false, connected: false };
   const els = serverSectionEls(doc);
-  events.on(els.test, 'command', () => { void testServerConnection(doc, state, list); });
-  events.on(els.modelMenu, 'command', () => { void probeServerModel(doc, state); });
+  events.on(els.test, 'command', () => { void testServerConnection(doc, state, connect); });
+  events.on(els.modelMenu, 'command', () => { void probeServerModel(doc, state, connect); });
   events.on(els.add, 'command', () => { void addProbedServerModel(doc, state); });
   // Editing the URL or API key invalidates any completed/in-flight probe: the persisted
   // baseUrl/apiKey must match what was actually verified, not whatever is in the field at
   // Add time. Prefix fields intentionally stay editable post-probe.
-  events.on(els.url, 'input', () => { invalidateServerProbe(doc, state); });
+  events.on(els.url, 'input', () => {
+    // Do not carry a credential over to a different local service.
+    if (els.apiKey) els.apiKey.value = '';
+    invalidateServerProbe(doc, state);
+  });
   events.on(els.apiKey, 'input', () => { invalidateServerProbe(doc, state); });
 }

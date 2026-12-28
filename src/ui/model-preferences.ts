@@ -49,7 +49,7 @@ export async function populateModelMenu(doc: any): Promise<void> {
   for (const m of getAllModels()) {
     const onDisk = m.runtime === 'server' ? true : (m.bundled || await isModelOnDisk(m));
     const status = m.runtime === 'server'
-      ? 'via server'
+      ? `via ${m.baseUrl}`
       : (m.bundled ? 'Bundled' : (onDisk ? 'Downloaded' : `Download · ${m.approxSizeMB} MB`));
     const mi = doc.createXULElement('menuitem');
     mi.setAttribute('value', m.id);

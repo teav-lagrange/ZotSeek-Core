@@ -279,8 +279,9 @@ export function getServerModelEntries(): ServerModelEntry[] {
     const arr = JSON.parse(raw);
     if (!Array.isArray(arr)) return [];
     return arr.filter(isValidServerEntry);
-  } catch (e: any) {
-    nativeLog.debug('getServerModelEntries: malformed pref ignored: ' + (e?.message || e));
+  } catch {
+    // A JSON parser can quote part of the credential in its error message.
+    nativeLog.debug('getServerModelEntries: malformed pref ignored');
     return [];
   }
 }
@@ -289,9 +290,22 @@ export function getServerModels(): ModelConfig[] {
   return getServerModelEntries().map(serverEntryToModelConfig);
 }
 
+/** Model IDs partition stored vectors. Keep the ID of an existing
+ * registration, even when its original slug now belongs to another model. */
 export function addServerModel(entry: ServerModelEntry): void {
-  const list = getServerModelEntries().filter(x => x.id !== entry.id);
-  list.push(entry);
+  const list = getServerModelEntries();
+  const existing = list.findIndex(saved =>
+    saved.serverModelName === entry.serverModelName && saved.baseUrl === entry.baseUrl &&
+    saved.dimensions === entry.dimensions
+  );
+  if (existing >= 0) {
+    list[existing] = { ...entry, id: list[existing].id };
+  } else {
+    const taken = new Set(list.map(saved => saved.id));
+    let id = entry.id;
+    for (let suffix = 2; taken.has(id); suffix++) id = `${entry.id}-${suffix}`;
+    list.push({ ...entry, id });
+  }
   Zotero.Prefs.set(SERVER_MODELS_PREF, JSON.stringify(list), true);
 }
 
