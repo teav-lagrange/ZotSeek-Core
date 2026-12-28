@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Model registry: single source of truth for selectable local embedding models.
  * See docs (SEARCH_ARCHITECTURE) for the curated set and per-model parameters.
@@ -105,7 +106,7 @@ export function getActiveModelId(): string {
     const v = Zotero.Prefs.get('zotseek.embeddingModel', true);
     if (typeof v === 'string' && getModel(v)) return v;
   } catch (e: any) {
-    Zotero.debug('[ZotSeek] getActiveModelId error: ' + (e?.message || e));
+    nativeLog.debug('getActiveModelId error: ' + (e?.message || e));
   }
   return DEFAULT_MODEL_ID;
 }
@@ -122,7 +123,7 @@ export function setActiveModelId(id: string): void {
   try {
     Zotero.Prefs.set('zotseek.embeddingModel', id, true);
   } catch (e: any) {
-    Zotero.debug('[ZotSeek] setActiveModelId error: ' + (e?.message || e));
+    nativeLog.debug('setActiveModelId error: ' + (e?.message || e));
   }
 }
 
@@ -279,7 +280,7 @@ export function getServerModelEntries(): ServerModelEntry[] {
     if (!Array.isArray(arr)) return [];
     return arr.filter(isValidServerEntry);
   } catch (e: any) {
-    Zotero.debug('[ZotSeek] getServerModelEntries: malformed pref ignored: ' + (e?.message || e));
+    nativeLog.debug('getServerModelEntries: malformed pref ignored: ' + (e?.message || e));
     return [];
   }
 }

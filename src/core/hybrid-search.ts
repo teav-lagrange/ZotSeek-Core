@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Hybrid Search - Combines semantic search with Zotero keyword search
  *
@@ -155,7 +156,7 @@ async function describeKeywordMatches(matchedIds: number[]): Promise<KeywordMatc
   try {
     items = (await Zotero.Items.getAsync(matchedIds)) || [];
   } catch (e) {
-    Zotero.debug(`[ZotSeek:HybridSearch] Could not load keyword matches: ${(e as any)?.message || e}`);
+    nativeLog.debug(`HybridSearch Could not load keyword matches: ${(e as any)?.message || e}`);
     return facts;
   }
 
@@ -181,7 +182,7 @@ async function describeKeywordMatches(matchedIds: number[]): Promise<KeywordMatc
         annotation: item.itemType === 'annotation' ? describeAnnotation(item) : undefined,
       });
     } catch (e) {
-      Zotero.debug(`[ZotSeek:HybridSearch] Could not describe match ${id}: ${(e as any)?.message || e}`);
+      nativeLog.debug(`HybridSearch Could not describe match ${id}: ${(e as any)?.message || e}`);
     }
   }
 
@@ -241,7 +242,7 @@ export class HybridSearchEngine {
   async search(query: string, options: HybridSearchOptions = {}): Promise<HybridSearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
 
-    this.logger.info(`Hybrid search: "${query.substring(0, 50)}${query.length > 50 ? '...' : ''}"`);
+    this.logger.info('Hybrid search started');
 
     // Handle mode overrides
     if (opts.mode === 'semantic') {

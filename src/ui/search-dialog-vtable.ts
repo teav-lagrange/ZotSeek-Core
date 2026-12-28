@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * ZotSeek Search Dialog with VirtualizedTable
  *
@@ -125,8 +126,8 @@ function resolveNoteItemId(parentItemId: number, noteKey: string): number | null
     if (!note || note.deleted) return null;
     return noteId;
   } catch (error: any) {
-    Zotero.debug(
-      `[ZotSeek:SearchDialog] Could not resolve note ${noteKey}: ` +
+    nativeLog.debug(
+      `SearchDialog Could not resolve note ${noteKey}: ` +
       `${error?.message || error?.toString() || 'Unknown error'}`
     );
     return null;
@@ -151,8 +152,8 @@ async function openAnnotation(parentItemId: number, attachmentKey: string, annot
     await Zotero.Reader.open(attachment.id, { annotationID: annotationKey });
     return true;
   } catch (error: any) {
-    Zotero.debug(
-      `[ZotSeek:SearchDialog] Could not open annotation ${annotationKey}: ` +
+    nativeLog.debug(
+      `SearchDialog Could not open annotation ${annotationKey}: ` +
       `${error?.message || error?.toString() || 'Unknown error'}`
     );
     return false;
@@ -483,8 +484,7 @@ export class ZotSeekDialogVTable {
 
       if (initialQuery && query1Input) {
         query1Input.value = initialQuery;
-        const truncated = initialQuery.length > 50 ? initialQuery.substring(0, 50) + '...' : initialQuery;
-        this.logger.info(`Pre-filling query from PDF selection: "${truncated}"`);
+        this.logger.info('Pre-filling query from PDF selection');
 
         // Trigger search after a brief delay to let UI settle
         win.setTimeout(() => {
@@ -1212,7 +1212,7 @@ export class ZotSeekDialogVTable {
       const errorMsg = error?.message || error?.toString() || 'Unknown error';
       this.logger.error(`Failed to add items to collection: ${errorMsg}`);
       if (error?.stack) {
-        Zotero.debug(`[ZotSeek] Stack: ${error.stack}`);
+        nativeLog.debug(`Stack: ${error.stack}`);
       }
       this.setStatus('Failed to add items to collection');
     }
@@ -1257,7 +1257,7 @@ export class ZotSeekDialogVTable {
     } catch (error: any) {
       const msg = error?.message || error?.toString() || 'Unknown error';
       this.logger.error(`Export to collection failed: ${msg}`);
-      if (error?.stack) Zotero.debug(`[ZotSeek] Stack: ${error.stack}`);
+      if (error?.stack) nativeLog.debug(`Stack: ${error.stack}`);
       this.setStatus(getString('export-statusFailed'));
     }
   }

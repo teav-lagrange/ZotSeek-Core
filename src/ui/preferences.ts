@@ -1,17 +1,12 @@
 /** Own the active preferences pane and coordinate its independent sections. */
-import { getZotero } from '../utils/zotero-helper';
+import { Logger } from '../utils/logger';
 import { PreferenceEvents, initPrefsGroupSearchSync } from './preferences-events';
 import { bindModelMenu, refreshModelPreferences } from './model-preferences';
 import { initServerSection } from './server-preferences';
 import { IndexPreferences } from './index-preferences';
 import { MaintenancePreferences } from './maintenance-preferences';
 
-const logger = {
-  info: (msg: string) => getZotero()?.debug(`[ZotSeek] [Preferences] ${msg}`),
-  warn: (msg: string) => getZotero()?.debug(`[ZotSeek] [WARN] [Preferences] ${msg}`),
-  error: (msg: string) => getZotero()?.debug(`[ZotSeek] [ERROR] [Preferences] ${msg}`),
-  debug: (msg: string) => getZotero()?.debug(`[ZotSeek] [DEBUG] [Preferences] ${msg}`),
-};
+const logger = new Logger('Preferences');
 
 class PreferencesManager {
   private pane?: { events: PreferenceEvents; index: IndexPreferences; maintenance: MaintenancePreferences };

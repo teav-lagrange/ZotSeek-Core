@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Text Extractor - Extract text from Zotero items for embedding
  * 
@@ -59,8 +60,8 @@ async function collectNoteChunks(
       const text = noteHtmlToText(note.getNote() || '');
       if (text) parts.push({ key: note.key, text });
     } catch (error: any) {
-      Zotero.debug(
-        `[ZotSeek:TextExtractor] Skipping note ${noteId} on item ${item.id}: ` +
+      nativeLog.debug(
+        `TextExtractor Skipping note ${noteId} on item ${item.id}: ` +
         `${error?.message || error?.toString() || 'Unknown error'}`
       );
     }
@@ -159,7 +160,7 @@ export class TextExtractor {
       const { text, source } = await this.zoteroAPI.extractText(item);
       
       if (!text || text.length < 10) {
-        this.logger.warn(`Insufficient text for item ${item.id}: ${title}`);
+        this.logger.warn(`Insufficient text for item ${item.id}`);
         return null;
       }
 
@@ -246,7 +247,7 @@ export class TextExtractor {
       }
 
       if (chunks.length === 0) {
-        this.logger.warn(`No chunks generated for item ${item.id}: ${title}`);
+        this.logger.warn(`No chunks generated for item ${item.id}`);
         return null;
       }
 
@@ -287,10 +288,10 @@ export class TextExtractor {
       // simply has no text, which is ordinary. Tell the caller which it was.
       onError?.(errorMessage);
       if (errorStack) {
-        // Zotero.debug, never console: this runs in the plugin scope, which has
+        // Use native diagnostics, never console: this runs in the plugin scope, which has
         // no console, and a ReferenceError thrown here would escape the very
         // catch that is meant to keep one bad item from ending the run (#54).
-        Zotero.debug(`[ZotSeek:TextExtractor] Stack trace for ${describeItem(item)}: ${errorStack}`);
+        nativeLog.debug(`TextExtractor Stack trace for ${describeItem(item)}: ${errorStack}`);
       }
       return null;
     }
@@ -408,7 +409,7 @@ export class TextExtractor {
         const message = error?.message || error?.toString() || 'Unknown error';
         failures.push(message);
         this.logger.error(`Extraction threw for ${describeItem(item)}: ${message}`);
-        if (error?.stack) Zotero.debug(`[ZotSeek:TextExtractor] ${error.stack}`);
+        if (error?.stack) nativeLog.debug(`TextExtractor ${error.stack}`);
       }
 
       if (extracted) {

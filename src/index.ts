@@ -1,3 +1,4 @@
+import { nativeLog } from './utils/logger';
 /**
  * ZotSeek - Semantic Search for Zotero
  *
@@ -50,40 +51,7 @@ import { collectCollectionItems } from './utils/collection-items';
 import { collectNoteBackfillItems, NoteBackfillDeps } from './utils/note-backfill';
 import { cleanupObserver } from './core/index-cleanup-observer';
 
-/**
- * Simple logger - only uses Zotero.debug (no console)
- */
-class Logger {
-  private prefix: string;
-
-  constructor(prefix: string) {
-    this.prefix = `[${prefix}]`;
-  }
-
-  private log(level: string, ...args: any[]): void {
-    const msg = `${this.prefix} [${level}] ${args.join(' ')}`;
-    const Z = getZotero();
-    if (Z && Z.debug) {
-      Z.debug(msg);
-    }
-  }
-
-  info(...args: any[]): void {
-    this.log('INFO', ...args);
-  }
-
-  warn(...args: any[]): void {
-    this.log('WARN', ...args);
-  }
-
-  error(...args: any[]): void {
-    this.log('ERROR', ...args);
-  }
-
-  debug(...args: any[]): void {
-    this.log('DEBUG', ...args);
-  }
-}
+import { Logger } from './utils/logger';
 
 /**
  * Wire the notes-backfill selection to the live Zotero and the vector store.
@@ -98,7 +66,7 @@ function makeNoteBackfillDeps(store: IVectorStore): NoteBackfillDeps {
     identityOf: (item: any) => identityFromItem(item),
     isIndexed: (libraryKey: string, itemKey: string) => store.isIndexedByIdentity(libraryKey, itemKey),
     getNote: (noteId: number) => Zotero.Items.getAsync(noteId),
-    onError: (message: string) => Zotero.debug(`[ZotSeek] ${message}`),
+    onError: (message: string) => nativeLog.debug(`${message}`),
   };
 }
 
@@ -116,7 +84,7 @@ function recordRepairDone(modelId: string, completed: boolean): void {
     const done = parseVersionMap(Zotero.Prefs.get(REPAIR_DONE_PREF, true));
     Zotero.Prefs.set(REPAIR_DONE_PREF, JSON.stringify(recordRepairOutcome(done, modelId, completed)), true);
   } catch (e: any) {
-    Zotero.debug(`[ZotSeek] Could not record the repair outcome: ${e?.message || e}`);
+    nativeLog.debug(`Could not record the repair outcome: ${e?.message || e}`);
   }
 }
 
@@ -250,7 +218,7 @@ class ZotSeekPlugin {
       offerRepair: () => this.offerRepairAtStartup(),
       repairFailed: message => { this.lastRepairOffer = message; },
     });
-    this.logger.debug('Plugin initialized with ZoteroToolkit logging');
+    this.logger.debug('Plugin initialized');
   }
 
   setInfo(info: PluginInfo): void {
@@ -1020,7 +988,7 @@ class ZotSeekPlugin {
     } catch (error: any) {
       const message = error?.message || String(error);
       this.logger.error(`Repair failed: ${message}`);
-      if (error?.stack) Zotero.debug(error.stack);
+      if (error?.stack) nativeLog.debug(error.stack);
       progress.error(getString('repair-failed', { error: message }), false);
       setTimeout(() => progress.close(), 10000);
       this.showAlert(getString('repair-failed', { error: message }));
@@ -1106,8 +1074,7 @@ class ZotSeekPlugin {
 
     const item = selectedItems[0];
     const title = itemTitle(item);
-    this.logger.info(`Finding papers similar to: ${title}`);
-    this.logger.info(`Item ID: ${item.id}, Key: ${item.key}, Type: ${typeof item.id}`);
+    this.logger.info(`Finding papers similar to item ${item.id}`);
 
     try {
       // Ensure store is ready

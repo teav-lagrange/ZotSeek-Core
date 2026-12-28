@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 import type { IVectorStore } from './storage-factory';
 import type { ExtractedChunks } from './text-extractor';
 import { identityFromItem } from './identity-resolver';
@@ -61,7 +62,7 @@ export async function hasPDFAttachment(item: any): Promise<boolean> {
       if (path && /\.pdf$/i.test(path)) return true;
     }
   } catch (e: any) {
-    Zotero.debug(`[ZotSeek] hasPDFAttachment failed for item ${item?.id}: ${e?.message || e}`);
+    nativeLog.debug(`hasPDFAttachment failed for item ${item?.id}: ${e?.message || e}`);
   }
   return false;
 }
@@ -118,10 +119,10 @@ export async function filterReindexTargets(
         );
       } catch (err: any) {
         // A failed lookup must not block indexing; fall through and write.
-        logger.warn(`Re-index check failed for "${e.title}": ${err?.message || err}`);
+        logger.warn(`Re-index check failed for item ${e.itemId}: ${err?.message || err}`);
       }
       if (!changed) {
-        logger.info(`Skipping "${e.title}": content unchanged since the last index`);
+        logger.info(`Skipping item ${e.itemId}: content unchanged since the last index`);
         continue;
       }
     }
@@ -133,13 +134,13 @@ export async function filterReindexTargets(
           alreadyIndexed = await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey);
         } catch (err: any) {
           // A failed lookup must not block indexing; fall through and write.
-          logger.warn(`Indexed-status check failed for "${e.title}": ${err?.message || err}`);
+          logger.warn(`Indexed-status check failed for item ${e.itemId}: ${err?.message || err}`);
         }
       }
 
       if (alreadyIndexed && item && await hasPDFAttachment(item)) {
         logger.warn(
-          `Skipping re-index of "${e.title}": full mode produced no document text ` +
+          `Skipping re-index of item ${e.itemId}: full mode produced no document text ` +
           `although the item has a PDF and was already indexed (file unreachable or ` +
           `extraction failed). Keeping the existing chunks rather than replacing them ` +
           `with a summary.`

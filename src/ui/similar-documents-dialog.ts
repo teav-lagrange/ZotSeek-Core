@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Similar Documents Dialog with VirtualizedTableHelper
  * 
@@ -46,7 +47,7 @@ class SimilarDocumentsDialog {
           ? windowArgs.sourceItemId
           : parseInt(windowArgs.sourceItemId, 10);
         this.sourceTitle = windowArgs.sourceTitle || null;
-        this.logger.debug('Source item ID:', this.sourceItemId, 'Title:', this.sourceTitle);
+        this.logger.debug('Source item ID:', this.sourceItemId);
       }
 
       // Initialize the results table
@@ -360,7 +361,7 @@ class SimilarDocumentsDialog {
       const zp = Z.getActiveZoteroPane();
       if (zp && zp.selectItem) {
         zp.selectItem(localId);
-        this.logger.info(`Opened item: ${result.title}`);
+        this.logger.info(`Opened item: ${result.itemId}`);
         
         // Close dialog after opening
         this.close();
@@ -465,8 +466,8 @@ async function init() {
   } catch (error: any) {
     const message = error?.message || error?.toString() || 'Unknown error';
     const stack = error?.stack || '';
-    Zotero.debug(`[ZotSeek] Failed to initialize similar documents dialog: ${message}`);
-    if (stack) Zotero.debug(`[ZotSeek] Stack: ${stack}`);
+    nativeLog.debug(`Failed to initialize similar documents dialog: ${message}`);
+    if (stack) nativeLog.debug(`Stack: ${stack}`);
   }
 }
 

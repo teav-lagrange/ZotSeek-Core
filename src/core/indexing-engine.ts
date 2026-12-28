@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity } from './identity-resolver';
@@ -59,7 +60,7 @@ export class IndexingEngine {
           await withSearchPaused(async () => {
             for (const cleanup of batch) {
               try { await cleanup(); }
-              catch (error) { Zotero.debug('[ZotSeek] Deferred cleanup failed: ' + error); }
+              catch (error) { nativeLog.debug('Deferred cleanup failed: ' + error); }
             }
           });
         }
@@ -88,7 +89,7 @@ export class IndexingEngine {
         const items: any[] = await Zotero.Items.getAsync(ids);
         await this.auto(items.filter(i => i && !i.deleted && !i.isNote() && !i.isAttachment()), task);
       } catch (e) {
-        Zotero.debug('[ZotSeek] Deferred auto-index failed: ' + e);
+        nativeLog.debug('Deferred auto-index failed: ' + e);
       }
     }, 0);
   }
@@ -223,7 +224,7 @@ export class IndexingEngine {
       for (const item of extracted) {
         if (item.wasTruncated) {
           stats.truncated.push(item.title);
-          logger.warn('Truncated at chunk limit: ' + item.title);
+          logger.warn('Truncated at chunk limit for item ' + item.itemId);
         }
       }
       const { write, embedded } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {

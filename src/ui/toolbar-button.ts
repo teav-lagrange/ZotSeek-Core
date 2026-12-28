@@ -333,7 +333,7 @@ export class ToolbarButton {
     append({
       label: getString('menu-findRelated'),
       onCommand: () => {
-        this.logger.info(`Context menu: searching for "${selectedText.substring(0, 50)}..." (excluding item ${currentItemId})`);
+        this.logger.info(`Context menu: searching selection (excluding item ${currentItemId})`);
         searchDialogWithVTable.open(selectedText.trim(), currentItemId);
       }
     });
@@ -438,7 +438,7 @@ export class ToolbarButton {
       }
 
       const title = itemTitle(item) || attachment.getField('title');
-      this.logger.info(`Reader button clicked - finding similar documents for: ${title} (ID: ${item.id})`);
+      this.logger.info(`Reader button clicked - finding similar documents for item ${item.id}`);
       
       // Open the similar documents dialog for the parent item
       similarDocumentsWrapper.open(item);

@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Model download manager for non-bundled embedding models.
  *
@@ -99,7 +100,7 @@ function setSubstitutionFor(host: string, dir: string, createIfAbsent: boolean):
     .QueryInterface(Components.interfaces.nsISubstitutingProtocolHandler);
 
   resProto.setSubstitution(host, Services.io.newFileURI(f));
-  Zotero.debug(`[ZotSeek] resource://${host}/ -> ${dir}`);
+  nativeLog.debug(`resource://${host}/ -> ${dir}`);
 }
 
 export function registerModelsResourceSubstitution(): void {
@@ -164,7 +165,7 @@ export function ensureModelsResourceSubstitution(): string | null {
   const first = verifyModelsResourceSubstitution();
   if (first === null) return null;
 
-  Zotero.debug(`[ZotSeek] resource://${RES_HOST}/ not usable (${first}); re-registering`);
+  nativeLog.debug(`resource://${RES_HOST}/ not usable (${first}); re-registering`);
   try {
     registerModelsResourceSubstitution();
   } catch (e: any) {
@@ -207,7 +208,7 @@ export async function ensureModelDownloaded(
   }
 
   if (await isModelOnDisk(model)) {
-    Zotero.debug(`[ZotSeek] Model already on disk: ${model.id}`);
+    nativeLog.debug(`Model already on disk: ${model.id}`);
     return;
   }
 
@@ -227,13 +228,13 @@ export async function ensureModelDownloaded(
     await IOUtils.makeDirectory(destParent, { createAncestors: true, ignoreExisting: true });
 
     try {
-      Zotero.debug(`[ZotSeek] Downloading ${rel} from ${url}`);
+      nativeLog.debug(`Downloading ${rel} from ${url}`);
       const resp = await fetch(url);
 
       if (!resp.ok) {
         if (resp.status === 404 && rel.endsWith('special_tokens_map.json')) {
           // Some repos do not include special_tokens_map.json — silently skip.
-          Zotero.debug(`[ZotSeek] Skipping optional file (404): ${rel}`);
+          nativeLog.debug(`Skipping optional file (404): ${rel}`);
           done++;
           if (onProgress) onProgress(done, total);
           continue;
@@ -263,7 +264,7 @@ export async function ensureModelDownloaded(
       }
       await IOUtils.move(tmp, dest);
 
-      Zotero.debug(`[ZotSeek] Saved ${rel}`);
+      nativeLog.debug(`Saved ${rel}`);
     } catch (e: any) {
       // Best-effort cleanup of the partial file before re-throwing.
       try { await IOUtils.remove(tmp, { ignoreAbsent: true }); } catch { /* ignore */ }
@@ -276,7 +277,7 @@ export async function ensureModelDownloaded(
     if (onProgress) onProgress(done, total);
   }
 
-  Zotero.debug(`[ZotSeek] Model download complete: ${model.id} (${done} files)`);
+  nativeLog.debug(`Model download complete: ${model.id} (${done} files)`);
 }
 
 /**
@@ -295,7 +296,7 @@ export async function removeModelFiles(model: ModelConfig): Promise<void> {
       await IOUtils.remove(modelDir(model, location), { recursive: true, ignoreAbsent: true });
     } catch (e: any) {
       // Never let an unreachable legacy directory block removing the local copy.
-      Zotero.debug(`[ZotSeek] could not remove ${location} copy of ${model.id}: ${e?.message || e}`);
+      nativeLog.debug(`could not remove ${location} copy of ${model.id}: ${e?.message || e}`);
     }
   }
 }

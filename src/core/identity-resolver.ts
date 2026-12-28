@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 // src/core/identity-resolver.ts
 /**
  * Identity Resolver
@@ -47,7 +48,7 @@ export function libraryKeyFromLocalID(libraryID: number): string | null {
     return null;
   } catch (e: any) {
     logger.error(`libraryKeyFromLocalID(${libraryID}): ${e?.message || e}`);
-    if (e?.stack) Zotero.debug(e.stack);
+    if (e?.stack) nativeLog.debug(e.stack);
     return null;
   }
 }
@@ -71,7 +72,7 @@ export function localLibraryIDFromKey(libraryKey: string): number | null {
     return null;
   } catch (e: any) {
     logger.error(`localLibraryIDFromKey(${libraryKey}): ${e?.message || e}`);
-    if (e?.stack) Zotero.debug(e.stack);
+    if (e?.stack) nativeLog.debug(e.stack);
     return null;
   }
 }
@@ -102,7 +103,7 @@ export function localItemIDFromIdentity(identity: StableIdentity): number | null
     return id || null;
   } catch (e: any) {
     logger.error(`localItemIDFromIdentity(${identity.libraryKey}, ${identity.itemKey}): ${e?.message || e}`);
-    if (e?.stack) Zotero.debug(e.stack);
+    if (e?.stack) nativeLog.debug(e.stack);
     return null;
   }
 }
@@ -157,7 +158,7 @@ export function findIdentityByItemKey(
     return null;
   } catch (e: any) {
     logger.error(`findIdentityByItemKey(${itemKey}): ${e?.message || e}`);
-    if (e?.stack) Zotero.debug(e.stack);
+    if (e?.stack) nativeLog.debug(e.stack);
     return null;
   }
 }

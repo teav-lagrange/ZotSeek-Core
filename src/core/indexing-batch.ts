@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 import { embeddingPipeline } from './embedding-pipeline';
 import type { IVectorStore, PaperEmbedding } from './storage-factory';
 import type { ExtractedChunks } from './text-extractor';
@@ -85,14 +86,14 @@ async function embedChunks(
     } catch (embedException: any) {
       // Retry once before giving up on this chunk
       try {
-        Zotero.debug(`[ZotSeek] Embedding failed for chunk ${chunk.id} ("${chunk.title}"), retrying: ${embedException?.message || embedException}`);
+        nativeLog.debug(`Embedding failed for chunk ${chunk.id}, retrying: ${embedException?.message || embedException}`);
         await new Promise(resolve => setTimeout(resolve, 500));
         embeddings.set(chunk.id, await embedOnce(chunk.text));
       } catch {
         failedChunks++;
         failedItems.add(chunk.title);
         failedItemIds.add(itemIdFromChunkId(chunk.id));
-        Zotero.debug(`[ZotSeek] Skipping chunk ${chunk.id} ("${chunk.title}") after retry failure: ${embedException?.message || embedException}`);
+        nativeLog.debug(`Skipping chunk ${chunk.id} after retry failure: ${embedException?.message || embedException}`);
       }
     }
     await onProgress(i + 1);
@@ -144,7 +145,7 @@ async function embedChunksWithReuse(
 
   const { toEmbed, reused } = splitReusable(candidates, stored, modelId);
   if (reused.size > 0) {
-    Zotero.debug(`[ZotSeek] Reusing ${reused.size} of ${candidates.length} embeddings; embedding ${toEmbed.length}`);
+    nativeLog.debug(`Reusing ${reused.size} of ${candidates.length} embeddings; embedding ${toEmbed.length}`);
   }
 
   const wanted = new Set(toEmbed.map(c => c.id));

@@ -180,7 +180,7 @@ export class SearchEngine {
   private async searchInternal(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
 
-    this.logger.info(`Searching for: "${query.substring(0, 50)}..."`);
+    this.logger.info('Semantic search started');
     const startTime = Date.now();
 
     const queryFloat32 = opts.queryEmbedding ?? (await this.embedQueryNormalized(query));

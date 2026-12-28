@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Modal dialog script for content/collectionExportDialog.xhtml.
  *
@@ -19,8 +20,8 @@ declare const Zotero: any;
       init();
     } catch (e: any) {
       const msg = e?.message || String(e);
-      Zotero.debug(`[ZotSeek] Export dialog init failed: ${msg}`);
-      if (e?.stack) Zotero.debug(e.stack);
+      nativeLog.debug(`Export dialog init failed: ${msg}`);
+      if (e?.stack) nativeLog.debug(e.stack);
     }
   });
 })();
@@ -36,7 +37,7 @@ function getArgs(): ExportDialogArgs | null {
 function init(): void {
   const args = getArgs();
   if (!args || !args.input) {
-    Zotero.debug('[ZotSeek] Export dialog: no window.arguments[0].input');
+    nativeLog.debug('Export dialog: no window.arguments[0].input');
     window.close();
     return;
   }

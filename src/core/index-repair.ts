@@ -114,7 +114,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           const mode = inferIndexedMode(profile);
           if (mode === 'full' && keepExistingWhenFileMissing(mode, await (ctx.filesPresent ?? documentFilesPresent)(item))) {
             summary.keptUnreachable++;
-            logger.warn(`Repair: kept item ${item.key} as is, a PDF or snapshot file is not on this computer`);
+            logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
             continue;
           }
           const extracted = await textExtractor.extractChunksFromItem(item, mode, {
@@ -129,7 +129,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           if (mode === 'full' && !hasDocument
               && keepExistingOnEmptyFullExtraction(mode, hasDocument, await hasPDFAttachment(item))) {
             summary.keptUnreachable++;
-            logger.warn(`Repair: kept "${extracted.title}" as is, its PDF gave no text (unreachable?)`);
+            logger.warn(`Repair: kept item ${item.id} as is, its PDF gave no text (unreachable?)`);
             continue;
           }
 
@@ -138,7 +138,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
             summary.untouched++;
             continue;
           }
-          logger.debug(`Repair: "${extracted.title}" needs ${reasons.join(', ')}`);
+          logger.debug(`Repair: item ${item.id} needs ${reasons.join(', ')}`);
           reasonsByItem.set(extracted.itemId, reasons);
           toRewrite.push(extracted);
         }
