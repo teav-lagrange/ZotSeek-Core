@@ -48,7 +48,7 @@ const notes = await runner.runSelfTest('task-50-note-identity');
 return { schema, notes };
 ```
 
-- [Schema diagnostic](../src/dev/suites/task-37b-schema-v9.ts) keeps its historical name. It compares the stored version with [`SCHEMA_VERSION`](../src/core/vector-store-sqlite.ts) and checks the per-model columns introduced in v9 and the nullable note and PDF keys. The [migration tests](../test/sqlite-migrations.test.ts) check v9 separately by interrupting the next upgrade and reopening the file.
+- [Schema diagnostic](../src/dev/suites/task-37b-schema-v9.ts) retains its runner ID. It checks Core ownership, the [current version](../src/core/index-schema.ts), model columns and nullable source keys. The [migration tests](../test/sqlite-migrations.test.ts) exercise v10 snapshot import, rejection, rollback and restart.
 - [Note identity](../src/dev/suites/task-50-note-identity.ts) runs the same checks before writing, reading and removing a temporary note passage. It stops before writing if the schema checks fail or the probe key is already in use.
 
 Run both suites on an empty index and on a copy of a populated index upgraded from v10. Repeat after restarting Zotero. Check that each report has passes, no failures or skips and an empty `newErrorsInLog`. Verify that the original items and passages are unchanged. Never edit `schema_version` to make a diagnostic pass.
@@ -467,7 +467,7 @@ records from `storage-types.ts` and source labels from `text-source-type.ts`
 with `import type`. This keeps extraction, cache and search modules independent
 of the SQLite implementation.
 
-The store attaches `zotseek.sqlite` to Zotero's database connection. Resolve
+The store attaches `zotseek-core.sqlite` to Zotero's database connection. Resolve
 local item IDs to stable library and item keys before persisting a reference.
 A single item can have passages and coverage for several models. Maintenance
 must keep `items`, `item_models` and `chunks` consistent. Use the indexing

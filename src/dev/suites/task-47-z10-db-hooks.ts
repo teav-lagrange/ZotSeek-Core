@@ -97,7 +97,7 @@ selfTest.register('task-47-z10-db-hooks', async () => {
     }),
 
     await scenario('a running search is visible to the idle-compaction guard', async () => {
-      // Compaction takes zotseek.sqlite through DETACH -> move -> ATTACH. The
+      // Compaction takes zotseek-core.sqlite through DETACH -> move -> ATTACH. The
       // idle observer needs 300s without user input, so a human searching cannot
       // collide with it, but an agent searching over the MCP/REST server while
       // the user is away can. The guard reads this flag.

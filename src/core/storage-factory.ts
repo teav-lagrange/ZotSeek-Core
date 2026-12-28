@@ -1,7 +1,7 @@
 /**
  * Storage Factory - Provides the SQLite vector store
  *
- * Zotero attaches zotseek.sqlite to its own connection. putBatch writes
+ * Zotero attaches zotseek-core.sqlite to its own connection. putBatch writes
  * items, model coverage and passages in one transaction per checkpoint.
  * put writes a single passage through separate statements. It does not
  * promise rollback of earlier statements if a later one fails.
@@ -74,7 +74,6 @@ export interface IVectorStore {
   setMetadata(key: string, value: any): Promise<void>;
   isReady(): boolean;
   close(): Promise<void>;
-  deleteDatabase(): Promise<void>;
   getDatabasePath(): string;
 }
 

@@ -16,6 +16,9 @@ function fixture(failure?: 'files' | 'preference') {
   const log = (msg: unknown) => logs.push(String(msg));
   const scope = {
     ADDON_UNINSTALL: 6,
+    ZotSeekIndex: { async removeOwnedIndex() {
+      await scope.IOUtils.remove('owned');
+    } },
     Zotero: { DataDirectory: { dir: 'fixture' }, debug: log, logError: log },
     PathUtils: { join: (...parts: string[]) => parts.join('/') },
     IOUtils: { async remove(path: string) {
@@ -35,11 +38,11 @@ function fixture(failure?: 'files' | 'preference') {
   return { values, files, logs, run: (reason: number) => uninstall({}, reason) };
 }
 
-test('uninstall clears both ZotSeek namespaces and only the live index and its sidecars', async () => {
+test('uninstall clears both ZotSeek namespaces and calls the guarded index cleanup', async () => {
   const f = fixture();
   await f.run(6);
   assert.deepEqual([...f.values.keys()], others);
-  assert.deepEqual(f.files, ['', '-journal', '-wal', '-shm'].map(s => 'fixture/zotseek.sqlite' + s));
+  assert.deepEqual(f.files, ['owned']);
   assert.doesNotMatch(f.logs.join(' '), /synthetic-private-value/);
 });
 
@@ -57,6 +60,6 @@ test('a file or preference failure cannot prevent independent uninstall cleanup'
   const pref = fixture('preference');
   await pref.run(6);
   assert.deepEqual([...pref.values.keys()], [owned[0], ...others]);
-  assert.equal(pref.files.length, 4);
+  assert.equal(pref.files.length, 1);
   assert.doesNotMatch(pref.logs.join(' '), /synthetic-private-value/);
 });

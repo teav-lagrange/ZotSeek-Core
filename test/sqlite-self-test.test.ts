@@ -30,6 +30,7 @@ test('the schema diagnostic reads an empty or populated index without writing to
 });
 
 for (const [defect, sql, expected] of [
+  ['foreign owner', "UPDATE zotseek.metadata SET value='other' WHERE key='schema_owner'", /schema_owner/],
   ['intermediate version', "UPDATE zotseek.metadata SET value='9' WHERE key='schema_version'",
     new RegExp(`schema_version.*expected "${SCHEMA_VERSION}", got "9"`)],
   ['future version', `UPDATE zotseek.metadata SET value='${SCHEMA_VERSION + 1}' WHERE key='schema_version'`,
