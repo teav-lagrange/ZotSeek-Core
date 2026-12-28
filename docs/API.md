@@ -4,7 +4,7 @@ The JavaScript API at `Zotero.ZotSeek.api` runs inside Zotero. Other plugins and
 
 ZotSeek stores embeddings locally in SQLite. It runs the selected model using the local ONNX runtime or a configured loopback inference server. Keyword search uses Zotero directly.
 
-> Looking for access from *outside* Zotero (CLI scripts, AI agents, MCP clients)? See [MCP.md](MCP.md) for the local MCP server and REST endpoints.
+> Looking for access from *outside* Zotero (CLI scripts, AI agents, MCP clients)? See the [MCP](MCP.md) and [REST](REST.md) references generated from [OpenAPI](../api/openapi.yaml).
 
 ## Checking availability
 
