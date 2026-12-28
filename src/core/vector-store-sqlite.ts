@@ -28,7 +28,7 @@ import { EmbeddingCache, CachedEmbedding, IndexGeneration, CacheScope } from './
 import { escapeLikePattern } from './keyword-backfill';
 import { DOCUMENT_TEXT_SOURCES, type StoredItemProfile } from './index-integrity';
 import type { TextSourceType } from './text-source-type';
-import type { BatchOptions, StoredDocument, PaperEmbedding, ItemIndexStatus, VectorStoreStats } from './storage-types';
+import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, ItemIndexStatus, VectorStoreStats } from './storage-types';
 
 // Preserve imports used by older consumers and the in-Zotero test suites.
 export type { TextSourceType } from './text-source-type';
@@ -2025,7 +2025,35 @@ export class VectorStoreSQLite {
     return result;
   }
 
-  /** Bulk eligibility only needs the active model's coverage, not passage counts. */
+  /** Read the active model's summary and notes, even if a different model
+   * updated the shared items row last. Never load body text or vectors here. */
+  async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
+    await this.ensureInit();
+    const rows = new Map<string, IndexedInput>();
+    if (!identities.length) return rows;
+    await this.readRows(
+      `SELECT i.library_key, i.item_key, i.title, i.abstract, im.was_truncated,
+              c.text_source, c.chunk_text, c.note_key
+       FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
+       JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
+       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+         AND c.text_source IN ('summary','note')
+       ORDER BY i.item_pk, c.chunk_index`,
+      [...identities.flatMap(id => [id.libraryKey, id.itemKey]), getActiveModelId()], col => {
+        const key = `${col(0)}|${col(1)}`;
+        let row = rows.get(key);
+        if (!row) {
+          row = { title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [] };
+          rows.set(key, row);
+        }
+        if (col(5) === 'summary') row.summary.push(col(6) ?? '');
+        if (col(5) === 'note') row.notes.push({ text: col(6) ?? '', noteKey: col(7) ?? undefined });
+      });
+    return rows;
+  }
+
+  /** Coverage lookup for callers that only need the active model's keys. */
   async getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>> {
     return this.readCoverage(identities, getActiveModelId());
   }

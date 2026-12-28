@@ -37,7 +37,7 @@ declare const Zotero: any;
  * in the build output, so utility functions that do not need `this` are
  * kept as plain module-level functions instead.
  */
-async function collectNoteChunks(
+export async function collectNoteChunks(
   item: ZoteroItem,
   title: string,
   options: ChunkOptions

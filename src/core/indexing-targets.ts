@@ -1,7 +1,9 @@
 import { nativeLog } from '../utils/logger';
 import type { IVectorStore } from './storage-factory';
-import { hashPassages, type ExtractedChunks } from './text-extractor';
-import type { StoredDocument } from './storage-types';
+import { collectNoteChunks, hashPassages, type ExtractedChunks } from './text-extractor';
+import { chunkDocumentEx, getChunkOptionsFromPrefs } from '../utils/chunker';
+import { itemTitle } from '../utils/item-metadata';
+import type { IndexedInput, StoredDocument } from './storage-types';
 import { identityFromItem } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
 import { DOCUMENT_TEXT_SOURCES } from './index-integrity';
@@ -68,6 +70,51 @@ export async function hasPDFAttachment(item: any): Promise<boolean> {
   return false;
 }
 
+export type ManualUpdates = Map<number, IndexedInput['notes']>;
+
+/** Compare the inputs that can be edited in Zotero, without opening any PDFs.
+ * Use bounded reads so a library update never retains every note in memory. */
+export async function selectManualChanges(
+  store: IVectorStore, items: any[], identities: Array<{libraryKey: string; itemKey: string}>,
+  checkpoint?: () => Promise<void>,
+) {
+  const targets: any[] = [];
+  const updates: ManualUpdates = new Map();
+  const options = getChunkOptionsFromPrefs(Zotero);
+  const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
+  for (let start = 0; start < items.length; start += 200) {
+    await checkpoint?.();
+    const ids = identities.slice(start, start + 200);
+    const inputs = await store.getIndexedInputs(ids);
+    for (const [i, id] of ids.entries()) {
+      const item = items[start + i];
+      const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
+      if (input) {
+        try {
+          const title = itemTitle(item) || 'Untitled';
+          const abstract = item.getField('abstractNote') || null;
+          if (input.title === title && input.abstract === abstract) {
+            const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
+            const notes = includeNotes ? await collectNoteChunks(item, title, options) : null;
+            const parts = notes?.chunks ?? [];
+            const sameNotes = !includeNotes || (parts.length === input.notes.length &&
+              parts.every((c, j) => c.text === input.notes[j].text && c.noteKey === input.notes[j].noteKey));
+            if (sameNotes && summary.length === input.summary.length &&
+                summary.every((c, j) => c.text === input.summary[j]) &&
+                (!notes?.wasTruncated || input.wasTruncated)) continue;
+          }
+        } catch {
+          // Let normal extraction report unreadable items in the progress window.
+        }
+        // Turning note indexing off stops new reads. Preserve earlier notes.
+        updates.set(item.id, includeNotes ? [] : input.notes);
+      }
+      targets.push(item);
+    }
+  }
+  return { targets, updates };
+}
+
 /** Abstract-mode edits and note backfill can update a full index with
  * no access to the original file. Reserve the existing document slots and
  * compute the same content hash as a full extraction (summary, body, notes).
@@ -103,6 +150,7 @@ export async function filterReindexTargets(
   extracted: ExtractedChunks[],
   indexingMode: string,
   logger: { info: (...args: any[]) => void; warn: (...args: any[]) => void },
+  updates?: ManualUpdates,
 ): Promise<ExtractedChunks[]> {
   const modelId = getActiveModelId();
   const keep: ExtractedChunks[] = [];
@@ -111,11 +159,25 @@ export async function filterReindexTargets(
     const item = Zotero.Items.get(e.itemId);
     const identity = item ? identityFromItem(item) : null;
 
+    if (updates && !updates.has(e.itemId)) {
+      keep.push(e);
+      continue;
+    }
+    const previousNotes = updates?.get(e.itemId);
+    if (previousNotes?.length) {
+      const extra = previousNotes.map((c, i) => ({...c, type: 'note' as const, index: e.chunks.length + i}));
+      const chunks = [...e.chunks, ...extra];
+      e = { ...e, chunks, contentHash: hashPassages(chunks) };
+    }
     if (identity) {
       if (indexingMode === 'abstract') {
         const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
         if (doc) e = withStoredDocument(e, doc);
       }
+    }
+    // A verified edit can change the stored title or note identity without
+    // changing the embedded text, for example a very short abstract.
+    if (identity && !updates) {
       let changed = true;
       try {
         changed = await store.needsReindexByIdentity(

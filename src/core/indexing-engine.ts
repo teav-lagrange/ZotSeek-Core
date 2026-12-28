@@ -4,7 +4,7 @@ import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
-import { filterReindexTargets, hasExcludeTag } from './indexing-targets';
+import { filterReindexTargets, hasExcludeTag, selectManualChanges, type ManualUpdates } from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
@@ -15,6 +15,7 @@ declare const Zotero: any;
 type Logger = { info(...args: any[]): void; warn(...args: any[]): void };
 type Batch = { number: number; total: number; start: number; items: any[] };
 export type IndexingOptions = {
+  updates?: ManualUpdates;
   onStart?(batch: Batch): void;
   onExtract?(batch: Batch, progress: ExtractionProgress): void;
   onEmbedding?(batch: Batch, total: number): void;
@@ -152,7 +153,7 @@ export class IndexingEngine {
     });
   }
 
-  async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model') {
+  async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model', checkpoint?: () => Promise<void>) {
     await waitForLibraryItems(items.map(item => item?.libraryID));
     const targets: any[] = [];
     const identities: Array<{ libraryKey: string; itemKey: string }> = [];
@@ -166,12 +167,10 @@ export class IndexingEngine {
       targets.push(item);
       if (kind === 'bulk') identities.push(identity);
     }
-    if (identities.length) {
-      const indexed = await store.getIndexedKeys(identities);
-      const pending = targets.filter((_, i) => !indexed.has(`${identities[i].libraryKey}|${identities[i].itemKey}`));
-      return { targets: pending, excluded };
+    if (kind === 'bulk') {
+      return { ...await selectManualChanges(store, targets, identities, checkpoint), excluded };
     }
-    return { targets, excluded };
+    return { targets, excluded, updates: undefined };
   }
 
   async missingCoverage(store: IVectorStore, modelId: string) {
@@ -203,12 +202,13 @@ export class IndexingEngine {
       recorded: 0, chunks: 0, failed: 0, skipped: 0, guarded: 0, reused: 0,
       truncated: [] as string[], failedTitles: [] as string[],
     };
-    const knownUnindexed = options.kind === 'bulk' || options.kind === 'model';
-    const overwrite = options.kind === 'auto' || options.kind === 'backfill';
     const total = Math.ceil(items.length / CHECKPOINT_SIZE);
     for (let start = 0; start < items.length; start += CHECKPOINT_SIZE) {
       await checkpoint();
       const batch = { start, number: 1 + start / CHECKPOINT_SIZE, total, items: items.slice(start, start + CHECKPOINT_SIZE) };
+      const refresh = options.kind === 'bulk' && batch.items.some(item => options.updates?.has(item.id));
+      const knownUnindexed = options.kind === 'model' || (options.kind === 'bulk' && !refresh);
+      const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       options.onStart?.(batch);
       const raw = options.kind === 'repair' ? await options.extract(batch)
         : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
@@ -217,7 +217,7 @@ export class IndexingEngine {
         });
       stats.skipped += batch.items.length - raw.length;
       const extracted = overwrite
-        ? await filterReindexTargets(store, raw, options.mode, logger)
+        ? await filterReindexTargets(store, raw, options.mode, logger, options.updates)
         : raw;
       stats.guarded += raw.length - extracted.length;
       if (!extracted.length) continue;

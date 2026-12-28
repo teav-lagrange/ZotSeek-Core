@@ -1,6 +1,15 @@
 /** Records shared by the search, indexing and storage APIs. */
 import type { TextSourceType } from './text-source-type';
 
+/** Only editable metadata and note text are needed to select manual updates. */
+export interface IndexedInput {
+  title: string;
+  abstract: string | null;
+  summary: string[];
+  notes: { text: string; noteKey?: string }[];
+  wasTruncated: boolean;
+}
+
 export interface BatchOptions {
   replaceItems?: boolean;
   /** Abstract-mode updates only replace the summary and child notes. */

@@ -9,7 +9,7 @@ function fixture(t: TestContext, n = 1) {
   const z = installZoteroStub();
   const items = Array.from({ length: n }, (_, i) => ({
     id: i + 1, key: 'TEST' + String(i).padStart(4, '0'), libraryID: 1, deleted: false,
-    isAttachment: () => false, isNote: () => false,
+    getDisplayTitle: () => 'Sample', getField: () => '', isAttachment: () => false, isNote: () => false,
   }));
   z.Libraries.get = () => ({ libraryType: 'user' });
   z.Items.get = (id: number) => items[id - 1];
@@ -19,7 +19,7 @@ function fixture(t: TestContext, n = 1) {
   const invalidated: number[][] = [];
   const store = {
     async isIndexedByIdentity() { return false; },
-    async getIndexedKeys() { return new Set(); },
+    async getIndexedInputs() { return new Map(); },
     async needsReindexByIdentity() { return true; },
     async getStoredDocument() { return null; },
     async getChunkTextEmbeddings() { return new Map(); },
@@ -59,12 +59,13 @@ test('bulk and model coverage write bounded checkpoints and release the writer',
   assert.equal(engine.busy, false);
 });
 
-test('selection deduplicates items and only ordinary bulk skips existing coverage', async t => {
+test('bulk selection skips unchanged summaries while backfill includes covered items', async t => {
   const { engine, items, store } = fixture(t, 3);
   items[2].deleted = true;
-  store.getIndexedKeys = async identities => {
+  store.getIndexedInputs = async identities => {
     assert.deepEqual(identities.map(id => id.itemKey), items.slice(0, 2).map(item => item.key));
-    return new Set(['user|' + items[0].key]);
+    return new Map([['user|' + items[0].key,
+      { title: 'Sample', abstract: null, summary: ['Sample'], notes: [], wasTruncated: false }]]);
   };
   const inputs = [...items, items[1]];
   assert.deepEqual((await engine.select(store, inputs, 'bulk')).targets, [items[1]]);

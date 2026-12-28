@@ -782,8 +782,8 @@ item.getNotes() → [noteId, ...]
 noteHtmlToText(note.getNote())     block tags (<p>, <li>, <div>, ...) → "\n\n"
         │                          <img> stripped; entities unescaped after tags
         ▼
-chunkNotes(title, [{key, text}, ...], options)
-        │      └─ chunkNoteText() once per note (same paragraph-based splitter
+chunkNotesEx(title, [{key, text}, ...], options)
+        │      └─ Split each note separately (same paragraph-based splitter
         │         as the main content), then indices re-based across the
         │         combined set and maxChunksPerPaper applied to that set
         ▼
@@ -795,7 +795,7 @@ One note per chunking call, rather than one call over the joined text, for two r
 
 Because note chunks are appended before `hashContent()` runs, editing a note's text changes the item's content hash exactly like editing the PDF would, which is what makes silent re-indexing pick up note edits.
 
-Note chunks do **not** share the main content's `maxChunksPerPaper` budget — `chunkNotes()` applies its own `maxChunks` cap across **all** of the item's notes together (`src/utils/chunker.ts`), and the result is concatenated after whatever the document chunker already produced. The cap sits at that level, not inside `chunkNoteText()`, so five notes cannot claim five budgets; `chunkNoteText()` keeps its own slice as a bound on the work a single runaway note can cause, which cannot change the combined result. An item that fills the ceiling with PDF text and also has note-heavy notes can end up with roughly double `maxChunksPerPaper` chunks in total. Note overflow also does not set `wasTruncated`: that flag is computed from the main-content chunker's result alone, before `collectNoteChunks()` runs, so a note that hits its own cap is truncated silently — it does not surface through the partial-indexing glyph or the progress-window warning described below.
+The notes share a separate per-item budget. `chunkNotesEx()` splits each passage at the worker's 8,000 UTF-16 unit limit before applying the budget. The worker rejects oversized document input. Query shortening remains independent. A note suffix omitted by the budget sets the partial-coverage flag.
 
 Note chunks carry **no location data**. `pageNumber`, `paragraphIndex`, `startChar` and `endChar` are cleared by `chunkNoteText()`: the shared splitter estimates a page number from character offset, which is meaningful for PDF text and fiction for a note (it would climb one "page" per ~3000 characters of note text). Those fields are persisted and consumed — the Location column in the results table, opening a hit at a page in the PDF reader, and the MCP payload — so a note hit shows an empty Location and never opens the PDF at a page.
 
@@ -833,9 +833,9 @@ indexItems(candidates, { type: 'notes-backfill', libraryIds })
 
 | Behaviour | Ordinary bulk run | Notes backfill |
 |-----------|-------------------|----------------|
-| Already-indexed filter in phase 1 | applied | **skipped**; that filter is what makes the backfill necessary |
-| `knownUnindexed` in `writeIndexBatch()` | `true` (every lookup would miss) | **`false`**; every item has chunks under the active model, and only the note chunks are new |
-| `filterReindexTargets()` after extraction | not run (nothing to overwrite) | **run**; same two guards as the auto-index path |
+| Selection | New or changed items | Indexed items with notes |
+| Vector reuse | Checkpoints containing updates | All checkpoints |
+| Replacement guards | Changed items | All items |
 
 The reuse switch is what makes backfilling a whole library affordable. A candidate's document chunks come back from extraction byte-identical, so `splitReusable()` matches them against the stored embeddings by chunk text and only the note chunks reach the model. Extraction itself is not saved: in Full Document mode each candidate PDF is read again, which is also what lets the unchanged-content guard detect items whose notes are already indexed.
 
@@ -1158,14 +1158,14 @@ Clearing the item's existing chunks for the active model before writing the merg
 
 The delete lives **inside** `putBatch`'s transaction rather than in the caller, because this path now replaces chunks instead of only adding them, and it runs unattended. A caller-side delete leaves a window in which the old chunks are gone and the new ones are not yet written; a crash, a quit, a dropped database ATTACH or a throwing insert in that window would destroy the chunks of every item in the batch. `item_models` is deliberately never deleted — the same transaction re-upserts it — so an aborted transaction leaves the item exactly as it was.
 
-The two paths that **replace** an already-indexed item's chunks, the auto-index path and the notes backfill, additionally refuse to write in two cases, both of which drop the item rather than write part of it:
+The shared indexing engine protects previously indexed items during automatic updates, manual updates and notes backfill.
 
 | Condition | Why |
 |-----------|-----|
 | The content hash for the active model is unchanged | The write would produce byte-identical chunks. Most note notifications land here, because Zotero fires `modify` on saves that do not change a note's text. |
 | Full mode produced no document body (`methods`/`findings`/`content`) although the item has a PDF attachment | The PDF is unreachable (linked file on an unmounted volume, download-as-needed) or extraction failed. Writing would replace a fully indexed paper with a single summary chunk — invisible damage, since `item_models` survives, the status column still shows a full tick, and every bulk path skips the item afterwards. |
 
-Neither guard applies to an ordinary bulk run: it only ever writes items with no chunks under the active model, so it has nothing to overwrite, and abstract-only chunks for a scanned image-only PDF are better than nothing. That same fact lets it skip the reuse lookup entirely (`knownUnindexed: true`), because every lookup would be a guaranteed miss. The notes backfill inverts both: it is the one bulk run whose items are all already indexed, so it runs the guards and takes the reuse path. See [Note Backfill for Already-Indexed Items](#note-backfill-for-already-indexed-items).
+First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. A full update retains the previous index if an existing PDF yields no text.
 
 ### Performance Benchmarks
 
@@ -1239,11 +1239,15 @@ Switching back to a previously indexed model reloads its stored partition withou
 
 ### Model-Aware Indexing and find_similar
 
-Bulk indexing uses `getIndexedKeys()` to check up to 400 stable identities
-per statement against `item_models`. Automatic indexing checks individual
-identities with `isIndexedByIdentity()`. Both require coverage by the active
-model. Status reads add per-model counts and truncation metadata to the
-same identity lookup.
+Manual updates compare the active model's summary and note text in groups
+of 200 identities. Only new or changed papers reach extraction and embedding.
+A resumed run repeats the comparison without clearing the index. Scoped jobs
+share one preference. They can clear only the matching marker, including when
+fewer than 25 items remain. Interrupted jobs keep the marker for a retry.
+
+Zotero loads item data for each requested library before the engine checks tags
+or reads fields. Semantic and similar searches load metadata for the libraries
+represented in their top results. Concurrent loads share a promise.
 
 `getItemChunksByIdentity()` retrieves all passages for the source paper and
 active model in one ordered statement. Similar Documents scores them against
@@ -1292,7 +1296,7 @@ Issue #42 adds a second `runtime` to `ModelConfig` alongside the in-process Chro
 
 **Prefix handling:** ZotSeek applies task prefixes (`search_query: ` / `search_document: ` style instruction strings), not the server. `inferServerPrefixes(serverModelName)` guesses sensible defaults from the model name (`nomic` → Nomic-style prefixes, `e5` → E5-style prefixes, otherwise none) at Add-model time in Settings, and the fields are editable before confirming. The chosen prefixes are stored on the `ServerModelEntry` and applied client-side via the same `applyPrefix()` helper used for ONNX models, so the server always receives already-prefixed text and never needs to know about prefixes itself. The family-to-prefix table lives entirely in `inferServerPrefixes()` in `model-registry.ts`; it is a simple name-substring heuristic, not a lookup against real model metadata, so it can guess wrong for unlisted families, which is why the Settings UI always allows a manual override before Add.
 
-**Failure semantics:** `ServerEmbeddingClient.embed()` retries network errors, timeouts and 5xx responses with a bounded backoff of 2s, 5s, then 15s; a 4xx response fails immediately (a configuration problem that retrying cannot fix). After the retry budget is exhausted, the client throws `ServerUnavailableError`, which propagates out of `embedChunks()` to the caller's outer catch and stops the run cleanly, the same way a cancellation does. There is deliberately **no fallback to the in-process ONNX model**: silently switching runtimes mid-run would mix two different vector spaces under one `model_id`. Update Index resumes from the same checkpoint mechanism used for any interrupted run once the server is back.
+**Server failures.** The client retries network failures and HTTP 5xx responses after 2, 5 and 15 seconds. The timeout is 30 seconds or 2 seconds per input, whichever is longer, up to 64 seconds. A slow group is halved until it succeeds or a group of eight or fewer still times out. HTTP 400, 413 and 422 trigger a split down to the rejected passages. Authentication errors and unavailable servers stop the run. The indexing engine keeps the original model and commits healthy items under the usual partial-write rules.
 
 **Dimension-mismatch guard:** `initServerClient()` calls `client.probe()` (a one-text `/v1/embeddings` call) on every pipeline init and compares the returned vector length against the `dimensions` recorded on the `ModelConfig` when the model was added. A mismatch (the server operator swapped the model behind that name) throws immediately, before any chunk is embedded, rather than silently writing wrong-length vectors into the `chunks` table. The error message tells the user to remove and re-add the model in Settings, which re-probes and records the new dimension count (a re-index is then required, since the old vectors are no longer comparable).
 

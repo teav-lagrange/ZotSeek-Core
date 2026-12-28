@@ -341,7 +341,8 @@ After indexing, a one-line summary in the progress window also warns when any pa
 
 Enable **"Also index child notes"** in Settings to make the text of notes attached to an item searchable alongside its abstract or full text. This includes notes created by [Better Notes](https://github.com/windingwind/zotero-better-notes), since it stores its content in the same note field Zotero itself uses. A note's text is added to its parent item, not indexed as a separate result.
 
-- **Off by default, and turning it on does not re-index anything by itself.** Items indexed from then on include their notes. Items that are already in the index keep exactly what they have until you run **"Add Note Text to Existing Items"** (below), or until you edit each note individually.
+- **Off by default.** Enable this option and run **Update Entire Library** or **Add Note Text to Existing Items** to include notes on previously indexed papers.
+- Long notes are split before local inference. The 8,000-character limit includes the repeated title. The shared note limit is independent of the PDF limit. If a limit omits text, ZotSeek marks the item as partial.
 - **Works in both modes.** This setting is independent of Abstract/Full Document mode; it adds note text on top of whichever mode is active.
 - **Not indexed:** standalone notes (notes not attached to any item), comments on PDF annotations, and images inside a note — every embedding model ZotSeek ships is text-only. Text surrounding an image is still indexed; only the image itself is skipped. Annotation comments are still found by Hybrid and Keyword search, which match their exact words: the result shows the comment and opens the PDF on that annotation.
 - **Editing a note** re-indexes its parent after a quiet period (default 60 seconds, adjustable via **"Delay before re-indexing an edited note"**) — but only while **"Automatically index new items"** is also enabled. With auto-indexing off, edited notes are picked up the next time you run Update Index by hand.
@@ -350,7 +351,7 @@ Enable **"Also index child notes"** in Settings to make the text of notes attach
 
 #### Adding Notes to Items That Are Already Indexed
 
-**"Add Note Text to Existing Items"**, in the item context menu's ZotSeek submenu next to the other indexing commands, adds note text to items that already have an entry in the index. Nothing else does: **Update Entire Library** skips anything already indexed, whatever changed about it, so without this action the setting would only ever apply to items indexed after you switched it on.
+**Add Note Text to Existing Items** targets indexed items with notes. **Update Entire Library** also checks edited titles, abstracts and enabled child notes, including deleted notes. It skips unchanged items without reading their PDFs.
 
 - **What it picks up:** items that are **already indexed**, and that have at least one note which is not in the trash. Items that are not indexed yet are left alone, since **Update Entire Library** covers those, notes included.
 - **Scope:** your personal library, or every library, following the same **Index scope** setting as Update Entire Library.
@@ -401,7 +402,7 @@ Go to **Zotero → Settings → ZotSeek → Embedding Model** to pick the model 
 **Three ways to index with a model (all preserve other models' embeddings):**
 1. The prompt shown immediately after you switch to a new model.
 2. The **Index remaining** button on the coverage line in Settings.
-3. The toolbar or right-click → ZotSeek → **Update Entire Library** action — now model-aware, it backfills items not yet covered by the active model rather than reporting "already indexed."
+3. **Update Entire Library** adds missing items and compares editable content against the active model's passages.
 
 **Switching models:** switching to a different model triggers a background re-index for items that have not yet been indexed with the new model. Items indexed with other models retain their embeddings — switching back is instant.
 

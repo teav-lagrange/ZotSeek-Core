@@ -14,7 +14,7 @@ function fixture() {
   const calls: string[] = [];
   const item = {
     id: 8, key: 'ABCD1234', libraryID: 1, isRegularItem: () => true,
-    getNotes: () => [14], getTags: () => [], isAttachment: () => false, isNote: () => false,
+    getDisplayTitle: () => 'Sample', getField: () => '', getNotes: () => [14], getTags: () => [], isAttachment: () => false, isNote: () => false,
   };
   const list = (name: string): any[] => {
     calls.push(name);
@@ -23,7 +23,12 @@ function fixture() {
   const ctx: Parameters<typeof checkAndOfferResume>[0] = {
     ready: async () => {
       calls.push('ready');
-      return { getIndexedKeys: async () => indexed, countIndexedItems: async () => 1 } as unknown as IVectorStore;
+      return {
+        getIndexedInputs: async () => new Map([...indexed].map(key => [key, {
+          title: 'Sample', abstract: null, summary: ['Sample'], notes: [], wasTruncated: false,
+        }])),
+        countIndexedItems: async () => 1,
+      } as unknown as IVectorStore;
     },
     api: {
       getLibraryItems: async id => list('library' + id),

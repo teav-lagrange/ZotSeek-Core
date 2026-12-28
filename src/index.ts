@@ -857,7 +857,7 @@ class ZotSeekPlugin {
    * Uses the configurable indexing mode (abstract, fulltext, or hybrid)
    *
    * Implements checkpoint/incremental saving:
-   * - Skips already-indexed items (allows resuming after crash)
+   * - Checks active-model summaries and child notes before skipping an item
    * - Saves embeddings in batches of ~10 items (prevents total loss on crash)
    * - Memory efficient (only one batch in memory at a time)
    *

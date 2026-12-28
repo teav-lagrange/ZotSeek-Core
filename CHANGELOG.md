@@ -5,6 +5,11 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 ## [Unreleased]
 
 ### Fixed
+- Load unopened libraries before checking exclusions, indexing and displaying search results.
+- Refresh edited titles, abstracts and enabled notes on manual updates, preserving unchanged passages.
+- Preserve pending work across unrelated jobs and interrupted updates.
+- Split long note passages before inference and report partial coverage at the note limit.
+- Isolate rejected server inputs and adapt batch timeouts to slower inference.
 - Concurrent full-text writes no longer redirect new passages to an unrelated SQLite row.
 - Automatic updates and note backfill in abstract mode keep previously indexed document passages, vectors and page coverage.
 - Backups record the actual schema version. Upgrading through v9 restores both passage indexes before the first search.

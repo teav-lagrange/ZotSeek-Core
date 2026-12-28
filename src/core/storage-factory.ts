@@ -10,7 +10,7 @@
  */
 
 import { vectorStoreSQLite } from './vector-store-sqlite';
-import type { BatchOptions, StoredDocument, PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
+import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
 
 export type { PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
 
@@ -36,6 +36,7 @@ export interface IVectorStore {
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;
   needsReindexByIdentity(libraryKey: string, itemKey: string, contentHash: string, modelId?: string): Promise<boolean>;
   getChunkCountByIdentity(libraryKey: string, itemKey: string): Promise<number>;
+  getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>>;
   getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>>;
   getIndexStatusByIdentity(identities: Array<{libraryKey: string; itemKey: string}>): Promise<Map<string, ItemIndexStatus>>;
   getByLibraryKey(libraryKey: string): Promise<PaperEmbedding[]>;

@@ -130,10 +130,11 @@ function showSummary(
 
 async function selectItems(
   store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild',
-  progressWindow: StableProgressWindow, logger: BulkContext['logger'],
+  progressWindow: StableProgressWindow, logger: BulkContext['logger'], checkpoint: () => Promise<void>,
 ) {
   progressWindow.setHeadline(getString('indexing-checking'));
-  const { targets: itemsToIndex, excluded: skippedExcluded } = await indexingEngine.select(store, items, kind);
+  const { targets: itemsToIndex, excluded: skippedExcluded, updates } =
+    await indexingEngine.select(store, items, kind, checkpoint);
   if (skippedExcluded > 0) {
     logger.info(`Skipped ${skippedExcluded} items with exclusion tag`);
     progressWindow.addLine(getString('indexing-skippedExcluded', { count: skippedExcluded }), tick);
@@ -143,7 +144,7 @@ async function selectItems(
     logger.info(`Skipped ${skippedAlreadyIndexed} already-indexed items`);
     progressWindow.addLine(getString('indexing-skippedIndexed', { count: skippedAlreadyIndexed }), tick);
   }
-  return { itemsToIndex, skippedAlreadyIndexed };
+  return { itemsToIndex, skippedAlreadyIndexed, updates };
 }
 
 async function processBulk(
@@ -160,8 +161,8 @@ async function processBulk(
   const mode = getIndexingMode(getZotero());
   logger.info(`Indexing mode: ${mode}`);
   progressWindow.addLine(getString('indexing-mode', { mode }));
-  const { itemsToIndex, skippedAlreadyIndexed } = await selectItems(
-    store, items, rebuild ? 'rebuild' : kind, progressWindow, logger,
+  const { itemsToIndex, skippedAlreadyIndexed, updates } = await selectItems(
+    store, items, rebuild ? 'rebuild' : kind, progressWindow, logger, checkpoint,
   );
   if (itemsToIndex.length === 0) {
     progressWindow.setHeadline(getString('indexing-allIndexed'));
@@ -178,6 +179,7 @@ async function processBulk(
   progressWindow.addLine(getString('indexing-modelLoaded'), tick);
 
   const options = progressOptions(progressWindow, itemsToIndex.length, kind, mode, checkpoint);
+  options.updates = updates;
   const result = await indexingEngine.process(store, logger, itemsToIndex, modelId, options, ctx.invalidate);
   await store.setMetadata('indexingMode', mode);
   const elapsed = Date.now() - start;
