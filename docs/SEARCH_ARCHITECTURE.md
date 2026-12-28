@@ -20,7 +20,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
    - [Parent-Child Retrieval Pattern](#parent-child-retrieval-pattern)
 6. [Chunking Strategy](#chunking-strategy)
    - [Trade-offs: Chunk Size Selection](#trade-offs-chunk-size-selection)
-   - [Version-Aware Defaults](#version-aware-defaults)
+   - [Default maxTokens](#default-maxtokens)
    - [Paragraph-Based Chunking](#paragraph-based-chunking)
    - [Truncation Detection (Max Chunks per Paper)](#truncation-detection-max-chunks-per-paper)
    - [Token Estimation](#token-estimation)
@@ -781,7 +781,7 @@ chunkDocumentWithPagesEx(...) → {
 }
 ```
 
-The column reads these values from `item_models` for the active model. See [Indexing Status Column](../README.md#indexing-status-column) for the glyphs.
+The column reads these values from `item_models` for the active model. See [Indexing Status Column](USER_GUIDE.md#indexing-status-column) for the glyphs.
 
 To include more passages, raise **Max chunks per paper** and run **Verify and Repair Index**. Abstract mode reads title and abstract, plus child notes if enabled. A matching exclusion tag skips the whole item during indexing and leaves previously stored passages intact.
 
@@ -1217,7 +1217,9 @@ First-time coverage can write a summary for a scanned PDF. Manual refreshes pres
 
 ### Performance Benchmarks
 
-Tested on MacBook Pro M3:
+These historical ZotSeek measurements predate ZotSeek-Core. They illustrate how library size and cache state affect timing. No equivalent measurements have been recorded here for this alpha.
+
+The first sample used a MacBook Pro M3.
 
 | Operation | Time |
 |-----------|------|
@@ -1227,6 +1229,8 @@ Tested on MacBook Pro M3:
 | First search | ~200ms on a small library (see [Embedding Cache](#embedding-cache) for a large one) |
 | Subsequent searches | <50ms |
 | Hybrid search | ~150ms |
+
+A second sample used an Apple Silicon Mac with 2,601 papers and about 150,000 passages. Loading the index took 1.0 s. The first search after launching Zotero took 1.5 s, and subsequent searches took 0.13–0.14 s. Peak memory during the first search rose 1.6 GB above idle, including the model.
 
 ---
 
