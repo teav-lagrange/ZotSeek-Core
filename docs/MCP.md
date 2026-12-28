@@ -47,13 +47,13 @@ The process that sends HTTP requests must be able to reach Zotero on this comput
 
 | Tool | Arguments | Returns |
 |------|-----------|---------|
-| `search` | `query` *(required)*; `max_results` (1–100, default 10); `mode` (`hybrid` \| `semantic` \| `keyword`, default `hybrid`); `granularity` (`papers` \| `passages`, default `papers`); `min_similarity` (0–1, defaults to your ZotSeek preference); `library_key` (`user` or `group:<groupID>`, omit to search all indexed libraries) | Ranked results from a semantic/keyword search over the library |
+| `search` | `query` *(required)*; `max_results` (1–100, default 10); `mode` (`hybrid` \| `semantic` \| `keyword`, default `hybrid`); `granularity` (`papers` \| `passages`, default `papers`); `min_similarity` (0–1, defaults to your ZotSeek preference); `library_key` (`user` or `group:<groupID>`, optional) | Ranked results from a semantic/keyword search over the library |
 | `find_similar` | `item_key` *(required, 8-character Zotero key)*; `library_key` (`user` or `group:<groupID>`, default `user`); `max_results` (1–100, default 10) | Papers similar to a known library item, by its stored embeddings |
 | `index_status` | *(none)* | `{ready, modelLoaded, indexedPapers, totalChunks, modelId, activeModel, coverage, lastIndexed, storageUsedBytes}` |
 
-`mode` mirrors the ZotSeek UI: **hybrid** fuses semantic and keyword results with RRF, honoring your ZotSeek preferences including automatic weight adjustment, so it returns the same ranking you see in the ZotSeek dialog; **semantic** uses embeddings only (same code path as the [JS API](API.md)'s `search()`); **keyword** uses Zotero's keyword search only. `granularity` controls whether you get one result per paper (`papers`, best-matching chunk) or every matching chunk as its own result (`passages`).
+`hybrid` combines semantic and keyword ranks using reciprocal rank fusion (RRF) and the configured weights. `semantic` uses embeddings alone. `keyword` uses Zotero search alone. With `granularity: "passages"`, several passages from one paper may count toward `max_results`. Keyword hits alone produce one row per item.
 
-`library_key` narrows `search` to one library. By default, semantic search covers all libraries indexed with the active model. Keyword search covers the personal library and accessible groups with at least one item indexed under any model. An explicit group filter also allows keyword search in an unindexed group. For `find_similar`, `library_key` identifies the source item's library and defaults to `user`.
+`library_key` narrows `search` to one library. By default, semantic search covers all libraries indexed with the active model. Keyword search covers the personal library and accessible groups with at least one item indexed under any model. An explicit group filter also allows keyword search in an unindexed group. For `find_similar`, `library_key` identifies the source item's library and defaults to `user`. Candidates can come from other libraries.
 
 `index_status` and `GET /zotseek/stats` set `ready` to `true` when the active model covers at least one paper. After a model switch, `indexedPapers` may be positive while `ready` is `false`. For example, `coverage: { covered: 1, total: 6 }` means one of the six papers in the index has completed indexing for `activeModel`. This counts as ready with partial coverage.
 
@@ -61,7 +61,7 @@ The process that sends HTTP requests must be able to reach Zotero on this comput
 
 ### Result shape
 
-`search` and `find_similar` both return `{ "results": [...] }`, where each result item looks like this:
+Both tools return `{ "results": [...] }`. Here is one hybrid `search` result.
 
 ```json
 {
@@ -88,25 +88,29 @@ The process that sends HTTP requests must be able to reach Zotero on this comput
 }
 ```
 
-Notes on the shape:
+### Reading search results
 
 - `source` (`"both"` | `"semantic"` | `"keyword"`) is present on `search` results only — it reports which engine found the item.
 - `libraryKey` is `"user"` or `"group:<groupID>"`, or `null` for items that can no longer be resolved locally (e.g. indexed on another machine and not present in this library); a `null` `libraryKey` also means no `links` are emitted.
-- `authors` is a formatted string for `search` results and an array of strings for `find_similar` results.
+- `authors` and `year` depend on available Zotero metadata. `search` formats the authors as a string.
 - `matchedChunk.snippet` can contain the entire indexed passage or annotation text. Treat it as library content.
 - `matchedChunk` is `null` when no passage or page is available. The fields `page` and `textSource` are optional. A summary has no page. A page marked `pageIsEstimate: true` is approximate or comes from an older index with no PDF key.
 - A `"note"` excerpt has no page. Its optional `noteKey` identifies a child note in the same library. If the key is missing, the note was deleted or it no longer belongs to the paper, offer `links.select`.
 - An `"annotation"` excerpt can come from a keyword hit on a comment or highlight. It carries the annotation’s own `annotationKey` and may have a PDF page. An EPUB or snapshot annotation has no PDF page. Semantic search does not index annotations.
-- `score` is a relevance score (RRF score for `search`, cosine similarity for `find_similar`), rounded to three decimals. RRF scores are small by construction (typically 0.005-0.03) and only meaningful for ranking within a single result set; don't read them as percentages. Cosine scores (semantic mode, `find_similar`) range 0-1.
-- `semanticScore` and `keywordScore` are the two values behind a fused `search` result: the cosine similarity (0-1) and the normalised keyword relevance. Either is `null` when that engine did not find the item, matching `source`. Use `semanticScore` whenever you need to compare results **across** searches — pooling several query variations, applying your own threshold, or explaining to a user why a source was retrieved. `score` cannot do that: it is a rank-fusion value, so a rank-1 result from a weak query looks identical to a rank-1 result from a good one.
+- `score` is rounded to three decimals. In hybrid mode it ranks results by RRF within this response. Semantic mode returns cosine similarity and keyword mode returns normalized keyword relevance.
+- `semanticScore` and `keywordScore` give the available component scores. A missing score is `null`. A score of zero is a measured value.
 
-#### `minSimilarity`
+#### Similarity threshold
 
-`minSimilarity` is a floor on **cosine similarity to the query vector**, so it applies exactly where a similarity is the right test: the semantic engine. In `semantic` mode that is the whole result set. In `hybrid` mode it filters the semantic leg only — a hit the keyword engine contributed is never dropped by it, whatever its `semanticScore` says. In `keyword` mode nothing is compared against the query vector, so the parameter has no effect there.
+`min_similarity` (REST `minSimilarity`) filters semantic matches only. For example, with a threshold of 0.7, hybrid search can still return `source: "keyword"` and `semanticScore: 0.638`. The keyword engine found the item. ZotSeek then scored an indexed passage to provide an excerpt. This leaves `source` unchanged.
 
-A keyword hit exists because the query string is literally present in the item. Its `semanticScore` measures how close the item's *meaning* is to that string, which for a rare literal such as a conference acronym or a dataset name is close to noise: `"RCIS 2025"` at a 0.7 threshold used to return nothing at all, because the article whose note contains the string scores far below 0.7 against it. The score is therefore reported and not enforced. To apply your own policy, read `semanticScore` and `source` off each result and filter client-side — that is what those fields are for.
+Pure keyword searches skip semantic scoring. Even without an indexed passage, a matching annotation can supply an excerpt.
 
-Items that cannot be scored at all — matched on Zotero metadata but never indexed by ZotSeek — carry a `null` `semanticScore` and a `null` `matchedChunk`.
+### Similar papers
+
+`find_similar` (REST `/zotseek/similar`) requires the source paper to be indexed with the active model. It excludes the source and returns one row per paper with a minimum cosine of 0.3. Only the result limit is configurable. The `score` is the best cosine between any source and target passage.
+
+Authors, when available, are an array of strings. The year is optional. `matchedChunk` is `null` and the response omits `source`, `semanticScore` and `keywordScore`. Use the item selection links when available.
 
 ### Deep links
 
@@ -129,7 +133,7 @@ The same operations and result shapes are available as plain `GET` endpoints for
 
 | Endpoint | Query parameters |
 |----------|------------------|
-| `GET /zotseek/search` | `q` *(required)*, `topK`, `mode`, `granularity`, `minSimilarity` (0–1, see below), `libraryKey` (`user` or `group:N`, omit to search all indexed libraries) |
+| `GET /zotseek/search` | `q` *(required)*, `topK`, `mode`, `granularity`, `minSimilarity` (0–1, [semantic matches](#similarity-threshold)), `libraryKey` (`user` or `group:N`, optional) |
 | `GET /zotseek/similar` | `itemKey` *(required)*, `libraryKey` (`user` or `group:N`), `topK` |
 | `GET /zotseek/stats` | *(none)* |
 | `GET /zotseek/open` | `target` (`select` \| `pdf`) *(required)*, `key` *(required)*, `library` (`user` or `group:N`), `page` (pdf only), `annotation` (pdf only, an annotation's 8-character key) — selects the item or opens the PDF directly in Zotero and returns a confirmation page (`404` if the item isn't in this library) |
@@ -150,6 +154,8 @@ curl 'http://localhost:23119/zotseek/search?q=transformer+attention&topK=2&mode=
       "authors": "Vaswani et al.",
       "year": 2017,
       "score": 0.016,
+      "semanticScore": 0.763,
+      "keywordScore": 0.65,
       "source": "both",
       "matchedChunk": { "snippet": "The Transformer relies entirely on self-attention...", "page": 3, "textSource": "methods" },
       "links": { "select": "zotero://select/library/items/ABCD2345", "selectHttp": "http://localhost:23119/zotseek/open?target=select&key=ABCD2345", "openPdf": "zotero://open-pdf/library/items/WXYZ6789?page=3", "openPdfHttp": "http://localhost:23119/zotseek/open?target=pdf&key=WXYZ6789&page=3" }

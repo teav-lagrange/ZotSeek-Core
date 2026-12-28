@@ -4,8 +4,6 @@
  */
 
 import { Logger } from '../utils/logger';
-import type { SearchResult } from '../core/search-engine';
-import { ZoteroAPI } from '../utils/zotero-api';
 import { getZotero } from '../utils/zotero-helper';
 
 declare const Zotero: any;
@@ -53,15 +51,8 @@ function raiseWindow(win: any): void {
 }
 
 export class ZotSeekDialogWithVTable {
-  private logger: Logger;
-  private zoteroAPI: ZoteroAPI;
+  private readonly logger = new Logger('ZotSeekDialogVTable');
   private window: any = null;
-  private searchResults: SearchResult[] = [];
-  
-  constructor() {
-    this.logger = new Logger('ZotSeekDialogVTable');
-    this.zoteroAPI = new ZoteroAPI();
-  }
 
   /**
    * Open the semantic search dialog with VirtualizedTable
@@ -81,17 +72,14 @@ export class ZotSeekDialogWithVTable {
         // is an internal API.
         raiseWindow(this.window);
 
-        // If we have an initial query and window is already open, set it and search
         if (initialQuery) {
-          const queryInput = this.window.document?.getElementById('zotseek-query') as HTMLInputElement;
-          if (queryInput) {
-            queryInput.value = initialQuery;
-            // Set the exclude item ID if provided
-            if (excludeItemId !== undefined) {
-              (this.window as any).searchDialogVTable?.setExcludeItemId?.(excludeItemId);
-            }
-            // Trigger search via the dialog's exposed method
-            (this.window as any).searchDialogVTable?.performSearch?.();
+          const dialog = this.window.searchDialogVTable;
+          if (dialog) {
+            dialog.searchSelection(initialQuery, excludeItemId);
+          } else {
+            // The table is still initializing. Replace our own launch arguments
+            // so that only the latest selection runs when the dialog is ready.
+            Object.assign(this.window.arguments[0], { initialQuery, excludeItemId });
           }
         }
         return;

@@ -51,7 +51,7 @@ export interface HybridSearchResult {
   semanticRank: number | null;
   keywordRank: number | null;
 
-  // Source indicator: 'both' | 'semantic' | 'keyword'
+  // Engines that retrieved the hit, independent of any later excerpt scoring.
   source: 'both' | 'semantic' | 'keyword';
 
   // Original text source from semantic search (e.g., 'methods', 'findings', 'summary')
@@ -331,27 +331,9 @@ export class HybridSearchEngine {
   }
 
   /**
-   * Give keyword-only hits the similarity and location they arrived without.
-   *
-   * Zotero's quick search matches at item level, so its hits carry no chunk and
-   * no score, which left those results with nothing citable and nothing to
-   * display (issue #44). The item is indexed and the query is already embedded,
-   * so recovering both is a cosine over that item's own chunks, read from the
-   * cache the semantic leg just used.
-   *
-   * The score is reported, never used to reject: see the note in `search()` on
-   * why a keyword hit is not judged by a semantic similarity. Items with no
-   * chunks under the active model simply stay unscored.
-   *
-   * The query's terms go with it, because the chunk worth showing for a keyword
-   * hit is one that actually contains them. Cosine alone picked a passage that
-   * merely read like the query, which for a literal such as a conference
-   * acronym is close to random, and the result then reported a page the string
-   * is not on. Term coverage decides, cosine breaks ties, and an item whose
-   * chunks contain no term falls back to cosine exactly as before.
-   *
-   * This applies to keyword-only hits and to nothing else: where the semantic
-   * leg found the item, its closest chunk is the reason it matched and is kept.
+   * Enrich keyword-only hits with a passage from the active model when available.
+   * scoreItems prioritizes term coverage over cosine. The extra score changes
+   * neither the retrieval source nor the decision to keep the hit.
    *
    * @returns the matched chunk per item ID, for the chunk-text fetch afterwards.
    */
@@ -401,8 +383,7 @@ export class HybridSearchEngine {
    * Fetch the chunk text for back-filled results, so they have a snippet to
    * show and an agent has something to quote.
    *
-   * Deliberately runs after the top-K slice: chunk text is one query per row,
-   * and only the rows actually being returned need it.
+   * Fetch the selected passages in batches after applying the result limit.
    */
   private async populateBackfilledChunkText(
     results: HybridSearchResult[],

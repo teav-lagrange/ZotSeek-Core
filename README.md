@@ -35,7 +35,7 @@ Find similar papers by **meaning**, not just keywords. Search offline with the b
 - 🔎 **Natural Language Search** - Search with queries like "machine learning in healthcare"
 - 🔀 **Multi-Query Search** - Combine up to 4 queries with AND/OR logic to find topic intersections
 - 📝 **Your Notes, Searched Too** - Optionally index the text of notes attached to an item, so what you wrote is findable alongside the paper itself; off by default, and existing items are back-filled on demand
-- 🕘 **Recent Searches** - The search window remembers your last 10 queries, so you can go back to a phrasing that worked; clear the list from the dropdown at any time
+- 🕘 **Recent Searches** - Revisit the last 10 distinct searches from the main field or clear the list from the dropdown
 - 🔗 **Hybrid Search** - Combines AI and keyword search, with the keyword half reading PDF text and note content, not just titles and tags
 - ⚡ **Fast Once Loaded** - The index stays in memory, so only the first search after starting Zotero has to read it ([measured figures](#performance))
 - 📑 **Section-Aware** - See where each match came from (Abstract, Methods, Results, or one of your notes)
@@ -203,7 +203,7 @@ Notes have no page. Activating a note selects it if its key still identifies a c
 
 ### Matched-Passage Preview
 
-Hover any result row to see a tooltip with the exact passage that matched your query, along with its section, score and location when available. This lets you judge whether a result is relevant without opening the paper. In **Keyword** and **Hybrid** searches the query terms are highlighted inside the passage, and the preview is centered on the first match so the relevant text is always in view. (Pure semantic search has no literal terms to highlight, so the passage is shown without highlighting.)
+Hover a result row to preview its passage or annotation when available. Keyword and hybrid previews highlight query terms. A hybrid result found only by keywords can show a passage selected afterwards from the index. The icon still indicates which engine found the paper.
 
 ### Result Granularity (Full Document Mode)
 
@@ -218,7 +218,7 @@ When using **Full Document** indexing mode, you can toggle between two result vi
 
 ![By Section Mode](docs/images/search-dialog-by-section-hover.png)
 
-**By Location** - Returns every matching paragraph individually with its own score:
+**By Location** ranks individual passages up to the result limit. Several can come from the same paper. Multi-query searches always group results by paper.
 
 ![By Location Mode](docs/images/search-dialog-by-location.png)
 
@@ -254,13 +254,15 @@ For technical details, see [docs/SEARCH_ARCHITECTURE.md](docs/SEARCH_ARCHITECTUR
 
 ### Recent Searches
 
-Semantic search rewards rephrasing, and the phrasing that finally worked is easy to lose. The search window keeps the last 10 queries you actually ran:
+The window searches 500 ms after you stop typing. Press **Enter** or click **Search** to skip the delay. Each field needs at least three characters after trimming. If a search is still running, only the latest request waits its turn. Clearing all valid fields clears the results immediately.
+
+History keeps the last 10 distinct queries from the first field in your Zotero profile. A query enters history when the window displays its results, even if there are no matches. Failed or superseded searches leave no entry. If you pause long enough to see results before editing again, that earlier query stays in history.
 
 1. Click the empty search field (or press the Down arrow while it's empty) to see them, newest first
 2. Pick one to put it back in the box and run it again
 3. Choose **Clear search history** in the same dropdown to forget all of them
 
-Only the text of the main search box is kept, in a preference, so the list survives a restart. Running a query you have run before moves it back to the top instead of listing it twice, and a search you never ran (text you typed and then deleted) never enters the list.
+Repeating a query moves it to the top. Additional fields and filters are never saved in history.
 
 ---
 
@@ -722,8 +724,10 @@ While reading a PDF, you can search for related documents based on selected text
 1. Open a PDF in Zotero's reader
 2. Select a passage that describes a concept you want to explore
 3. Choose **Find Related Documents** in the text selection popup. The context menu also offers this action when the reader supplies selected text.
-4. ZotSeek opens with the selected text as the search query
-5. Results show documents related to that concept (current document is excluded)
+4. ZotSeek opens or reuses the search window, replaces the first field with the selection and clears any additional fields.
+5. The search excludes the paper you selected text from. A selection in another PDF replaces that exclusion. Editing the first field or choosing a recent search removes it.
+
+Opening the existing window without a selection preserves the current search.
 
 This is useful for:
 - Exploring unfamiliar concepts while reading

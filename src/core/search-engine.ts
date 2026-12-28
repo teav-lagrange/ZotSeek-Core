@@ -1,10 +1,9 @@
 /**
  * Search Engine - Semantic search using cosine similarity
  * 
- * Supports multi-chunk documents with MaxSim aggregation:
- * - Each document may have multiple embedding chunks
- * - Search returns the max similarity across all chunks per document
- * - This ensures that matching any part of a document ranks it highly
+ * By default, MaxSim ranks each paper by its best eligible passage.
+ * With returnAllChunks, passages rank individually and a paper can appear
+ * more than once. In both cases topK limits the ranked rows.
  */
 
 import { Logger, nativeLog } from '../utils/logger';
@@ -95,7 +94,7 @@ export interface SearchOptions {
   minSimilarity?: number;
   libraryId?: number;
   excludeItemIds?: number[];
-  returnAllChunks?: boolean;  // If true, return all matching chunks instead of MaxSim aggregation
+  returnAllChunks?: boolean;  // Rank passages individually before applying topK
   /**
    * Pre-computed, L2-normalized query vector. Lets a caller that already
    * embedded the query (hybrid search, which reuses it to back-fill its keyword
@@ -192,7 +191,7 @@ export class SearchEngine {
 
   /**
    * Search for papers similar to a query string
-   * Uses MaxSim aggregation: returns max similarity across all chunks per document
+   * Filter passages before scoring, then rank papers (MaxSim) or individual passages.
    */
   async search(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
     return trackSearch(() => this.searchInternal(query, options));
@@ -590,15 +589,11 @@ export class SearchEngine {
   }
 
   /**
-   * Score a specific set of items against an already-embedded query, returning
-   * each item's closest chunk (MaxSim). No threshold is applied: the caller
-   * decides what to do with a low score, and an item missing from the result
-   * means it has no chunks under the active model at all.
-   *
-   * This exists for hybrid search's keyword leg, whose hits arrive with no
-   * vector attached (issue #44). It reads the same in-memory embedding cache
-   * the semantic leg used, so it costs a dot product per chunk of the requested
-   * items and touches neither the model nor the database.
+   * Choose a passage for each keyword-only hit with active-model vectors.
+   * Reuse the query vector without another inference or similarity cutoff.
+   * With terms, read matching text from SQLite for the requested items and
+   * prefer the most distinct terms. Cosine breaks ties and decides alone
+   * when no term matches.
    */
   async scoreItems(
     queryEmbedding: Float32Array,
