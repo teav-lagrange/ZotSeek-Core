@@ -9,7 +9,9 @@ import { getActiveModelId } from '../src/core/model-registry';
 import { waitForLibraryItems } from '../src/utils/library-items';
 
 async function fixture() {
-  const { store, zotero: z } = await openTestStore({ 'zotseek.excludeTag': 'omit', 'zotseek.indexNotes': true });
+  const { store, db, zotero: z } = await openTestStore({ 'zotseek.excludeTag': 'omit', 'zotseek.indexNotes': true });
+  db.exec('CREATE TABLE main.items(itemID INTEGER PRIMARY KEY, libraryID INTEGER, itemTypeID INTEGER)');
+  z.ItemTypes = { getID: (type: string) => type === 'book' ? 2 : 1 };
   const calls: number[] = [];
   const ready = new Set<number>();
   const libraries = [1, 4, 8].map(libraryID => ({

@@ -11,7 +11,7 @@ const options = { topK: 3, minSimilarity: -1, returnAllChunks: false };
 const yieldToUI = async () => {};
 
 function fixture(dim: number, fault?: 'read' | 'write') {
-  const z = installZoteroStub();
+  const z = installZoteroStub({ 'zotseek.excludeBooks': false });
   z.Promise = { delay: yieldToUI };
   const vector = (score: number) => {
     const v = new Float32Array(dim);
@@ -78,6 +78,18 @@ for (const dim of [768, 1024]) {
   });
 }
 
+test('book exclusion runs before both SIMD and JavaScript select the top candidate', async () => {
+  const { z, engine } = fixture(768);
+  z.prefs.set('zotseek.excludeBooks', true);
+  z.ItemTypes = { getID: (type: string) => type === 'book' ? 2 : 1 };
+  z.DB = { columnQueryAsync: async () => [3, 1, 2] };
+  for (const enabled of [true, false]) {
+    z.prefs.set('zotseek.simd.enabled', enabled);
+    const rows = await engine.search('q', { minSimilarity: .5, topK: 1 });
+    assert.deepEqual(rows.map(r => r.itemPk), [1024]);
+  }
+});
+
 test('invalid dimensions, mixed blocks and a missing WebAssembly runtime use JavaScript', async () => {
   const { engine, rows, vector } = fixture(768);
   const shortlist = (sources: Float32Array[]) => simdShortlist(sources, rows, options, false, yieldToUI);
@@ -122,6 +134,7 @@ test('a write while reading excerpts cannot return matches from an older revisio
 
 test('an index failure is distinct from an empty result in semantic and hybrid mode', async () => {
   const { z, engine } = fixture(768, 'read');
+  z.Libraries.getAll = () => [{ libraryType: 'user', libraryID: 1 }];
   z.Search = class { addCondition() {} async search() { return []; } };
   const { HybridSearchEngine } = await import('../src/core/hybrid-search');
   const hybrid = new HybridSearchEngine(engine);

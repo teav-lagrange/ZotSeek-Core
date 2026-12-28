@@ -244,7 +244,10 @@ function resolveLibraryId(libraryKey: string | undefined): number | undefined {
   throw new Error(`search: library_key must be "user" or "group:<groupID>", got "${libraryKey}"`);
 }
 
-export async function runSearchTool(args: SearchToolArgs): Promise<{ results: ToolResultItem[] }> {
+export async function runSearchTool(
+  args: SearchToolArgs,
+  service: Pick<typeof searchService, 'searchQueries' | 'searchPreferences'> = searchService,
+): Promise<{ results: ToolResultItem[] }> {
   if (!args || typeof args.query !== 'string' || !args.query.trim()) {
     throw new Error('search: "query" is required and must be a non-empty string');
   }
@@ -252,9 +255,9 @@ export async function runSearchTool(args: SearchToolArgs): Promise<{ results: To
   const mode: SearchMode = args.mode && VALID_MODES.includes(args.mode) ? args.mode : 'hybrid';
   const returnAllChunks = args.granularity === 'passages';
   const minSimilarity = args.min_similarity === undefined ? undefined
-    : clampFloat(args.min_similarity, 0, 1, searchService.searchPreferences().minSimilarity);
+    : clampFloat(args.min_similarity, 0, 1, service.searchPreferences().minSimilarity);
   const libraryId = resolveLibraryId(args.library_key);
-  const { raw: results } = await searchService.searchQueries([args.query.trim()], {
+  const { raw: results } = await service.searchQueries([args.query.trim()], {
     mode, finalTopK, returnAllChunks, libraryId,
     ...(minSimilarity === undefined ? {} : { minSimilarity }),
   });

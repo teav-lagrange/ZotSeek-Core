@@ -600,7 +600,13 @@ export class ZotSeekDialogVTable {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.lastQuery = '';
+      this.rawResults = [];
+      this.displayedResults = [];
+      if (!this.window || this.window.closed) return;
+      this.setFindPagesEnabled(false);
+      this.setSaveCollectionButtonEnabled(false);
       this.setStatus(getString('search-failed', { error: message }));
+      await this.resultsTable?.clear();
       this.logger.error('Search failed:', error);
     } finally {
       this.isSearching = false;

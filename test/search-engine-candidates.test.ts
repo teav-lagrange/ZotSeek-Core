@@ -5,11 +5,13 @@
  * by that passage.
  */
 
-import './helpers/zotero-stub'; // must come first
+import { installZoteroStub } from './helpers/zotero-stub'; // must come first
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SearchEngine } from '../src/core/search-engine';
 import { getActiveModelId } from '../src/core/model-registry';
+
+installZoteroStub({ 'zotseek.excludeBooks': false });
 
 /** A unit vector whose similarity to the query [1, 0] is `score`. */
 const scoring = (score: number) => new Float32Array([score, Math.sqrt(1 - score * score)]);

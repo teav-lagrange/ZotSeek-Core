@@ -1,5 +1,6 @@
 import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult } from './hybrid-search';
+import { excludeBooks } from './search-scope';
 import { withSearchAccess } from './search-activity';
 import { getActiveModelId } from './model-registry';
 
@@ -9,7 +10,6 @@ export interface QueryOptions extends HybridSearchOptions {
   autoAdjustWeights?: boolean;
   operator?: 'and' | 'or';
   andFormula?: 'min' | 'average' | 'product';
-  excludeItemId?: number;
 }
 
 /** Rank evidence within one input box. An excerpt back-filled for a literal
@@ -87,6 +87,7 @@ function searchPreferences() {
   return {
     topK: typeof top === 'number' && top > 0 ? Math.floor(top) : 20,
     minSimilarity: typeof pct === 'number' && pct >= 0 && pct <= 100 ? pct / 100 : 0.3,
+    excludeBooks: excludeBooks(),
     autoAdjustWeights: read('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights') !== false,
   };
 }
@@ -101,7 +102,7 @@ export function createSearchService(
     // Copy input before yielding. A dialog can change or close during a search.
     const inputs = [...queries];
     const defaults = searchPreferences();
-    const { autoAdjustWeights, operator, andFormula, excludeItemId, ...opts } = {
+    const { autoAdjustWeights, operator, andFormula, ...opts } = {
       mode: 'hybrid' as const, finalTopK: defaults.topK, minSimilarity: defaults.minSimilarity,
       autoAdjustWeights: defaults.autoAdjustWeights, ...options,
     };
@@ -118,7 +119,7 @@ export function createSearchService(
           : hybrid.search(query, perQuery)
       ));
       const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
-      const raw = excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== excludeItemId);
+      const raw = opts.excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== opts.excludeItemId);
       return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };
     });
   }

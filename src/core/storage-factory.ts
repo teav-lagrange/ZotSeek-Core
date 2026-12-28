@@ -37,6 +37,7 @@ export interface IVectorStore {
   needsReindexByIdentity(libraryKey: string, itemKey: string, contentHash: string, modelId?: string): Promise<boolean>;
   getChunkCountByIdentity(libraryKey: string, itemKey: string): Promise<number>;
   getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>>;
+  getIndexedLibraryKeys(keys: string[]): Promise<Set<string>>;
   getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>>;
   getIndexStatusByIdentity(identities: Array<{libraryKey: string; itemKey: string}>): Promise<Map<string, ItemIndexStatus>>;
   getByLibraryKey(libraryKey: string): Promise<PaperEmbedding[]>;

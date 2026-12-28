@@ -2053,6 +2053,26 @@ export class VectorStoreSQLite {
     return rows;
   }
 
+  /** Keyword scope is independent of the selected model. Stop at the first
+   * covered item per requested library, ignoring unindexed item shells. */
+  async getIndexedLibraryKeys(keys: string[]): Promise<Set<string>> {
+    const covered = new Set<string>();
+    if (!keys.length) return covered;
+    await this.ensureInit();
+    for (let i = 0; i < keys.length; i += 200) {
+      const batch = keys.slice(i, i + 200);
+      const rows = await Zotero.DB.columnQueryAsync(
+        `WITH wanted(key) AS (VALUES ${batch.map(() => '(?)').join(',')})
+         SELECT key FROM wanted WHERE EXISTS (
+           SELECT 1 FROM ${DB_NAME}.items i
+           JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk
+           WHERE i.library_key = wanted.key
+         )`, batch);
+      for (const key of rows) covered.add(key);
+    }
+    return covered;
+  }
+
   /** Coverage lookup for callers that only need the active model's keys. */
   async getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>> {
     return this.readCoverage(identities, getActiveModelId());

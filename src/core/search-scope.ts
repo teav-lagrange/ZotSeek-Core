@@ -1,0 +1,77 @@
+import type { CandidateFilter, SearchEngine } from './search-engine';
+import type { HybridSearchOptions } from './hybrid-search';
+import { ZoteroAPI } from '../utils/zotero-api';
+import { waitForLibraryItems } from '../utils/library-items';
+
+declare const Zotero: any;
+const api = new ZoteroAPI();
+
+export function excludeBooks(): boolean {
+  return Zotero.Prefs.get('zotseek.excludeBooks', true) ?? true;
+}
+
+/** Resolve a collection before either branch runs. Never broaden a missing
+ * collection or a conflicting pair of filters to the entire library. */
+export async function collectionLibrary(collectionId: number, libraryId?: number): Promise<number | null> {
+  const collection = await Zotero.Collections.getAsync(collectionId);
+  if (!collection || (libraryId !== undefined && collection.libraryID !== libraryId)) return null;
+  return collection.libraryID;
+}
+
+/** Query live Zotero types without loading the objects for every indexed
+ * item. Re-read per request so type changes cannot leave a stale filter. */
+export async function excludedItems(libraryId?: number, ids: number[] = []): Promise<Set<number>> {
+  const excluded = new Set(ids);
+  if (!excludeBooks()) return excluded;
+  const params = [Zotero.ItemTypes.getID('book')];
+  let sql = 'SELECT itemID FROM main.items WHERE itemTypeID = ?';
+  if (libraryId !== undefined) {
+    sql += ' AND libraryID = ?';
+    params.push(libraryId);
+  }
+  for (const id of await Zotero.DB.columnQueryAsync(sql, params)) excluded.add(id);
+  return excluded;
+}
+
+/** The dialog and HTTP adapters need a local item for navigation. */
+export async function eligibleCandidates(opts: HybridSearchOptions): Promise<CandidateFilter> {
+  let members: Set<number> | undefined;
+  if (opts.collectionId !== undefined) {
+    const items = await api.getCollectionItems(opts.collectionId, opts.libraryId);
+    members = new Set(items.map(item => item.id));
+  }
+  return ({ itemId }) => itemId !== undefined && itemId > 0 && itemId !== opts.excludeItemId
+    && (!members || members.has(itemId));
+}
+
+/** Preserve personal keyword search on an empty index. Only include groups
+ * present both in Zotero and in the index, unless explicitly requested. */
+async function keywordLibraries(engine: SearchEngine, libraryId?: number): Promise<number[]> {
+  if (libraryId !== undefined) return [libraryId];
+  const libraries = api.getAllLibraries();
+  const keys = libraries.filter(lib => lib.libraryType === 'group' && lib.groupID)
+    .map(lib => 'group:' + lib.groupID);
+  const covered = keys.length ? await engine.getIndexedLibraryKeys(keys) : new Set<string>();
+  return libraries.filter(lib => lib.libraryType === 'user' || covered.has('group:' + lib.groupID))
+    .map(lib => lib.libraryID);
+}
+
+/** Native quick search runs in one library at a time. Return child matches
+ * too, so notes, annotations and PDF text can be credited to their owner. */
+export async function* keywordMatches(
+  engine: SearchEngine, query: string, opts: HybridSearchOptions
+): AsyncGenerator<number[]> {
+  const ids = await keywordLibraries(engine, opts.libraryId);
+  for (const id of ids) {
+    await waitForLibraryItems([id]);
+    const search = new Zotero.Search();
+    search.libraryID = id;
+    if (opts.collectionId !== undefined) {
+      search.addCondition('collectionID', 'is', String(opts.collectionId));
+      search.addCondition('includeParentsAndChildren', 'true');
+      search.addCondition('recursive', 'true');
+    }
+    search.addCondition('quicksearch-everything', 'contains', query);
+    yield await search.search();
+  }
+}

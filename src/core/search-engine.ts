@@ -16,6 +16,7 @@ import { itemDate, itemTitle } from '../utils/item-metadata';
 import { waitForLibraryItems } from '../utils/library-items';
 import { getActiveModelId } from './model-registry';
 import { bestChunkPerItem, ChunkMatch, countMatchingTerms } from './keyword-backfill';
+import { excludedItems } from './search-scope';
 import { trackSearch } from './search-activity';
 import { simdShortlist } from './similarity-simd';
 import { SearchIndexError, type CachedEmbedding } from './embedding-cache';
@@ -182,6 +183,11 @@ export class SearchEngine {
     return this.store;
   }
 
+  /** Resolve keyword scope without starting inference or loading vectors. */
+  getIndexedLibraryKeys(keys: string[]): Promise<Set<string>> {
+    return trackSearch(() => this.getStore().getIndexedLibraryKeys(keys));
+  }
+
   /**
    * Search for papers similar to a query string
    * Uses MaxSim aggregation: returns max similarity across all chunks per document
@@ -212,12 +218,12 @@ export class SearchEngine {
 
     const queryFloat32 = opts.queryEmbedding ?? (await this.embedQueryNormalized(query));
 
+    const excludeSet = await excludedItems(opts.libraryId, opts.excludeItemIds);
     let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
     const revision = indexRevision();
 
     // Filter out excluded items (by resolved local itemId; orphans are never excluded here)
-    if (opts.excludeItemIds && opts.excludeItemIds.length > 0) {
-      const excludeSet = new Set(opts.excludeItemIds);
+    if (excludeSet.size) {
       embeddings = embeddings.filter(
         e => e.itemId === undefined || e.itemId < 0 || !excludeSet.has(e.itemId)
       );
@@ -341,7 +347,7 @@ export class SearchEngine {
 
     // Filter out the source paper by identity (covers both orphan and live cases)
     // and any excluded itemIds.
-    const excludeSet = new Set(excludeItemIds);
+    const excludeSet = await excludedItems(opts.libraryId, excludeItemIds);
     embeddings = embeddings.filter(e => {
       if (e.libraryKey === libraryKey && e.itemKey === itemKey) return false;
       if (e.itemId !== undefined && e.itemId >= 0 && excludeSet.has(e.itemId)) return false;
