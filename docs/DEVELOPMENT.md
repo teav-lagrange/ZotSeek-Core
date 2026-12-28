@@ -2,6 +2,17 @@
 
 Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.md). The manifests target Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
 
+## Local API reference
+
+Edit [openapi.yaml](../api/openapi.yaml) for wire formats, examples and tools.
+Each GET operation with `x-mcp` defines a tool. Its query parameters map to
+`x-mcp-name` in the generated MCP input schema. The POST operation describes
+JSON-RPC and declares the supported protocol versions. Edit
+[the guide template](../api/mcp-guide.md) for setup and usage guidance.
+Run `npm run docs:generate` and commit the resulting references and tool definitions.
+`npm run docs:check` validates the specification, checks examples and compares
+generated files without writing. The in-process JavaScript API has its own guide.
+
 ## Build and test
 
 Use Node.js 22.13 or newer for the SQLite tests. Install Git LFS for the bundled ONNX model. To build the current development branch, run the following commands.
@@ -21,6 +32,10 @@ npm run build:dev
 The production plugin is in `build/`. Only `build-dev/` includes the self-test runner. Use a disposable Zotero 11 profile and synthetic data for [runtime checks](#runtime-boundaries).
 
 After a production build, `npm run package:xpi` packages the current version at the repository root. See the [release procedure](../CONTRIBUTING.md#releases-and-urgent-fixes) before changing any version numbers.
+
+## Localization
+
+The Fluent resources under `locale/` provide menu labels and UI messages for `en-US`, `fr-FR` and `zh-CN`. Use Zotero’s own terminology in translations. Run `npm test -- localization` to check message IDs, attributes and variables. Packaging checks that all six files are present.
 
 ## Bundled model
 
@@ -48,7 +63,7 @@ const notes = await runner.runSelfTest('task-50-note-identity');
 return { schema, notes };
 ```
 
-- [Schema diagnostic](../src/dev/suites/task-37b-schema-v9.ts) keeps its historical name. It compares the stored version with [`SCHEMA_VERSION`](../src/core/vector-store-sqlite.ts) and checks the per-model columns introduced in v9 and the nullable note and PDF keys. The [migration tests](../test/sqlite-migrations.test.ts) check v9 separately by interrupting the next upgrade and reopening the file.
+- [Schema diagnostic](../src/dev/suites/task-37b-schema-v9.ts) retains its runner ID. It checks Core ownership, the [current version](../src/core/index-schema.ts), model columns and nullable source keys. The [migration tests](../test/sqlite-migrations.test.ts) exercise v10 snapshot import, rejection, rollback and restart.
 - [Note identity](../src/dev/suites/task-50-note-identity.ts) runs the same checks before writing, reading and removing a temporary note passage. It stops before writing if the schema checks fail or the probe key is already in use.
 
 Run both suites on an empty index and on a copy of a populated index upgraded from v10. Repeat after restarting Zotero. Check that each report has passes, no failures or skips and an empty `newErrorsInLog`. Verify that the original items and passages are unchanged. Never edit `schema_version` to make a diagnostic pass.
@@ -467,7 +482,7 @@ records from `storage-types.ts` and source labels from `text-source-type.ts`
 with `import type`. This keeps extraction, cache and search modules independent
 of the SQLite implementation.
 
-The store attaches `zotseek.sqlite` to Zotero's database connection. Resolve
+The store attaches `zotseek-core.sqlite` to Zotero's database connection. Resolve
 local item IDs to stable library and item keys before persisting a reference.
 A single item can have passages and coverage for several models. Maintenance
 must keep `items`, `item_models` and `chunks` consistent. Use the indexing

@@ -1,16 +1,10 @@
 /**
  * MCP (Model Context Protocol) endpoint over Zotero's local HTTP server.
  *
- * Implements the minimal stateless subset of the Streamable HTTP transport:
- * JSON-RPC 2.0 over POST, plain application/json responses, no SSE (GET and
- * DELETE get the 405 the spec requires), no sessions (no Mcp-Session-Id — permitted by the MCP spec and deliberate:
- * Zotero's DB connection can recycle mid-session, so the less state the
- * better; see CLAUDE.md pitfall #11).
- *
- * Connect with: claude mcp add --transport http --scope user zotseek http://localhost:23119/zotseek/mcp
- *
- * Module-level functions + plain-constructor endpoint (pitfall #6).
+ * Stateless JSON-RPC over POST. Tools and supported revisions are generated
+ * from api/openapi.yaml. GET and DELETE return 405.
  */
+import contract from './mcp-contract.json';
 import {
   runSearchTool,
   runFindSimilarTool,
@@ -22,97 +16,8 @@ declare const Zotero: any;
 
 export const MCP_PATH = '/zotseek/mcp';
 
-// Newest MCP revision this server knows; echoed back when the client
-// requests an unknown/invalid version.
-const LATEST_PROTOCOL_VERSION = '2025-06-18';
-
-// Protocol revisions this server will echo back verbatim. A client asking
-// for anything outside this set is answered with LATEST_PROTOCOL_VERSION.
-const SUPPORTED_PROTOCOL_VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18'];
-
-const TOOL_DEFINITIONS = [
-  {
-    name: 'search',
-    description:
-      'Search Zotero by meaning, keywords or both. Returns ranked results with text ' +
-      'excerpts and page numbers where available. Use links.select for the item. ' +
-      'Only use links.openPdf when supplied for a specific PDF page or annotation. ' +
-      'A page flagged pageIsEstimate is approximate. If your client does not render zotero:// ' +
-      'URIs as clickable links, use links.selectHttp / links.openPdfHttp ' +
-      'instead (same action via a local HTTP launcher). Results can contain full passages. ' +
-      'Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. ' +
-      'Read source to see which engines found the item. A keyword hit can receive a semanticScore later.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: 'Natural-language search query' },
-        max_results: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
-        mode: {
-          type: 'string',
-          enum: ['hybrid', 'semantic', 'keyword'],
-          default: 'hybrid',
-          description:
-            'hybrid combines semantic and keyword ranks using ZotSeek preferences. ' +
-            'semantic uses embeddings only. keyword uses Zotero keyword search only.',
-        },
-        min_similarity: {
-          type: 'number',
-          minimum: 0,
-          maximum: 1,
-          description:
-            'Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. ' +
-            'Keyword hits can still appear below this threshold.',
-        },
-        granularity: {
-          type: 'string',
-          enum: ['papers', 'passages'],
-          default: 'papers',
-          description:
-            'papers ranks items. passages can return multiple passages per item up to max_results.',
-        },
-        library_key: {
-          type: 'string',
-          description:
-            "'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. " +
-            'By default semantic search uses the active model. Keyword search covers My Library ' +
-            'and accessible groups with index data under any model.',
-        },
-      },
-      required: ['query'],
-    },
-  },
-  {
-    name: 'find_similar',
-    description:
-      'Find papers similar to a known library item, using its stored ' +
-      'embeddings. Returns one row per paper with cosine at least 0.3 and no excerpt. ' +
-      'Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        item_key: {
-          type: 'string',
-          description: '8-character Zotero item key of the source paper (must be indexed)',
-        },
-        library_key: {
-          type: 'string',
-          default: 'user',
-          description: "Source library ('user' or 'group:<groupID>'). Results can come from other libraries.",
-        },
-        max_results: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
-      },
-      required: ['item_key'],
-    },
-  },
-  {
-    name: 'index_status',
-    description:
-      'Report paper and passage counts, active-model coverage and last indexing time. ' +
-      'Ready means at least one paper is covered by the active model. ' +
-      'Check coverage for completeness and modelLoaded for pipeline state.',
-    inputSchema: { type: 'object', properties: {} },
-  },
-];
+const { tools: TOOL_DEFINITIONS, versions: SUPPORTED_PROTOCOL_VERSIONS } = contract;
+const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];
 
 // Zotero's _generateResponse() takes either a Content-Type string or an
 // object of headers as the second element.

@@ -47,12 +47,14 @@ async function loadResultMetadata(rows: SearchResult[]): Promise<void> {
   }
 }
 
-function indexRevision(): number {
-  return Zotero.zotseekIndexGeneration?.value ?? 0;
+function indexRevision() {
+  return { model: getActiveModelId(), generation: Zotero.zotseekIndexGeneration?.value ?? 0 };
 }
 
-function checkRevision(revision: number): void {
-  if (revision !== indexRevision()) throw new SearchIndexError('Index changed during search. Please retry.');
+function checkRevision(revision: ReturnType<typeof indexRevision>): void {
+  const current = indexRevision();
+  if (revision.model !== current.model) throw new SearchIndexError('Model changed during search. Please retry.');
+  if (revision.generation !== current.generation) throw new SearchIndexError('Index changed during search. Please retry.');
 }
 
 type Candidate = CachedEmbedding & { libraryId?: number };
@@ -256,7 +258,7 @@ export class SearchEngine {
     // deliberately keep chunk_text out of the in-memory embedding cache to avoid
     // bloating RAM on large libraries.
     checkRevision(revision);
-    await this.populateChunkText(topResults);
+    await this.populateChunkText(topResults, revision.model);
     await loadResultMetadata(topResults);
     checkRevision(revision);
 
@@ -572,7 +574,11 @@ export class SearchEngine {
     }
 
     // Use embedQuery for search queries (applies search_query: prefix)
-    const { embedding } = await this.pipeline.embedQuery(query);
+    const requested = getActiveModelId();
+    const { embedding, modelId } = await this.pipeline.embedQuery(query);
+    if (modelId !== requested || modelId !== getActiveModelId()) {
+      throw new SearchIndexError('Unexpected query model. Please retry.');
+    }
 
     const vector = new Float32Array(embedding);
     let norm = 0;
@@ -615,7 +621,7 @@ export class SearchEngine {
     const revision = indexRevision();
     const candidates = embeddings.filter(e => e.itemId !== undefined && wanted.has(e.itemId));
 
-    const termHits = await this.countTermHits(candidates, options.terms);
+    const termHits = await this.countTermHits(candidates, revision.model, options.terms);
 
     checkRevision(revision);
     return bestChunkPerItem(queryEmbedding, candidates, wanted, { termHits });
@@ -632,6 +638,7 @@ export class SearchEngine {
    */
   private async countTermHits(
     candidates: Array<{ itemPk: number }>,
+    modelId: string,
     terms?: string[]
   ): Promise<Map<string, number> | undefined> {
     if (!terms || terms.length === 0 || candidates.length === 0) return undefined;
@@ -644,7 +651,7 @@ export class SearchEngine {
 
     let texts: Map<string, string>;
     try {
-      texts = await store.getChunkTextsContaining(itemPks, terms);
+      texts = await store.getChunkTextsContaining(itemPks, terms, modelId);
     } catch (e) {
       this.logger.debug(`countTermHits failed (non-fatal): ${e}`);
       return undefined;
@@ -663,13 +670,13 @@ export class SearchEngine {
    * cannot serve them yields an empty map rather than failing the search.
    */
   async fetchChunkTexts(
-    pairs: Array<{ itemPk: number; chunkIndex: number }>
+    pairs: Array<{ itemPk: number; chunkIndex: number }>, modelId = getActiveModelId(),
   ): Promise<Map<string, string>> {
     if (pairs.length === 0) return new Map();
     const store = this.getStore();
     if (typeof store.getChunkTexts !== 'function') return new Map();
     try {
-      return await trackSearch(() => store.getChunkTexts(pairs));
+      return await trackSearch(() => store.getChunkTexts(pairs, modelId));
     } catch (e) {
       this.logger.debug(`fetchChunkTexts failed (non-fatal): ${e}`);
       return new Map();
@@ -681,7 +688,7 @@ export class SearchEngine {
    * chunk's text from the store. Best-effort: failures leave chunkText
    * undefined (the UI simply shows no snippet for that row).
    */
-  private async populateChunkText(results: SearchResult[]): Promise<void> {
+  private async populateChunkText(results: SearchResult[], modelId: string): Promise<void> {
     if (results.length === 0) return;
 
     const store = this.getStore();
@@ -693,7 +700,7 @@ export class SearchEngine {
     if (pairs.length === 0) return;
 
     try {
-      const texts = await store.getChunkTexts(pairs);
+      const texts = await store.getChunkTexts(pairs, modelId);
       for (const r of results) {
         if (r.matchedChunkIndex === undefined) continue;
         const text = texts.get(`${r.itemPk}:${r.matchedChunkIndex}`);

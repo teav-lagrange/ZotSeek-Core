@@ -27,6 +27,7 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   chromeHandle = aomStartup.registerChrome(manifestURI, [
     ["content", "zotseek", rootURI + "content/"],
     ["locale", "zotseek", "en-US", rootURI + "locale/en-US/"],
+    ["locale", "zotseek", "fr-FR", rootURI + "locale/fr-FR/"],
     ["locale", "zotseek", "zh-CN", rootURI + "locale/zh-CN/"],
   ]);
   Zotero.debug("[ZotSeek Bootstrap] Chrome content and locale registered");
@@ -125,15 +126,8 @@ async function uninstall(data, reason) {
   // Clear credentials and history even if the data directory is unavailable.
   clearZotSeekPreferences();
   try {
-    const dbPath = PathUtils.join(Zotero.DataDirectory.dir, "zotseek.sqlite");
-    try {
-      await Zotero.DB?.queryAsync("DETACH DATABASE zotseek");
-    } catch {
-      // Shutdown may already have detached the index.
-    }
-    for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-      await IOUtils.remove(dbPath + suffix, { ignoreAbsent: true });
-    }
+    // The build includes the same ownership checks used when opening the index.
+    await ZotSeekIndex.removeOwnedIndex();
   } catch (error) {
     Zotero.logError(error);
   }

@@ -62,11 +62,11 @@ test('mismatch warning requires an indexed item and a different mode', async () 
   const z = installZoteroStub({ 'zotseek.indexingMode': 'full' });
   const stats = { indexedPapers: 1, totalChunks: 3, indexedWithMode: getString('pref-abstractOnly') };
   z.ZotSeek = { getStats: async () => stats };
-  const { window, elements } = pane('indexmode-warning', 'warning-current-mode');
+  const { window, elements } = pane('indexmode-warning', 'warning-description');
   const maintenance = new MaintenancePreferences(window, logger);
   await maintenance.loadStatsAndCheckMismatch();
   assert.equal(elements['indexmode-warning'].style.display, 'block');
-  assert.equal(elements['warning-current-mode'].textContent, getString('pref-fullPaper'));
+  assert.equal(elements['warning-description'].textContent, getString('pref-indexModeMismatchDesc', { indexedMode: getString('pref-abstractOnly'), currentMode: getString('pref-fullPaper') }));
   stats.indexedWithMode = 'Full Paper';
   await maintenance.loadStatsAndCheckMismatch();
   assert.equal(elements['indexmode-warning'].style.display, 'none');
@@ -125,7 +125,7 @@ test('the password field is available before discovery and stays usable after a 
     return Response.json({data: path === '/v1/models' ? [{ id:'fixture/model' }] : [{embedding:[0,1]}]});
   });
   await command('test');
-  assert.match(el('status').textContent, /401.*API key/);
+  assert.equal(el('status').textContent, getString('server-auth', { status: 401 }));
   assert.equal(el('add').disabled, true);
   edit('apiKey', 'synthetic-token');
   await command('test');
@@ -159,7 +159,7 @@ test('public discovery needs no key and changing credentials invalidates the pro
   edit('url', 'https://example.invalid');
   edit('apiKey', 'synthetic-token');
   await command('test');
-  assert.match(el('status').textContent, /127.0.0.1/);
+  assert.match(el('status').textContent, /127\.0\.0\.1/);
   assert.deepEqual(headers, [null,null]);
 });
 

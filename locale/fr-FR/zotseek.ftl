@@ -1,0 +1,513 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+## Context menu items
+
+zotseek-menu-findRelated = Rechercher des documents en rapport
+
+## Toolbar
+
+zotseek-toolbar-openZotSeek = Ouvrir ZotSeek
+zotseek-toolbar-findSimilar = Rechercher des documents similaires
+
+## Preference pane
+
+zotseek-pref-title = ZotSeek
+zotseek-pref-indexStatistics = Statistiques de l’index
+zotseek-pref-papersIndexed = Documents indexés
+zotseek-pref-totalChunks = Nombre de passages
+zotseek-pref-storageUsed = Espace utilisé
+zotseek-pref-model = Modèle
+zotseek-pref-avg = Moyenne
+zotseek-pref-chunksPerPaper = passages par document
+zotseek-pref-lastIndexed = Dernière indexation
+zotseek-pref-refreshStats =
+    .label = Actualiser les statistiques
+zotseek-pref-compactDatabase =
+    .label = Compacter la base de données
+zotseek-pref-reclaimMiB =
+    .label = Compacter la base de données (gain estimé de { $size } Mio)
+zotseek-pref-reclaimGiB =
+    .label = Compacter la base de données (gain estimé de { $size } Gio)
+zotseek-indexing-skippedRemoved = Documents supprimés ignorés : { $count }
+zotseek-pref-autoCompact =
+    .label = Compacter automatiquement la base lorsque Zotero est inactif
+zotseek-pref-autoCompactDesc = Le compactage ne démarre que si le gain d’espace est suffisant et qu’aucune indexation n’est en cours.
+zotseek-pref-indexModeMismatch = Changement du mode d’indexation
+zotseek-pref-indexModeMismatchDesc = Mode utilisé pour créer l’index : { $indexedMode }. Mode actuel : { $currentMode }.
+zotseek-pref-indexModeMismatchAction = Cliquez sur « Reconstruire l’index » pour appliquer le nouveau mode à toutes les bibliothèques sélectionnées.
+zotseek-pref-indexingMode = Mode d’indexation
+zotseek-pref-abstractOnly = Résumé uniquement
+zotseek-pref-abstractOnlyMenu =
+    .label = Résumé uniquement (plus rapide)
+zotseek-pref-abstractSpeed = Rapide · Environ un passage par document
+zotseek-pref-abstractDesc = Indexe le titre et le résumé pour faciliter la recherche par sujet.
+zotseek-pref-fullPaper = Document intégral
+zotseek-pref-fullPaperMenu =
+    .label = Document intégral (plus complet)
+zotseek-pref-fullSpeed = Complet · Environ un à deux passages par page
+zotseek-pref-fullDesc = Indexe le contenu des documents et conserve les numéros de page des PDF lorsqu’ils sont disponibles.
+zotseek-pref-indexNotes =
+    .label = Indexer aussi les notes filles
+zotseek-pref-indexNotesDesc = Ajoute le texte des notes rattachées aux documents lors des prochaines indexations. Pour les documents déjà indexés, faites un clic droit et choisissez ZotSeek → Ajouter les notes aux documents déjà indexés. Si vous décochez cette option, les notes déjà indexées restent accessibles.
+zotseek-pref-mcpServer = Accès des agents d’IA
+zotseek-pref-mcpServerLabel =
+    .label = Autoriser les agents d’IA à rechercher dans ma bibliothèque (serveur MCP local)
+zotseek-pref-mcpServerDesc = Les applications locales peuvent lire les résultats, y compris les passages complets. Les clients connectés peuvent les transmettre à des services externes.
+zotseek-pref-mcpServerUrl = Commande de connexion
+zotseek-pref-mcpServerWarning = Le port HTTP de Zotero est indisponible. Si le serveur HTTP est désactivé, choisissez « Activer et redémarrer » dans Paramètres → Avancés. L’API de la bibliothèque peut rester désactivée.
+zotseek-pref-autoIndexing = Indexation automatique
+zotseek-pref-autoIndexLabel =
+    .label = Indexer automatiquement les nouveaux documents
+zotseek-pref-autoIndexDesc = Les nouveaux documents accompagnés d’un PDF sont indexés en arrière-plan lorsqu’ils sont ajoutés aux bibliothèques sélectionnées.
+zotseek-pref-delayLabel = Délai avant l’indexation
+zotseek-pref-seconds = secondes
+zotseek-pref-delayDesc = Délai d’attente après le dernier ajout de document avant de lancer l’indexation automatique.
+zotseek-pref-noteDelayLabel = Délai avant la réindexation d’une note modifiée
+zotseek-pref-noteDelayDesc = Délai d’attente après la dernière modification d’une note avant de réindexer le document parent.
+zotseek-pref-indexScope = Bibliothèques à indexer
+zotseek-pref-indexScopeUser =
+ .label = Ma bibliothèque
+zotseek-pref-indexScopeAll =
+ .label = Toutes les bibliothèques
+zotseek-pref-indexScopeDesc = Sélectionnez les bibliothèques à inclure dans les mises à jour et l’indexation automatique.
+zotseek-pref-searchSettings = Paramètres de recherche
+zotseek-pref-resultsToShow = Nombre de résultats
+zotseek-pref-resultsToShowDesc = Nombre de résultats à afficher (de 5 à 100)
+zotseek-pref-minSimilarity = Similarité minimale
+zotseek-pref-minSimilarityDesc = % — Filtre les résultats de la recherche sémantique (de 0 à 100). Les résultats par mots-clés ne sont pas soumis à ce seuil.
+zotseek-pref-advancedSettings = Paramètres avancés
+zotseek-pref-maxTokens = Nombre maximal de jetons par passage
+zotseek-pref-maxTokensDesc = Taille maximale d’un passage (de 200 à 8 000 jetons)
+zotseek-pref-maxChunks = Nombre maximal de passages par document
+zotseek-pref-maxChunksDesc = Limite pour les documents longs (de 1 à 200)
+zotseek-pref-excludeBooks =
+    .label = Exclure les livres de l’indexation et de la recherche
+zotseek-pref-excludeBooksDesc = Masque les livres déjà indexés. Décochez cette option pour les inclure de nouveau dans les résultats.
+zotseek-pref-excludeTag = Marqueur d’exclusion
+zotseek-pref-excludeTagDesc = Ignore les documents portant ce marqueur lors de l’indexation. Les passages déjà indexés restent accessibles. Laissez ce champ vide pour désactiver l’exclusion.
+zotseek-pref-actions = Actions
+zotseek-pref-updateIndex =
+    .label = Mettre à jour l’index
+zotseek-pref-recommended = ✓ Recommandé
+zotseek-pref-updateIndexDesc = Ajoute les documents manquants et met à jour les titres et résumés modifiés ainsi que les notes si leur indexation est activée.
+zotseek-pref-rebuildIndex =
+    .label = Reconstruire l’index
+zotseek-pref-rebuildIndexDesc = Vide l’index de toutes les bibliothèques pour tous les modèles, puis indexe les documents admissibles des bibliothèques sélectionnées avec le modèle actif.
+zotseek-pref-clearIndex =
+    .label = Vider l’index
+zotseek-pref-destructive = ⚠ Irréversible
+zotseek-pref-clearIndexDesc = Supprime tous les vecteurs de la base de données. Vous devrez ensuite réindexer votre bibliothèque.
+zotseek-pref-about = À propos
+zotseek-pref-githubRepo =
+    .value = Dépôt GitHub
+zotseek-pref-modelLine = Modèle : { $model }
+zotseek-pref-avgLine = Moyenne : { $avg } passages par document
+zotseek-pref-lastIndexedLine = Dernière indexation : { $date }
+zotseek-pref-compacted = Base de données compactée
+zotseek-pref-compactionFailed = Échec du compactage
+zotseek-pref-healthHeader = État de la base de données
+zotseek-pref-healthOrphans = Vecteurs sans document associé : { $count }
+zotseek-pref-healthOrphansDesc = Ces vecteurs ne correspondent à aucun document de votre bibliothèque actuelle. Leur suppression libère de l’espace et ne peut pas être annulée.
+zotseek-pref-healthPurgeOrphans =
+    .label = Supprimer les vecteurs orphelins
+zotseek-pref-healthPurgeConfirmTitle = Supprimer les vecteurs sans document associé
+zotseek-pref-healthPurgeConfirmMsg = Les vecteurs dont les documents sont introuvables dans votre bibliothèque Zotero seront définitivement supprimés. Continuer ?
+zotseek-pref-healthPurgeDoneTitle = Vecteurs orphelins supprimés
+zotseek-pref-healthPurgeDoneMsg = Entrées orphelines supprimées : { $count }.
+zotseek-pref-healthPurgeFailedTitle = Échec de la suppression
+
+## Search dialog
+
+zotseek-search-search =
+    .value = Rechercher
+zotseek-search-placeholder =
+    .placeholder = Saisissez votre requête pour lancer la recherche…
+zotseek-search-historyClear = Effacer l’historique de recherche
+zotseek-search-historyCleared = Historique de recherche effacé
+zotseek-search-addQuery =
+    .label = +
+    .tooltiptext = Ajouter une requête à combiner avec ET ou OU
+zotseek-search-searchBtn =
+    .label = Rechercher
+zotseek-search-and =
+    .label = ET
+zotseek-search-or =
+    .label = OU
+zotseek-search-using =
+    .value = selon
+zotseek-search-minimum =
+    .label = Minimum
+zotseek-search-product =
+    .label = Produit
+zotseek-search-average =
+    .label = Moyenne
+zotseek-search-andDesc =
+    .value = — les résultats doivent correspondre aux deux requêtes
+zotseek-search-query2 =
+    .value = Requête 2
+zotseek-search-query3 =
+    .value = Requête 3
+zotseek-search-query4 =
+    .value = Requête 4
+zotseek-search-enterQuery = Saisissez la requête { $n }…
+zotseek-search-removeQuery =
+    .label = ✕
+    .tooltiptext = Supprimer cette requête
+zotseek-search-mode =
+    .value = Mode
+zotseek-search-modeHybrid =
+    .label = 🔗 Hybride (recommandé)
+zotseek-search-modeSemantic =
+    .label = 🧠 Sémantique uniquement
+zotseek-search-modeKeyword =
+    .label = 🔤 Mots-clés uniquement
+zotseek-search-modeDesc =
+    .value = Type de correspondance : 🔗 les deux recherches · 🧠 sens · 🔤 mots-clés
+zotseek-search-results =
+    .value = Résultats
+zotseek-search-bySection = Par section
+zotseek-search-byLocation = Par emplacement (passages distincts)
+zotseek-search-settings =
+    .label = ⚙ Paramètres
+    .tooltiptext = Ouvrir les paramètres de ZotSeek
+zotseek-search-openSelected =
+    .label = Ouvrir la sélection
+zotseek-search-close =
+    .label = Fermer
+zotseek-search-initializing = Initialisation de la recherche…
+zotseek-search-hybrid = Hybride
+zotseek-search-semantic = Sémantique
+zotseek-search-keyword = Mots-clés
+zotseek-search-loadingModel = Chargement du modèle d’IA… Le premier chargement peut prendre un moment.
+zotseek-search-finding = Recherche en cours ({ $mode })…
+zotseek-search-findingMulti = Recherche en cours ({ $mode }, { $op })…
+zotseek-search-noItemsFound = Aucun document trouvé
+zotseek-search-showInLibrary = Afficher dans la bibliothèque
+zotseek-search-showItemsInLibrary = Afficher la sélection dans la bibliothèque ({ $count })
+zotseek-search-addToCollection = Ajouter à la collection
+zotseek-search-noCollections = Aucune collection
+zotseek-search-moreCollections = … et { $count } de plus
+zotseek-search-foundItems = Documents trouvés : { $count }
+zotseek-search-foundItemsFromMatches = Documents trouvés : { $count } pour { $matches } correspondances
+zotseek-search-foundItemsQuery = Documents trouvés : { $count } ({ $query })
+zotseek-search-searching = Recherche en cours…
+zotseek-search-searchLabel = Rechercher
+zotseek-search-searchingMoment = Lancement imminent de la recherche…
+zotseek-search-failed = Échec de la recherche — { $error }
+zotseek-search-noItemsMatchingAll = Aucun document ne correspond à toutes les requêtes
+zotseek-search-matchBoth = — les résultats doivent correspondre aux deux requêtes
+zotseek-search-matchAll = — les résultats doivent correspondre à toutes les requêtes
+zotseek-search-matchAny = — les résultats peuvent correspondre à l’une des requêtes
+
+## Results table columns
+
+zotseek-column-match = Pertinence
+zotseek-column-title = Titre
+zotseek-column-authors = Auteurs
+zotseek-column-year = Année
+zotseek-column-location = Emplacement
+zotseek-column-section = Section
+
+## Source labels
+
+zotseek-source-abstract = Résumé
+zotseek-source-fulltext = Texte intégral
+zotseek-source-title = Titre
+zotseek-source-methods = Méthodes
+zotseek-source-results = Résultats
+zotseek-source-content = Contenu
+zotseek-source-note = Note
+zotseek-source-annotation = Annotation
+zotseek-search-hybrid-menuitem =
+    .label = 🔗 Hybride (recommandé)
+zotseek-search-semantic-menuitem =
+    .label = 🧠 Sémantique uniquement
+zotseek-search-keyword-menuitem =
+    .label = 🔤 Mots-clés uniquement
+
+## Similar documents dialog
+
+zotseek-similar-title =
+    .title = Rechercher des documents similaires
+zotseek-similar-similarTo = Documents similaires à { " " }
+zotseek-similar-loading = Chargement…
+zotseek-similar-openSelected =
+    .label = Ouvrir la sélection
+zotseek-similar-close =
+    .label = Fermer
+zotseek-similar-initFailed = Échec de l’initialisation — { $error }
+zotseek-similar-noSource = Aucun document source sélectionné
+zotseek-similar-finding = Recherche de documents similaires…
+zotseek-similar-loadingModel = Chargement du modèle d’IA…
+zotseek-similar-searching = Recherche en cours…
+zotseek-similar-noResults = Aucun document similaire trouvé
+zotseek-similar-found = Documents similaires trouvés : { $count }
+zotseek-similar-searchFailed = Échec de la recherche — { $error }
+
+## Indexing progress
+
+zotseek-indexing-title = Indexation ZotSeek
+zotseek-indexing-clearTitle = Vidage de l’index ZotSeek
+zotseek-indexing-clearConfirmTitle = Vider l’index ZotSeek
+zotseek-indexing-clearConfirmMsg = Tous les vecteurs enregistrés seront supprimés. Vous devrez réindexer votre bibliothèque.
+
+    Continuer ?
+zotseek-indexing-initStorage = Initialisation du stockage…
+zotseek-indexing-deletingAll = Suppression de tous les vecteurs…
+zotseek-indexing-clearedSuccess = L’index a été vidé.
+zotseek-indexing-clearedMsg = L’index a été vidé.
+
+    Vous pouvez à présent réindexer votre bibliothèque.
+zotseek-indexing-rebuildTitle = Reconstruire l’index ZotSeek
+zotseek-indexing-rebuildConfirmTitle = Reconstruire l’index ZotSeek
+zotseek-indexing-rebuildConfirmMsg = La reconstruction vide l’index de toutes les bibliothèques pour tous les modèles. Vous devrez ensuite confirmer les bibliothèques à indexer.
+
+    Continuer ?
+zotseek-indexing-rebuildScope = Vider tout l’index, puis réindexer uniquement les documents admissibles dans { $scope } avec le modèle actif ? Une interruption après le vidage peut laisser l’index incomplet.
+zotseek-indexing-rebuildingTitle = Reconstruction de l’index ZotSeek
+zotseek-indexing-clearingExisting = Vidage de l’index actuel…
+zotseek-indexing-existingCleared = Index actuel vidé
+zotseek-indexing-loading = Chargement…
+zotseek-indexing-alreadyInProgress = Une indexation est déjà en cours…
+zotseek-indexing-selectItems = Sélectionnez les documents à indexer.
+zotseek-indexing-selectCollection = Sélectionnez d’abord une collection.
+
+    Cliquez sur une collection dans le panneau de gauche.
+zotseek-indexing-emptyCollection = La collection « { $name } » ne contient aucun document à indexer.
+zotseek-indexing-emptyCollections = Les { $count } collections sélectionnées ne contiennent aucun document à indexer.
+zotseek-indexing-updateTitle = ZotSeek – Mettre à jour l’index de la bibliothèque
+zotseek-indexing-updateConfirmMsg = Les nouveaux documents seront indexés dans { $scope }. Les titres et résumés modifiés seront mis à jour ainsi que les notes si leur indexation est activée.
+zotseek-indexing-scopeUser = votre bibliothèque personnelle
+zotseek-indexing-scopeAll = toutes vos bibliothèques (personnelle et de groupe)
+
+zotseek-resume-title = ZotSeek – Reprendre l’indexation
+zotseek-resume-message = Une indexation a été interrompue. Documents restant à traiter dans { $scope } : { $count }. Reprendre maintenant ?
+zotseek-resume-scopeLibrary = vos bibliothèques
+zotseek-resume-scopeUserLibrary = votre bibliothèque personnelle
+zotseek-resume-scopeCollection = la collection « { $name } »
+zotseek-resume-scopeCollections = les { $count } collections sélectionnées
+zotseek-resume-scopeNotes = les documents indexés comportant des notes
+
+zotseek-notesBackfill-disabled = L’option « Indexer aussi les notes filles » est désactivée.
+
+    Activez-la dans Paramètres → ZotSeek, puis relancez cette opération.
+zotseek-notesBackfill-scanning = Recherche des documents indexés comportant des notes…
+zotseek-notesBackfill-none = Aucun document déjà indexé ne comporte de note à ajouter. Les notes des nouveaux documents seront prises en compte lors de la mise à jour de l’index.
+zotseek-notesBackfill-title = ZotSeek – Ajouter les notes aux documents déjà indexés
+zotseek-notesBackfill-confirmMsg = Documents indexés dont certaines notes ne figurent pas encore dans l’index : { $count }.
+
+    ZotSeek indexera les notes et réutilisera le reste du contenu. L’opération est plus rapide qu’une réindexation complète, mais la relecture des PDF peut prendre plusieurs minutes.
+
+    Continuer ?
+
+zotseek-repair-title = ZotSeek – Vérifier et réparer l’index
+zotseek-repair-confirmMsg = ZotSeek relira les documents indexés avec le modèle actif ({ $count }) et corrigera uniquement les entrées incomplètes ou obsolètes.
+
+    Chaque document conserve son mode d’indexation et ses notes déjà indexées. Les documents inchangés sont conservés et les vecteurs des passages inchangés sont réutilisés.
+
+    Durée estimée : { $hours ->
+        [0] { $minutes } min
+       *[other] { $hours } h
+    }, davantage sur un ordinateur plus lent. La vérification s’effectue en arrière-plan. Vous pouvez la suspendre, l’annuler ou quitter Zotero et la reprendre au prochain démarrage. Continuer ?
+zotseek-repair-none = Aucun document n’a encore été indexé avec le modèle actif. Il n’y a rien à vérifier.
+zotseek-repair-starting = Préparation de la vérification…
+zotseek-repair-checking = Vérification du document { $current } sur { $total }
+zotseek-repair-complete = Index vérifié
+zotseek-repair-summaryChecked = { $checked } { $checked ->
+    [one] document vérifié
+   *[other] documents vérifiés
+} · Réparations : { $repaired }
+zotseek-repair-summaryReasons = Textes modifiés : { $changed } · Passages manquants : { $missing } · Liens vers des notes : { $notes }
+zotseek-repair-summaryChunks = { $embedded } { $embedded ->
+    [one] passage vectorisé
+   *[other] passages vectorisés
+} · Vecteurs réutilisés : { $reused }
+zotseek-repair-summarySkipped = { $count } { $count ->
+    [one] document ignoré
+   *[other] documents ignorés
+} (suppression, erreur de lecture ou fichier absent de cet ordinateur)
+zotseek-repair-summaryRetry = { $retry ->
+    [one] La vectorisation d’un passage a échoué pour un document. ZotSeek réessaiera lors de la prochaine indexation.
+   *[other] La vectorisation d’un passage a échoué pour { $retry } documents. ZotSeek réessaiera lors de la prochaine indexation.
+}
+zotseek-repair-cancelled = Vérification de l’index annulée
+zotseek-repair-modelChanged = Le modèle a changé. La vérification s’est arrêtée. Relancez-la depuis le menu.
+zotseek-repair-failed = Échec de la vérification de l’index — { $error }
+zotseek-repair-offer-title = ZotSeek – Vérifier votre index
+zotseek-repair-offer-message = Cette version de ZotSeek peut rétablir les passages manquants, corriger les liens des notes qui ouvrent le document parent et récupérer du texte omis par les versions précédentes.
+
+    ZotSeek relira les documents indexés avec le modèle actif ({ $count }) et corrigera uniquement les entrées concernées. Durée estimée : { $hours ->
+        [0] { $minutes } min
+       *[other] { $hours } h
+    }, davantage sur un ordinateur plus lent. La vérification s’effectue en arrière-plan. Vous pouvez la suspendre, l’annuler ou quitter Zotero et la reprendre au prochain démarrage.
+
+    Vous pouvez aussi la lancer plus tard depuis le menu ZotSeek → Vérifier et réparer l’index.
+zotseek-repair-offer-checkNow = Vérifier maintenant
+zotseek-repair-offer-later = Plus tard
+zotseek-repair-resumeMessage = La vérification et la réparation de l’index ont été interrompues. Vérifier de nouveau les documents indexés ({ $count }) ?
+
+    Les documents déjà réparés seront conservés en l’état.
+zotseek-indexing-noItemsSelected = Aucun document sélectionné
+zotseek-indexing-removedItems = Documents retirés de l’index pour l’ensemble des modèles : { $count }.
+zotseek-indexing-notInIndex = Aucun des documents sélectionnés ne figurait dans l’index.
+zotseek-indexing-removeFailed = Échec du retrait de l’index
+zotseek-indexing-mode = Mode d’indexation : { $mode }
+zotseek-indexing-checking = Recherche des documents déjà indexés…
+zotseek-indexing-skippedExcluded = Documents exclus ou indisponibles ignorés : { $count }
+zotseek-indexing-skippedIndexed = Documents inchangés ignorés : { $count }
+zotseek-indexing-nothingToIndex = Aucune modification détectée parmi les documents vérifiés.
+zotseek-indexing-loadingModel = Chargement du modèle d’IA (Transformers.js)…
+zotseek-indexing-modelLoaded = Modèle d’IA chargé
+zotseek-indexing-batchExtracting = Lot { $current }/{ $total } – Extraction du texte…
+zotseek-indexing-batchEmbedding = Lot { $current }/{ $total } – Génération des vecteurs…
+zotseek-indexing-batchEmbeddingChunks = Lot { $current }/{ $total } – Vectorisation des passages
+zotseek-indexing-chunksFailed = ⚠ Passages ignorés : { $count } ({ $items }). ZotSeek réessaiera lors de la prochaine indexation.
+zotseek-indexing-extractionFailed = ⚠ Documents illisibles : { $count } ({ $items })
+zotseek-indexing-batchSaving = Lot { $current }/{ $total } – Enregistrement du point de reprise…
+zotseek-indexing-checkpoint = ✓ Point de reprise { $current }/{ $total } – Documents : { $items } · Passages enregistrés : { $chunks }
+zotseek-indexing-complete = Indexation terminée
+zotseek-indexing-completeNew = Documents indexés ou mis à jour : { $count }
+zotseek-indexing-completeChunks = Nombre de passages : { $count }
+zotseek-indexing-completeAvg = Nombre moyen de passages par document : { $avg }
+zotseek-indexing-completeDuration = Durée : { $duration }
+zotseek-indexing-completeNoContent = Documents sans contenu exploitable : { $count }.
+zotseek-indexing-retainedPdfs = Documents dont le texte PDF est indisponible : { $count }. Les passages précédents ont été conservés. Vérifiez les fichiers et réessayez.
+zotseek-indexing-completeUnchanged = Documents inchangés ignorés : { $count }
+zotseek-indexing-completeFailed = Documents illisibles : { $count }. Consultez le journal de débogage pour en savoir plus.
+zotseek-indexing-completeTruncated = Documents partiellement indexés : { $count }. Pour inclure davantage de passages, augmentez le nombre maximal de passages par document, puis lancez « Vérifier et réparer l’index ».
+zotseek-indexing-completeWarnings = Indexation terminée avec des avertissements. Consultez les détails ci-dessous.
+zotseek-indexing-completeSuccess = Indexation terminée avec succès
+zotseek-indexing-cancelled = Indexation annulée
+zotseek-indexing-failed = Échec de l’indexation — { $error }
+zotseek-indexing-progressTitle = ZotSeek
+zotseek-indexing-progressItem = Indexation de « { $title } »
+zotseek-indexing-progressLoadingModel = Chargement du modèle…
+zotseek-indexing-allExcluded = Aucun document à indexer.
+zotseek-indexing-extracting = Extraction…
+zotseek-indexing-noContent = ✗ Aucun contenu trouvé
+zotseek-indexing-alreadyUpToDate = ✓ Déjà à jour
+zotseek-indexing-embedding = Vectorisation en cours ({ $current }/{ $total })…
+zotseek-indexing-saving = Enregistrement…
+zotseek-indexing-chunksIndexed = ✓ Passages indexés : { $count }
+zotseek-indexing-chunksIndexedWithFailed = ⚠ Passages indexés : { $count } · Échecs : { $failed }
+
+## Export to Collection (issue #28)
+
+
+zotseek-export-saveAsCollection =
+    .label = Enregistrer les résultats dans une collection
+zotseek-export-addToCollectionNew =
+    .label = Nouvelle collection…
+zotseek-export-dialogTitle =
+    .title = Enregistrer les résultats dans une collection
+zotseek-export-nameLabel =
+    .value = Nom de la collection
+zotseek-export-libraryLabel =
+    .value = Bibliothèque
+zotseek-export-ok =
+    .label = Enregistrer
+zotseek-export-cancel =
+    .label = Annuler
+zotseek-export-itemcountSimple = Documents : { $count } → { $destination }
+zotseek-export-itemcountFiltered = Documents : { $kept } sur { $total } → { $destination } ({ $reasons })
+zotseek-export-reasonOtherLibrary = Autres bibliothèques : { $count }
+zotseek-export-reasonDeleted = Supprimés : { $count }
+zotseek-export-itemcountEmpty = Aucun document à ajouter.
+zotseek-export-statusExported = Documents ajoutés à « { $name } » : { $count }.
+zotseek-export-statusExportedSkipped = Documents ajoutés à « { $name } » : { $count } · Ignorés : { $skipped }.
+zotseek-export-statusFailed = Échec de l’enregistrement des résultats dans une collection.
+
+## Preference group headers
+
+zotseek-prefs-group-status = État
+zotseek-prefs-group-models = Modèles
+zotseek-prefs-group-indexing = Indexation
+zotseek-prefs-group-search = Recherche
+zotseek-prefs-group-maintenance = Intégrations et maintenance
+zotseek-prefs-exclusions = Exclusions
+
+## Model section headers (fallbacks existed in XHTML only; adds the missing ftl entries)
+
+zotseek-pref-embeddingModelTitle = Modèle de vectorisation
+zotseek-pref-manageModelsTitle = Gérer les modèles téléchargés
+
+zotseek-progress-pause = Suspendre
+zotseek-progress-resume = Reprendre
+zotseek-progress-cancel = Annuler
+zotseek-progress-close = Fermer
+zotseek-progress-paused = En pause
+zotseek-progress-eta = Temps restant
+zotseek-progress-starting = Démarrage…
+
+## Model and server controls
+
+zotseek-server-title = Serveur d’inférence local
+zotseek-server-intro = Utilisez un modèle de vectorisation hébergé par LM Studio, Ollama, llama.cpp ou vLLM sur cet ordinateur, via une API compatible avec OpenAI. Seules les connexions locales sont autorisées.
+zotseek-server-url =
+    .value = URL du serveur
+zotseek-server-test =
+    .label = Tester la connexion
+zotseek-server-secret = Clé d’API (facultative)
+zotseek-server-model =
+    .value = Modèle
+zotseek-server-add =
+    .label = Ajouter le modèle
+zotseek-server-queryPrefix = Préfixe de requête
+zotseek-server-docPrefix = Préfixe de document
+zotseek-server-prefixHint = Pour les familles de modèles connues comme Nomic et E5, ces champs sont remplis automatiquement. Sinon, laissez-les vides sauf indication contraire dans la fiche du modèle.
+zotseek-server-connecting = Connexion en cours…
+zotseek-server-available = Connexion établie. Choisissez un modèle à tester parmi les { $count } proposés.
+zotseek-server-empty = Connexion établie. Chargez d’abord un modèle sur le serveur.
+zotseek-server-choose = Choisissez un modèle…
+zotseek-server-auth = HTTP { $status }. Vérifiez la clé d’API et testez de nouveau la connexion.
+zotseek-server-testing = Test de { $name }…
+zotseek-server-noVector = Le modèle { $name } n’a renvoyé aucun vecteur.
+zotseek-server-tested = { $name } ({ $dims } dimensions). Vérifiez les préfixes et cliquez sur « Ajouter le modèle ».
+zotseek-server-chat = Ce modèle semble destiné au dialogue. La qualité de recherche risque d’être faible.
+zotseek-server-added = Modèle ajouté. Sélectionnez-le dans le menu « Modèle de vectorisation ».
+zotseek-action-error = Échec de l’opération — { $error }
+zotseek-model-download = Télécharger le modèle
+zotseek-model-downloadPrompt = Télécharger { $model } depuis huggingface.co (environ { $size } Mo) ? Aucune donnée de votre bibliothèque ne sera envoyée.
+zotseek-model-downloadStart = Téléchargement de { $model }…
+zotseek-model-downloadFile = Téléchargement de { $model }, fichier { $done } sur { $total }
+zotseek-model-fill = Indexer les documents restants
+zotseek-model-fillPrompt = Ce modèle couvre { $covered } documents sur { $total }. Indexer les documents restants ({ $missing }) en arrière-plan ? Vous pouvez continuer à utiliser Zotero.
+zotseek-model-startFailed = Impossible de démarrer l’indexation. Rouvrez les paramètres et réessayez.
+zotseek-model-bundled = Intégré
+zotseek-model-downloaded = Téléchargé
+zotseek-model-downloadSize = À télécharger · { $size } Mo
+zotseek-model-multilingual = Multilingue
+zotseek-model-empty = Aucun document indexé pour le moment.
+zotseek-model-coverage = Documents indexés couverts par le modèle actif : { $covered } sur { $total }.
+zotseek-model-busy = Indexation en arrière-plan…
+zotseek-model-left = Indexer les documents restants ({ $count })
+zotseek-model-stats = Documents : { $items } · Passages : { $chunks } · { $mb } Mo
+zotseek-model-remove = Supprimer
+zotseek-model-removeTitle = Supprimer le modèle
+zotseek-model-keepBuiltIn = Le modèle intégré ne peut pas être supprimé.
+zotseek-model-keepActive = Sélectionnez un autre modèle avant de supprimer celui-ci.
+zotseek-model-removeServer = Supprimer { $model } et ses vecteurs de ZotSeek ? Le serveur restera inchangé.
+zotseek-model-removeLocal = Supprimer les fichiers et les vecteurs indexés du modèle { $model } ?
+zotseek-model-removeHint = La suppression d’un modèle téléchargé efface également ses vecteurs. Le modèle intégré et le modèle actif sont protégés.
+zotseek-model-covered = Ce modèle couvre tous les documents de l’index.
+zotseek-model-server = Serveur · { $url }
+zotseek-model-lookup = Recherche des documents…
+zotseek-indexing-clearFailed = Impossible de vider l’index — { $error }
+zotseek-indexing-missing = Document non indexé
+zotseek-indexing-offer = Indexer « { $title } » maintenant ?
+zotseek-indexing-batchItem = Lot { $current }/{ $total } — { $title }
+zotseek-indexing-compacted = Taille après compactage : { $after } Mio au lieu de { $before } Mio. Gain de { $saved } Mio.
+zotseek-search-andOperator = ET
+zotseek-search-orOperator = OU
+zotseek-search-notLocal = Ce document ne figure pas dans votre bibliothèque Zotero locale.
+zotseek-search-selectedCount = Documents sélectionnés dans la bibliothèque — { $count }
+zotseek-search-missingCount = Documents absents de la bibliothèque locale — { $count }
+zotseek-search-openFailed = Impossible d’ouvrir ce document dans Zotero.
+zotseek-search-dialogFailed = Impossible d’ouvrir la fenêtre de recherche.
+zotseek-search-addFailed = Impossible d’ajouter les documents à la collection.
+zotseek-export-results = Résultats ZotSeek
+zotseek-export-similarResults = Documents similaires trouvés avec ZotSeek
+zotseek-export-similarTitle = Documents similaires à « { $title } » trouvés avec ZotSeek
+zotseek-server-failed = Échec de la connexion

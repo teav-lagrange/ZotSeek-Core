@@ -27,7 +27,6 @@ pref("extensions.zotero.zotseek.excludeBooks", true);
 
 // Hybrid search settings
 // Combines semantic search with Zotero's keyword search using Reciprocal Rank Fusion
-pref("extensions.zotero.zotseek.hybridSearch.enabled", true);
 // Search mode: "hybrid", "semantic", or "keyword"
 pref("extensions.zotero.zotseek.hybridSearch.mode", "hybrid");
 // Semantic weight (0-100): 50 = equal weight, higher = more semantic, lower = more keyword

@@ -247,7 +247,7 @@ function install(ctx) {
     }
   }
 
-  // Trailing newline is required: Zotero reads the file as a single path line.
+  // Write one path per line. Zotero 11 also accepts a path without a final newline.
   fs.writeFileSync(proxyFile, `${buildDir}\n`, 'utf8');
 
   console.log(`Plugin:  ${id}`);

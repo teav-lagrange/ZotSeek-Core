@@ -163,9 +163,10 @@ export class IndexingEngine {
     const targets: any[] = [];
     const identities: Array<{ libraryKey: string; itemKey: string }> = [];
     const seen = new Set<number>();
-    let excluded = 0;
+    let excluded = 0, removed = 0;
     for (const item of items) {
-      if (!item || item.deleted || hasExcludeTag(item)) { excluded++; continue; }
+      if (!item || item.deleted) { removed++; continue; }
+      if (hasExcludeTag(item)) { excluded++; continue; }
       const identity = identityFromItem(item);
       if (!identity || seen.has(item.id)) continue;
       seen.add(item.id);
@@ -174,9 +175,9 @@ export class IndexingEngine {
     }
     if (kind === 'bulk') {
       const changes = await selectManualChanges(store, targets, identities, checkpoint);
-      return { ...changes, excluded, unchanged: targets.length - changes.targets.length };
+      return { ...changes, removed, excluded, unchanged: targets.length - changes.targets.length };
     }
-    return { targets, excluded, updates: undefined, unchanged: 0 };
+    return { targets, removed, excluded, updates: undefined, unchanged: 0 };
   }
 
   async missingCoverage(store: IVectorStore, modelId: string) {
@@ -231,9 +232,8 @@ export class IndexingEngine {
         stats.unchanged += filtered.unchanged;
         stats.retainedPdfs += filtered.retainedPdfs;
       }
-      if (!extracted.length) continue;
-
       await checkpoint();
+      if (!extracted.length) continue;
       options.onEmbedding?.(batch, extracted.reduce((n, item) => n + item.chunks.length, 0));
       for (const item of extracted) {
         if (item.wasTruncated) {

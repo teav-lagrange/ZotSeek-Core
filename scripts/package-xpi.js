@@ -53,6 +53,9 @@ async function createXpi(rootDir, version) {
     'bootstrap.js', 'prefs.js', 'content/scripts/index.js',
     'content/scripts/embedding-worker.js', 'content/scripts/search-dialog-vtable.js',
     'content/scripts/similar-documents-dialog.js', 'content/scripts/collection-export-dialog.js',
+    ...['en-US', 'fr-FR', 'zh-CN'].flatMap(locale => [
+      `locale/${locale}/zotseek.ftl`, `locale/${locale}/zotseek-menu.ftl`,
+    ]),
     'content/wasm/ort-wasm-simd-threaded.jsep.mjs', 'content/wasm/ort-wasm-simd-threaded.jsep.wasm',
   ]) {
     const info = await stat(join(buildDir, name));

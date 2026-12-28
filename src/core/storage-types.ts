@@ -60,7 +60,7 @@ export interface PaperEmbedding {
   // the stable 8-char Zotero key, never a local item ID, so the database stays
   // copyable between machines.
   noteKey?: string;
-  /** Stable PDF key, only for passages read page by page (schema v11). */
+  /** Stable PDF key, only for passages read page by page. */
   attachmentKey?: string;
 
   // Per-item indexing status (v7) — same value across all chunks of an item.

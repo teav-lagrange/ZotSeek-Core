@@ -39,10 +39,10 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
     - [Switching Models](#switching-models)
     - [Server-Backed Embeddings](#server-backed-embeddings)
 10. [Database Schema](#database-schema)
-    - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
-    - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
-    - [Note Identity (Schema v10)](#note-identity-schema-v10)
-    - [PDF Sources (Schema v11)](#pdf-sources-schema-v11)
+    - [Stable Identity](#stable-identity)
+    - [Per-Model Embeddings](#per-model-embeddings)
+    - [Note Identity](#note-identity)
+    - [PDF Sources](#pdf-sources)
 11. [Query Analysis](#query-analysis)
     - [Resolving Keyword Matches to Papers](#resolving-keyword-matches-to-papers)
     - [Keyword Scoring](#keyword-scoring)
@@ -76,6 +76,11 @@ can start without loading a model. A dialog can reuse its last displayed
 results only while its query, settings, model and index generation still match.
 HTTP callers retain their own result limit and response schema.
 
+Passage numbers are local to one item and embedding model. Scoring and excerpt
+lookups use the same model. A change during a semantic or hybrid request
+requires a retry. Similar-document results deliberately omit excerpts.
+Coverage counts only committed per-model entries, even during a partial pass.
+
 The dialog invalidates the previous request as soon as the active inputs change.
 It waits 500 ms after typing. Explicit searches and reader selections skip the
 delay. While the service is busy, the dialog keeps only the newest replacement.
@@ -101,7 +106,7 @@ limit. In passage view, fusion assigns keyword evidence to the semantic
 passages of the same item. Only items absent from the semantic branch need
 a separate keyword row and an excerpt lookup.
 
-`src/core/indexing-engine.ts` admits one writer at a time. It collects automatic
+`src/core/indexing-engine.ts` admits one writer at a time. Library rebuilds reserve the writer before either prompt. Refusing leaves the old index and pending scope intact. A failed compacting move reopens the original file before deferred cleanup. The writer collects automatic
 changes received while busy, resolves the latest items by ID and drops deleted
 items before replay. `process()` handles batches of up to ten items. Each
 batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or
@@ -119,11 +124,7 @@ New summary and note chunks use free slots. A collision rolls back the batch.
 The store resolves each inserted item by its unique library and item keys so
 an unrelated full-text write on the same connection cannot change its identity.
 
-The index starts at schema v11 for an empty file. Upgrades start at v7 and
-use the actual columns to determine the version. The v7 and v8 backups carry
-the source version. The v9 migration recreates both passage indexes in the
-same transaction as the table replacement. Earlier files require a new index.
-The plugin never imports or drops legacy tables in Zotero's own database.
+A new index starts at v33 with `schema_owner=zotseek-core`. [The schema guard](../src/core/index-schema.ts) checks ownership, version and columns. If no Core file exists, only a compatible v10 `zotseek.sqlite` can seed it. Core uses a SQLite snapshot, adds the nullable PDF key and stamps the copy in a transaction. The new file is published after validation. [Upgrade instructions](USER_GUIDE.md#back-up-or-upgrade-an-index) cover alpha-2 and other incompatible indexes.
 
 The bulk and automatic controllers in `src/ui/` translate engine events into
 progress messages. `src/core/indexing-resume.ts` validates the saved scope and
@@ -1362,15 +1363,15 @@ For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If a
 
 ## Database Schema
 
-ZotSeek stores embeddings in a separate SQLite database (`zotseek.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
+ZotSeek stores embeddings in a separate SQLite database (`zotseek-core.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
 
 - **`items`** — one row per indexed paper, keyed by an internal autoincrement `item_pk`, with its stable identity (`library_key`, `item_key`) and metadata (title, abstract).
 - **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and optional source keys (`note_key` or `attachment_key`).
 - **`item_models`** — one row per (item, model), holding that pairing's indexing status: timestamp, content hash, and truncation/coverage fields (`was_truncated`, `pages_indexed`, `pages_total`).
 
-The indexing status lives on `item_models` rather than `items` because it is inherently per-model; see [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9) below.
+See [Per-Model Embeddings](#per-model-embeddings) for the status fields used by each model.
 
-### Stable Identity (Schema v8)
+### Stable Identity
 
 ZotSeek identifies indexed items using a stable `(library_key, item_key)` pair, decoupled from Zotero's mutable local IDs:
 
@@ -1379,31 +1380,24 @@ ZotSeek identifies indexed items using a stable `(library_key, item_key)` pair, 
 
 Both identifiers are stable across all machines syncing the same library, and survive Zotero reinstalls, profile rebuilds, and database moves. The `items` table uses an internal autoincrement `item_pk` as the primary key referenced by `chunks`. Local `Zotero.Item.id` values are resolved at runtime via `identity-resolver.ts` and never stored.
 
-Migration from v7 to v8 resolves each row's identity using the stored `item_key` (which v7 already populated), so cross-machine database copies succeed even when local `item_id` values from the source machine no longer match the destination's local IDs.
 
-### Per-Model Embeddings (Schema v9)
+### Per-Model Embeddings
 
-Schema v9 extends the database to hold embeddings from multiple models simultaneously:
+The v33 index holds embeddings from multiple models simultaneously.
 
-**`chunks` table** — primary key promoted to `(item_pk, chunk_index, model_id)`. A given paragraph can now have one row per model, each with its own embedding vector. The search engine filters by the active `model_id` before computing cosine similarity, so results are always within a single model's embedding space.
+**`chunks` table** — primary key `(item_pk, chunk_index, model_id)`. A given paragraph can have one row per model, each with its own embedding vector. The search engine filters by the active `model_id` before computing cosine similarity, so results are always within a single model's embedding space.
 
 **`item_models` table** — records per-(item, model) indexing status:
 - `item_pk` (FK to `items`), `model_id` (composite PK together)
 - `indexed_at`, `content_hash`, `was_truncated`, `pages_indexed`, `pages_total`
 
-The per-item status columns (`was_truncated`, `pages_indexed`, `pages_total`) that were on the `items` table in v7/v8 are now on `item_models` because they are inherently per-(item, model): a paper may be fully indexed under one model but truncated under another if the chunk count varies. The `items` table loses these columns; queries check `item_models` for the active model.
+A paper may be fully indexed under one model and truncated under another. Read its status for the active model.
 
-**Migration v8 → v9:** existing `chunks` rows have `model_id` back-filled from the `items.model_id` column (which recorded the last model used to index that item). Rows from `items` that have per-item status columns are migrated into `item_models` for each item's recorded model. A backup is written to `zotseek.sqlite.v8.bak` before the migration starts.
+### Note Identity
 
-### Note Identity (Schema v10)
+`chunks.note_key` holds the stable Zotero key of the child note that supplied a note passage. It is `NULL` for other sources. At click time the plugin resolves the key in the parent item's library. Local IDs can differ between machines.
 
-Schema v10 adds a single nullable column, `chunks.note_key`, holding the stable 8-char Zotero key of the child note a `note` chunk was cut from. It is `NULL` for every other chunk.
-
-The **key** is stored rather than the note's local `Zotero.Item.id`, for the same reason v8 moved items off local IDs: local IDs differ between machines, and keeping them out of `zotseek.sqlite` is what lets the file be copied between installs. The key is resolved to a local ID at click time, via the parent item's library (a child note always lives in its parent's library).
-
-An existing column was deliberately not reused. `bbox` is TEXT and unused for note chunks, but it is documented as PDF bounding-box coordinates, and overloading it would mislead the next reader.
-
-### PDF Sources (Schema v11)
+### PDF Sources
 
 `chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
 Full Document extraction uses the first PDF with readable page text. Empty pages
@@ -1558,9 +1552,9 @@ Maximum: 1.00 (100%)
 | Preference | Default | Description |
 |------------|---------|-------------|
 | `hybridSearch.mode` | `"hybrid"` | `"hybrid"`, `"semantic"`, or `"keyword"` |
-| `hybridSearch.semanticWeightPercent` | `50` | Balance (0=keyword, 100=semantic) |
-| `hybridSearch.rrfK` | `60` | RRF constant (higher = more weight to top ranks) |
-| `hybridSearch.autoAdjustWeights` | `true` | Auto-adjust based on query analysis |
+| `hybridSearch.semanticWeightPercent` | `50` | Manual weight from 0 (keyword) to 100 (semantic) when auto-adjustment is off. |
+| `hybridSearch.rrfK` | `60` | Positive integer. Larger values reduce the relative advantage of higher ranks. |
+| `hybridSearch.autoAdjustWeights` | `true` | Adjust the weight for each query. An explicit request weight takes priority. |
 | `minSimilarityPercent` | `30` | Minimum similarity of semantic matches |
 
 ### Chunking Settings

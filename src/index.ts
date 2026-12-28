@@ -13,7 +13,6 @@ declare const Services: any;
 import { getVectorStore, IVectorStore } from './core/storage-factory';
 import { embeddingPipeline } from './core/embedding-pipeline';
 import { searchService } from './core/search-service';
-import type { SearchResult } from './core/search-engine';
 import { indexingEngine, PENDING_INDEX_SCOPE } from './core/indexing-engine';
 import { hasExcludeTag } from './core/index-settings';
 import { runIndexRepair } from './core/index-repair';
@@ -41,7 +40,7 @@ import {
 import { PluginLifecycle, type PluginInfo } from './plugin-lifecycle';
 import { getIndexStatistics, formatDuration, type IndexStatistics } from './core/index-statistics';
 import { checkAndOfferResume, type BulkScope } from './core/indexing-resume';
-import { runBulkIndex } from './ui/bulk-index-controller';
+import { runBulkIndex, runLibraryIndex } from './ui/bulk-index-controller';
 import { runAutoIndex } from './ui/auto-index-controller';
 import type { IndexingContext } from './ui/indexing-context';
 
@@ -384,6 +383,14 @@ class ZotSeekPlugin {
    * Public method to clear the index (called from preferences pane)
    */
   public async clearIndex(): Promise<void> {
+    if (this.indexing) {
+      this.showAlert(getString('indexing-alreadyInProgress'));
+      return;
+    }
+    return indexingEngine.maintain(() => this.confirmAndClear());
+  }
+
+  private async confirmAndClear(): Promise<void> {
     const Z = getZotero();
 
     const confirmed = Services.prompt.confirm(
@@ -405,7 +412,7 @@ class ZotSeekPlugin {
 
       if (this.vectorStore) {
         progressWindow.updateProgress(getString('indexing-deletingAll'), 50);
-        await indexingEngine.clear(this.vectorStore);
+        await this.vectorStore.clear();
         invalidateItems();
 
         progressWindow.complete(getString('indexing-clearedSuccess'));
@@ -418,8 +425,8 @@ class ZotSeekPlugin {
       }
     } catch (error: any) {
       this.logger.error(`Failed to clear index: ${error}`);
-      progressWindow.error(`Failed to clear index: ${error.message || error}`, true);
-      this.showAlert(`Failed to clear index: ${error.message || error}`);
+      progressWindow.error(getString('indexing-clearFailed', { error: error.message || String(error) }), true);
+      this.showAlert(getString('indexing-clearFailed', { error: error.message || String(error) }));
     }
   }
 
@@ -437,17 +444,6 @@ class ZotSeekPlugin {
    * in the confirmed scope are then indexed for the active model.
    */
   public async rebuildIndex(): Promise<void> {
-    const Z = getZotero();
-
-    const confirmed = Services.prompt.confirm(
-      Z?.getMainWindow(),
-      getString('indexing-rebuildConfirmTitle'),
-      getString('indexing-rebuildConfirmMsg')
-    );
-
-    if (!confirmed) return;
-
-    // Resolve the scope and load the model before clearing any data.
     await this.onIndexLibrary(true);
   }
 
@@ -492,7 +488,7 @@ class ZotSeekPlugin {
     const beforeMB = (result.beforeBytes / (1024 * 1024)).toFixed(1);
     const afterMB = (result.afterBytes / (1024 * 1024)).toFixed(1);
     const savedMB = ((result.beforeBytes - result.afterBytes) / (1024 * 1024)).toFixed(1);
-    return `Compacted: ${beforeMB} MB -> ${afterMB} MB (saved ${savedMB} MB)`;
+    return getString('indexing-compacted', { before: Number(beforeMB), after: Number(afterMB), saved: Number(savedMB) });
   }
 
   /**
@@ -593,13 +589,20 @@ class ZotSeekPlugin {
    */
 
   private async onIndexLibrary(rebuild = false): Promise<void> {
-    if (this.indexing) {
-      this.showAlert(getString('indexing-alreadyInProgress'));
-      return;
+    try {
+      const result = await runLibraryIndex(this.indexingContext, () => this.confirmLibrary(rebuild), rebuild);
+      if (result.status === 'busy') this.showAlert(getString('indexing-alreadyInProgress'));
+    } catch (error: any) {
+      this.showAlert(getString('indexing-failed', { error: error?.message || String(error) }));
     }
+  }
 
+  private async confirmLibrary(rebuild: boolean) {
     const Z = getZotero();
     if (!Z) return;
+    if (rebuild && !Services.prompt.confirm(
+      Z.getMainWindow(), getString('indexing-rebuildConfirmTitle'), getString('indexing-rebuildConfirmMsg')
+    )) return;
 
     const scope = this.getIndexScope();
     const userLibraryID = Z.Libraries.userLibraryID;
@@ -633,7 +636,7 @@ class ZotSeekPlugin {
 
     if (!confirmed) return;
 
-    await this.indexItems(items, bulkScope, rebuild);
+    return { items, scope: bulkScope };
   }
 
   /**
@@ -704,6 +707,10 @@ class ZotSeekPlugin {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
+    return indexingEngine.run(() => this.confirmAndRepair());
+  }
+
+  private async confirmAndRepair(): Promise<void> {
     const Z = getZotero();
     if (!Z) return;
     await this.ensureStoreReady();
@@ -721,7 +728,7 @@ class ZotSeekPlugin {
       getString('repair-confirmMsg', { count, ...(await repairEstimateArgs(this.vectorStore, modelId, count)) })
     );
     if (!confirmed) return;
-    await this.runRepairWithProgress(modelId);
+    await this.repairItems(modelId);
   }
 
   /**
@@ -889,7 +896,7 @@ class ZotSeekPlugin {
     if (!Z) return;
 
     if (selectedItems.length === 0) {
-      this.showAlert('Please select an item first.');
+      this.showAlert(getString('indexing-noItemsSelected'));
       return;
     }
 
@@ -909,8 +916,8 @@ class ZotSeekPlugin {
       if (!isIndexed) {
         const indexNow = Services.prompt.confirm(
           Z.getMainWindow(),
-          'ZotSeek - Item Not Indexed',
-          `"${title}" is not indexed yet.\n\nWould you like to index it now?`
+          getString('indexing-missing'),
+          getString('indexing-offer', { title })
         );
 
         if (indexNow) {
@@ -926,42 +933,8 @@ class ZotSeekPlugin {
 
     } catch (error) {
       this.logger.error(`Find similar failed: ${error}`);
-      this.showAlert(`Search failed: ${error}`);
+      this.showAlert(getString('search-failed', { error: String(error) }));
     }
-  }
-
-  /**
-   * Display search results in a dialog
-   */
-  private showSearchResults(queryTitle: string, results: SearchResult[]): void {
-    const Z = getZotero();
-    const win = Z?.getMainWindow();
-    if (!win) return;
-
-    const resultText = results.map((r, i) =>
-      `${i + 1}. [${Math.round(r.similarity * 100)}%] ${r.title}`
-    ).join('\n');
-
-    win.alert(
-      `Similar to: "${queryTitle}"\n\n` +
-      `Found ${results.length} similar papers:\n\n` +
-      resultText +
-      '\n\n(Click on items in the list to navigate)'
-    );
-
-    // Select first result in Zotero (itemId is resolved per-session and may
-    // be missing if the local item was deleted; skip in that case).
-    if (results.length > 0 && results[0].itemId !== undefined) {
-      this.zoteroAPI.selectItem(results[0].itemId);
-    }
-  }
-
-  /**
-   * Show progress (placeholder - will be replaced with proper UI)
-   */
-  private showProgress(message: string, current: number, total: number): void {
-    this.logger.info(`Progress: ${message} (${current}/${total})`);
-    // TODO: Show actual progress bar UI
   }
 
   /**
@@ -1016,7 +989,7 @@ class ZotSeekPlugin {
       title: getString('indexing-progressTitle'),
       cancelCallback: () => this.logger.info('Model coverage cancelled'),
     });
-    progressWin.updateProgress('Looking up items...');
+    progressWin.updateProgress(getString('model-lookup'));
 
     try {
       await this.ensureStoreReady();
@@ -1027,19 +1000,19 @@ class ZotSeekPlugin {
       const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId);
       if (missing === 0) {
 
-        progressWin.complete('This model covers every item in the ZotSeek index.');
+        progressWin.complete(getString('model-covered'));
 
         return;
       }
 
       if (zoteroItems.length === 0) {
 
-        progressWin.complete('No eligible items to index.');
+        progressWin.complete(getString('indexing-allExcluded'));
 
         return;
       }
 
-      progressWin.updateProgress(`Loading model for ${zoteroItems.length} items...`);
+      progressWin.updateProgress(getString('indexing-loadingModel'));
       const { recorded: totalItemsIndexed, chunks: totalChunksIndexed, failed: totalFailedChunks } =
         await indexingEngine.process(this.vectorStore!, this.logger, zoteroItems, activeModelId, {
           kind: 'model', mode: getIndexingMode(Z),
@@ -1047,23 +1020,23 @@ class ZotSeekPlugin {
             await progressWin.waitIfPaused();
             if (progressWin.isCancelled()) throw new Error('Model coverage cancelled');
           },
-          onStart: batch => progressWin.updateProgress(`Extracting batch ${batch.number}/${batch.total}...`),
-          onEmbedding: (batch, count) => progressWin.updateProgress(`Embedding batch ${batch.number}/${batch.total} (${count} chunks)...`),
-          onSaving: batch => progressWin.updateProgress(`Saving batch ${batch.number}/${batch.total}...`),
+          onStart: batch => progressWin.updateProgress(getString('indexing-batchExtracting', { current: batch.number, total: batch.total })),
+          onEmbedding: batch => progressWin.updateProgress(getString('indexing-batchEmbedding', { current: batch.number, total: batch.total })),
+          onSaving: batch => progressWin.updateProgress(getString('indexing-batchSaving', { current: batch.number, total: batch.total })),
         }, invalidateItems);
       this.logger.info(`reindexForActiveModel: indexed ${totalItemsIndexed} items (${totalChunksIndexed} chunks, ${totalFailedChunks} failed) for model ${activeModelId}`);
       if (startedEmpty && totalFailedChunks === 0 && totalItemsIndexed === missing) recordRepairDone(activeModelId, true);
 
       progressWin.complete(totalFailedChunks > 0
-        ? `${totalChunksIndexed} chunks indexed (${totalFailedChunks} failed)`
-        : `${totalChunksIndexed} chunks indexed`);
+        ? getString('indexing-chunksIndexedWithFailed', { count: totalChunksIndexed, failed: totalFailedChunks })
+        : getString('indexing-chunksIndexed', { count: totalChunksIndexed }));
 
 
     } catch (error: any) {
       if (progressWin.isCancelled()) return;
       this.logger.error(`reindexForActiveModel failed: ${error?.message || error}`);
 
-      progressWin.error(`Error: ${error?.message || 'unknown'}`, true);
+      progressWin.error(getString('action-error', { error: error?.message || String(error) }), true);
 
     }
   }

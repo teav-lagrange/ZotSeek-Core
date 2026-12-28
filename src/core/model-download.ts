@@ -6,7 +6,7 @@ import { nativeLog } from '../utils/logger';
  * registers a `resource://zotseek-models/` substitution so Transformers.js
  * can load them locally via the same URL the worker expects.
  *
- * Layout: <dataDir>/zotseek-models/<hfPath>/<file>
+ * Layout for new downloads: <profileDir>/zotseek-models/<hfPath>/<file>
  * So `resource://zotseek-models/<hfPath>/<file>` resolves correctly.
  */
 
@@ -175,9 +175,9 @@ export function ensureModelsResourceSubstitution(): string | null {
 }
 
 /**
- * Returns true when the model's primary ONNX file is present on disk.
- * A model is considered "on disk" when the ONNX file exists; individual
- * JSON config files may still be absent (404 skip) without affecting this.
+ * Server models require no local download. Local models qualify when their
+ * primary ONNX file exists in the profile or legacy download directory.
+ * This check excludes the XPI copy and does not validate config files.
  */
 export async function isModelOnDisk(model: ModelConfig): Promise<boolean> {
   if (model.runtime === 'server') return true; // nothing on disk; the server hosts the weights

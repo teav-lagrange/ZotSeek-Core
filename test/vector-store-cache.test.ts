@@ -278,8 +278,8 @@ test('a paper that appears in the library gets its local id without a reload', a
   assert.ok(rows.filter((r) => r.itemKey === 'CCCC3333').every((r) => r.itemId === -1));
 });
 
-test('losing the connection, closing and deleting the file invalidate', async () => {
-  for (const act of [(s: any) => s.reattachAfterConnectionLoss(), (s: any) => s.close(), (s: any) => s.deleteDatabase()]) {
+test('losing the connection and closing the store invalidate', async () => {
+  for (const act of [(s: any) => s.reattachAfterConnectionLoss(), (s: any) => s.close()]) {
     const { store } = await openTestStore();
     const before = store.invalidations;
     await act(store);
@@ -311,7 +311,6 @@ test('every method that writes chunks or items invalidates the cache', () => {
 
   const allowed = new Set([
     'getOrCreateItemPk', // only put() and putBatch() call it, and they invalidate
-    'migrateToV8',       // runs in init(), before the first load
   ]);
   const silent = writers
     .filter((m) => !allowed.has(m.name) && !/\b(invalidateCache|invalidatingTransaction)\(/.test(m.body))

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "ZotSeek-Core | AI-Powered Semantic Search & MCP Server (fork of ZotSeek)",
-  "version": "2.1.0-alpha-2",
+  "version": "2.1.0-alpha-3",
   "description": "Search your Zotero library by meaning and discover related papers. Connect AI agents through the built-in REST API and MCP server.",
   "author": "Lagrange (by TEAV Inc.), José Fernandes (original author of ZotSeek)",
   "homepage_url": "https://github.com/teav-lagrange/ZotSeek-Core",

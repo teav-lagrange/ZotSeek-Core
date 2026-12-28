@@ -34,7 +34,7 @@ function progressOptions(
         return;
       }
       progressWindow.updateProgressWithETA(
-        `Batch ${batch.number}/${batch.total}: ${progress.currentTitle}`,
+        getString('indexing-batchItem', { current: batch.number, total: batch.total, title: progress.currentTitle }),
         batch.start + progress.current, count
       );
     },
@@ -126,10 +126,13 @@ async function selectItems(
   progressWindow: StableProgressWindow, logger: IndexingContext['logger'], checkpoint: () => Promise<void>,
 ) {
   progressWindow.setHeadline(getString('indexing-checking'));
-  const { targets: itemsToIndex, excluded: skippedExcluded, unchanged, updates } =
+  const { targets: itemsToIndex, excluded: skippedExcluded, removed, unchanged, updates } =
     await engine.select(store, items, kind, checkpoint);
+  if (removed > 0) {
+    progressWindow.addLine(getString('indexing-skippedRemoved', { count: removed }), tick);
+  }
   if (skippedExcluded > 0) {
-    logger.info(`Skipped ${skippedExcluded} excluded or deleted items`);
+    logger.info(`Skipped ${skippedExcluded} tag-excluded items`);
     progressWindow.addLine(getString('indexing-skippedExcluded', { count: skippedExcluded }), tick);
   }
   if (unchanged > 0) {
@@ -152,7 +155,7 @@ async function processBulk(
   const store = await ctx.ready();
   const mode = getIndexingMode(getZotero());
   logger.info(`Indexing mode: ${mode}`);
-  progressWindow.addLine(getString('indexing-mode', { mode }));
+  progressWindow.addLine(getString('indexing-mode', { mode: getString(mode === 'full' ? 'pref-fullPaper' : 'pref-abstractOnly') }));
   const { itemsToIndex, unchanged, updates } = await selectItems(
     engine, store, items, rebuild ? 'rebuild' : kind, progressWindow, logger, checkpoint,
   );
@@ -202,6 +205,21 @@ export async function runBulkIndex(
   if (!items.length) return { status: 'empty' };
   if (engine.busy) return { status: 'busy' };
   return engine.run(() => runAdmitted(ctx, engine, items, scope, rebuild));
+}
+
+// A native confirmation can pump the event loop. Reserve the writer before
+// resolving scope, but do not change the resume marker until the user accepts.
+export function runLibraryIndex(
+  ctx: IndexingContext, resolve: () => Promise<{ items: any[]; scope: BulkScope } | undefined>,
+  rebuild: boolean, engine = indexingEngine,
+): Promise<BulkIndexOutcome> {
+  if (engine.busy) return Promise.resolve({ status: 'busy' });
+  return engine.run<BulkIndexOutcome>(async () => {
+    const plan = await resolve();
+    if (!plan) return { status: 'cancelled' };
+    if (!plan.items.length) return { status: 'empty' };
+    return runAdmitted(ctx, engine, plan.items, plan.scope, rebuild);
+  });
 }
 
 async function runAdmitted(

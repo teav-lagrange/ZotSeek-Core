@@ -3,6 +3,7 @@ import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult } from './hybrid-search';
 import { excludeBooks } from './search-scope';
 import { withSearchAccess } from './search-activity';
+import { SearchIndexError } from './embedding-cache';
 import { getActiveModelId } from './model-registry';
 
 declare const Zotero: any;
@@ -83,13 +84,18 @@ function searchPreferences() {
   const read = (key: string) => {
     try { return Zotero.Prefs.get(key, true); } catch { return undefined; }
   };
+  const prefix = 'extensions.zotero.zotseek.hybridSearch.';
+  const weight = read(prefix + 'semanticWeightPercent');
+  const k = read(prefix + 'rrfK');
   const top = read('zotseek.topK');
   const pct = read('zotseek.minSimilarityPercent');
   return {
     topK: boundedSetting('topK', top),
     minSimilarity: boundedSetting('minSimilarityPercent', pct) / 100,
     excludeBooks: excludeBooks(),
-    autoAdjustWeights: read('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights') !== false,
+    autoAdjustWeights: read(prefix + 'autoAdjustWeights') !== false,
+    semanticWeight: Number.isInteger(weight) && weight >= 0 && weight <= 100 ? weight / 100 : 0.5,
+    rrfK: Number.isSafeInteger(k) && k > 0 ? k : 60,
   };
 }
 
@@ -107,7 +113,15 @@ export function createSearchService(
       mode: 'hybrid' as const, finalTopK: defaults.topK, minSimilarity: defaults.minSimilarity,
       autoAdjustWeights: defaults.autoAdjustWeights, ...options,
     };
+    const requestedWeight = options.semanticWeight;
+    const manual = typeof requestedWeight === 'number' && requestedWeight >= 0 && requestedWeight <= 1;
+    const smart = autoAdjustWeights && !manual;
+    if (!smart) opts.semanticWeight = manual ? requestedWeight : defaults.semanticWeight;
+    else delete opts.semanticWeight;
+    if (opts.rrfK === undefined || !Number.isSafeInteger(opts.rrfK) || opts.rrfK <= 0) opts.rrfK = defaults.rrfK;
     return withSearchAccess(async () => {
+      // A settings change outside the model picker can bypass the writer.
+      const model = getActiveModelId();
       const multi = inputs.length > 1;
       // Combined rows represent items. MaxSim gives each item one slot even
       // when a single paper contains hundreds of high-scoring passages.
@@ -115,10 +129,13 @@ export function createSearchService(
         ? { ...opts, returnAllChunks: false, finalTopK: Math.max(100, opts.finalTopK) }
         : opts;
       const groups = await Promise.all(inputs.map(query =>
-        opts.mode === 'hybrid' && autoAdjustWeights
+        opts.mode === 'hybrid' && smart
           ? hybrid.smartSearch(query, perQuery)
           : hybrid.search(query, perQuery)
       ));
+      if (opts.mode !== 'keyword' && getActiveModelId() !== model) {
+        throw new SearchIndexError('Model changed during search. Please retry.');
+      }
       const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
       const raw = opts.excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== opts.excludeItemId);
       return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };

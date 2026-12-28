@@ -31,17 +31,23 @@ function displayMode(mode: string): string {
   }
 }
 
+export function modeMismatch(indexed: string | null, count: number, current: string): boolean {
+  const full = indexed === 'Full Paper' || indexed === 'full' || indexed === getString('pref-fullPaper');
+  const abstract = indexed === 'Abstract Only' || indexed === 'abstract' || indexed === getString('pref-abstractOnly');
+  return count > 0 && ((full && current === 'abstract') || (abstract && current === 'full'));
+}
+
 function showModeWarning(doc: Document, indexed: string | null, count: number, mode: string): void {
   const warning = doc.getElementById('zotseek-indexmode-warning');
   if (!warning) return;
   const current = displayMode(mode);
   warning.style.display = 'none';
-  if (!indexed || count <= 0 || indexed === current) return;
+  if (!indexed || !modeMismatch(indexed, count, mode)) return;
   warning.style.display = 'block';
-  const from = doc.getElementById('zotseek-warning-indexed-mode');
-  const to = doc.getElementById('zotseek-warning-current-mode');
-  if (from) from.textContent = indexed;
-  if (to) to.textContent = current;
+  const description = doc.getElementById('zotseek-warning-description');
+  if (description) description.textContent = getString('pref-indexModeMismatchDesc', {
+    indexedMode: displayMode(indexed), currentMode: current,
+  });
 }
 
 export class MaintenancePreferences {
@@ -72,7 +78,7 @@ export class MaintenancePreferences {
       if (label) {
         label.setAttribute('data-l10n-args', JSON.stringify({ count }));
         // Fallback text for environments where Fluent doesn't translate immediately.
-        label.textContent = `Unresolved embeddings: ${count}`;
+        label.textContent = getString('pref-healthOrphans', { count });
       }
       this.logger.debug(`Health stats loaded: ${count} orphans`);
     } catch (e: any) {
@@ -91,7 +97,7 @@ export class MaintenancePreferences {
       const confirmed = Services.prompt.confirm(
         this.window,
         'ZotSeek',
-        'This will permanently delete embeddings for items not found in your current Zotero library. Continue?'
+        getString('pref-healthPurgeConfirmMsg')
       );
       if (!confirmed) return;
 
@@ -103,14 +109,14 @@ export class MaintenancePreferences {
       await this.loadStatsAndCheckMismatch();
 
       const pw = new Z.ProgressWindow({ closeOnClick: true });
-      pw.changeHeadline('Orphans Purged');
-      pw.addDescription(`Removed ${before} unresolved entries.`);
+      pw.changeHeadline(getString('pref-healthPurgeDoneTitle'));
+      pw.addDescription(getString('pref-healthPurgeDoneMsg', { count: before }));
       pw.show();
       pw.startCloseTimer(4000);
     } catch (e: any) {
       this.logger.error(`purgeOrphans failed: ${e?.message || e}`);
       const pw = new Z.ProgressWindow({ closeOnClick: true });
-      pw.changeHeadline('Purge Failed');
+      pw.changeHeadline(getString('pref-healthPurgeFailedTitle'));
       pw.addDescription(e?.message || String(e));
       pw.show();
       pw.startCloseTimer(4000);
@@ -147,7 +153,7 @@ export class MaintenancePreferences {
       showStat(doc, 'zotseek-stat-duration', stats.lastIndexDuration);
       const indexedMode = stats.indexedWithMode ? displayMode(stats.indexedWithMode) : null;
       showStat(doc, 'zotseek-stat-indexedmode', indexedMode);
-      showModeWarning(doc, indexedMode, stats.indexedPapers,
+      showModeWarning(doc, stats.indexedWithMode ?? null, stats.indexedPapers,
         getIndexingMode(Z));
 
       this.logger.debug('Stats loaded successfully');
@@ -196,10 +202,10 @@ export class MaintenancePreferences {
    */
   async compactDatabase(): Promise<void> {
     const Z = (this.window as any).Zotero;
-    if (!Z?.ZotSeek?.compactDatabase) return;
+    if (!Z?.ZotSeek?.api?.compactDatabase) return;
 
     try {
-      const result = await Z.ZotSeek.compactDatabase();
+      const result = await Z.ZotSeek.api.compactDatabase();
       // Show success as a brief progress window
       const pw = new Z.ProgressWindow({ closeOnClick: true });
       pw.changeHeadline(getString('pref-compacted'));
@@ -229,34 +235,22 @@ export class MaintenancePreferences {
     const Z = (this.window as any).Zotero;
     const btn = this.window.document.getElementById('zotseek-compact-db') as any;
     if (!btn) return;
-    const baseLabel = 'Compact Database';
-
-    if (!Z?.ZotSeek?.getReclaimableBytes) {
-      btn.setAttribute('label', baseLabel);
-      return;
-    }
-
+    const api = Z?.ZotSeek?.api;
+    let bytes = 0;
     try {
-      const bytes = Number(await Z.ZotSeek.getReclaimableBytes()) || 0;
-      // Below ~10 MB: keep the plain label; the cost of running VACUUM isn't
-      // worth a single-digit-MB win, and the noisy "reclaim 2 MB" hint just
-      // trains people to ignore it.
-      if (bytes < 10 * 1024 * 1024) {
-        btn.setAttribute('label', baseLabel);
-        btn.removeAttribute('data-l10n-id');
-        return;
-      }
-      const mb = bytes / (1024 * 1024);
-      const display = mb >= 1024
-        ? `${(mb / 1024).toFixed(1)} GB`
-        : `${mb.toFixed(0)} MB`;
-      btn.setAttribute('label', `${baseLabel} (reclaim ${display})`);
-      // Override Fluent so our dynamic label isn't replaced at next pass.
-      btn.removeAttribute('data-l10n-id');
-      this.logger.debug(`Reclaimable space: ${display}`);
+      bytes = Number(await api?.getReclaimableBytes?.());
     } catch (e: any) {
       this.logger.warn(`loadCompactionInfo failed: ${e?.message || e}`);
-      btn.setAttribute('label', baseLabel);
     }
+    const mib = bytes / (1024 * 1024);
+    if (!Number.isFinite(mib) || mib < 10) {
+      btn.removeAttribute('data-l10n-args');
+      btn.setAttribute('data-l10n-id', 'zotseek-pref-compactDatabase');
+      return;
+    }
+    const gib = mib >= 1024;
+    const size = gib ? Math.round(mib / 1024 * 10) / 10 : Math.round(mib);
+    btn.setAttribute('data-l10n-args', JSON.stringify({ size }));
+    btn.setAttribute('data-l10n-id', gib ? 'zotseek-pref-reclaimGiB' : 'zotseek-pref-reclaimMiB');
   }
 }

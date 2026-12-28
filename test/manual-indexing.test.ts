@@ -5,7 +5,7 @@ import { IndexingEngine, indexingEngine, PENDING_INDEX_SCOPE } from '../src/core
 import { getActiveModelId } from '../src/core/model-registry';
 import { closeProgressWindows } from '../src/utils/stable-progress';
 import { runAutoIndex } from '../src/ui/auto-index-controller';
-import { runBulkIndex } from '../src/ui/bulk-index-controller';
+import { runBulkIndex, runLibraryIndex } from '../src/ui/bulk-index-controller';
 import { textExtractor } from '../src/core/text-extractor';
 
 const logger = { info(){}, debug(){}, warn(){}, error(){} };
@@ -281,4 +281,51 @@ test('rebuilding one scope clears other libraries and models after preparation',
   assert.equal(result.status, 'completed');
   assert.equal((await store.getStats()).totalPapers, 1);
   assert.equal((await store.getItemChunksByIdentity('user', items[1].key)).length, 1);
+});
+
+test('both confirmation and cancellation hold the writer without changing the saved scope', async () => {
+  const { ctx, engine, items, store, z, bulk } = await fixture();
+  await bulk(1);
+  const old = await store.getAll();
+  z.Prefs.set(PENDING_INDEX_SCOPE, 'keep', true);
+  const outcome = await runLibraryIndex(ctx, async () => {
+    assert.equal((await bulk(2)).status, 'busy');
+    assert.equal((await runBulkIndex(ctx, items, undefined, false, engine)).status, 'busy');
+    await assert.rejects(engine.compact(store), /already in progress/);
+    await assert.rejects(engine.clear(store), /already in progress/);
+    return undefined;
+  }, true, engine);
+  assert.equal(outcome.status, 'cancelled');
+  assert.equal(z.Prefs.get(PENDING_INDEX_SCOPE, true), 'keep');
+  assert.deepEqual(await store.getAll(), old);
+  assert.equal(engine.busy, false);
+});
+
+test('a late cancellation waits for the extraction to settle before admitting another writer', async () => {
+  let resume!: () => void;
+  let entered!: () => void;
+  const waiting = new Promise<void>(resolve => { entered = resolve; });
+  const held = new Promise<void>(resolve => { resume = resolve; });
+  const { ctx, engine, items, store } = await fixture({
+    async extractChunksFromItems() { entered(); await held; return []; },
+  });
+  const job = runBulkIndex(ctx, items, undefined, false, engine);
+  await waiting;
+  closeProgressWindows();
+  try {
+    assert.equal((await runBulkIndex(ctx, items, undefined, false, engine)).status, 'busy');
+    await assert.rejects(engine.compact(store), /already in progress/);
+  } finally { resume(); }
+  assert.equal((await job).status, 'cancelled');
+  assert.equal(engine.busy, false);
+});
+
+test('automatic selection distinguishes trash from the exclusion tag at the last filter', async () => {
+  const { engine, store, items } = await fixture();
+  const result = await engine.select(store, [
+    {...items[0],deleted:true}, {...items[1],getTags:()=>[{tag:'zotseek-exclude'}]}, items[2],
+  ], 'auto');
+  assert.equal(result.removed,1);
+  assert.equal(result.excluded,1);
+  assert.deepEqual(result.targets,[items[2]]);
 });

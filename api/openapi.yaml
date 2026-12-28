@@ -1,0 +1,592 @@
+openapi: 3.1.2
+info:
+  title: ZotSeek-Core local APIs
+  version: 1.0.0
+  description: Local HTTP and MCP interface. Enable AI Agent Access in Zotero settings before connecting.
+    Clients can read entire passages.
+servers:
+  - url: http://localhost:23119
+    description: Default Zotero listener. Use the port shown in Settings.
+paths:
+  /zotseek/search:
+    get:
+      operationId: search
+      summary: Search the library
+      description: Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page
+        numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a
+        specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does
+        not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same
+        action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within
+        this response using RRF. Semantic scores are cosine similarities. Read source to see which engines
+        found the item. A keyword hit can receive a semanticScore later.
+      x-mcp:
+        name: search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          example: wetlands
+          schema:
+            type: string
+            pattern: '\S'
+            description: Natural-language search query
+          x-mcp-name: query
+        - name: topK
+          in: query
+          required: false
+          example: 10
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+          x-mcp-name: max_results
+        - name: mode
+          in: query
+          required: false
+          example: semantic
+          schema:
+            type: string
+            enum:
+              - hybrid
+              - semantic
+              - keyword
+            default: hybrid
+            description: hybrid combines semantic and keyword ranks using ZotSeek preferences. semantic uses embeddings
+              only. keyword uses Zotero keyword search only.
+          x-mcp-name: mode
+        - name: minSimilarity
+          in: query
+          required: false
+          example: 0.3
+          schema:
+            type: number
+            minimum: 0
+            maximum: 1
+            description: Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. Keyword hits
+              can still appear below this threshold.
+          x-mcp-name: min_similarity
+        - name: granularity
+          in: query
+          required: false
+          example: papers
+          schema:
+            type: string
+            enum:
+              - papers
+              - passages
+            default: papers
+            description: papers ranks items. passages can return multiple passages per item up to the requested limit.
+          x-mcp-name: granularity
+        - name: libraryKey
+          in: query
+          required: false
+          example: user
+          schema:
+            type: string
+            description: "'user' for the personal library, or 'group:<groupID>' to limit the search to one group
+              library. By default semantic search uses the active model. Keyword search covers My Library
+              and accessible groups with index data under any model."
+          x-mcp-name: library_key
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SearchResult"
+                required:
+                  - results
+              example:
+                results:
+                  - itemKey: TEST1234
+                    libraryKey: user
+                    title: River ecology
+                    score: 0.81
+                    source: semantic
+                    matchedChunk:
+                      snippet: Wetlands support river biodiversity.
+                      page: 3
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: Request failed
+        "403":
+          description: Non-local Origin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "Forbidden: non-local Origin"
+  /zotseek/similar:
+    get:
+      operationId: similar
+      summary: Find similar papers
+      description: Find papers similar to a known library item, using its stored embeddings. Returns one row per
+        paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp
+        for clients that only linkify HTTP URLs.
+      x-mcp:
+        name: find_similar
+      parameters:
+        - name: itemKey
+          in: query
+          required: true
+          example: BOOK1234
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9]{8}$
+            description: 8-character Zotero item key of the source paper (must be indexed)
+          x-mcp-name: item_key
+        - name: libraryKey
+          in: query
+          required: false
+          example: user
+          schema:
+            type: string
+            default: user
+            description: Source library ('user' or 'group:<groupID>'). Results can come from other libraries.
+          x-mcp-name: library_key
+        - name: topK
+          in: query
+          required: false
+          example: 10
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+          x-mcp-name: max_results
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SimilarPaper"
+                required:
+                  - results
+              example:
+                results:
+                  - itemKey: TEST1234
+                    libraryKey: user
+                    title: River ecology
+                    score: 0.81
+                    matchedChunk: null
+        "400":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: Request failed
+        "403":
+          description: Non-local Origin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "Forbidden: non-local Origin"
+  /zotseek/stats:
+    get:
+      operationId: stats
+      summary: Read index status
+      description: Report paper and passage counts, active-model coverage and last indexing time. Ready means at
+        least one paper is covered by the active model. Check coverage for completeness and modelLoaded for
+        pipeline state.
+      x-mcp:
+        name: index_status
+      parameters: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IndexStatus"
+              example:
+                ready: true
+                modelLoaded: false
+                indexedPapers: 2
+                totalChunks: 4
+                modelId: bge-m3
+                activeModel: bge-m3
+                coverage:
+                  covered: 1
+                  total: 2
+                lastIndexed: 2026-12-28T10:00:00Z
+                storageUsedBytes: 81920
+        "403":
+          description: Non-local Origin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: "Forbidden: non-local Origin"
+        "500":
+          description: Request failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: Request failed
+  /zotseek/open:
+    get:
+      operationId: open
+      summary: Open the selected item or PDF in Zotero
+      description: Use returned links. This browser action can select an item or open a PDF. Page and annotation
+        apply only to PDF targets.
+      parameters:
+        - name: target
+          in: query
+          required: true
+          example: select
+          schema:
+            type: string
+            enum:
+              - select
+              - pdf
+        - name: key
+          in: query
+          required: true
+          example: TEST1234
+          schema:
+            type: string
+            pattern: ^[a-zA-Z0-9]{8}$
+        - name: library
+          in: query
+          required: false
+          example: user
+          schema:
+            type: string
+            default: user
+            pattern: ^(user|group:[0-9]+)$
+        - name: page
+          in: query
+          required: false
+          example: 3
+          schema:
+            type: integer
+            minimum: 1
+        - name: annotation
+          in: query
+          required: false
+          example: NOTE1234
+          schema:
+            type: string
+            pattern: ^[a-zA-Z0-9]{8}$
+      responses:
+        "200":
+          description: Confirmation
+          content:
+            text/html:
+              schema:
+                type: string
+              example: <p>Opened</p>
+        "204":
+          description: Preview request ignored
+        "400":
+          description: Invalid parameters
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: Invalid parameters
+        "404":
+          description: Target unavailable
+          content:
+            text/html:
+              schema:
+                type: string
+              example: <p>Unavailable</p>
+  /zotseek/mcp:
+    post:
+      operationId: mcp
+      summary: Call the stateless MCP server
+      description: Send JSON-RPC 2.0 over HTTP POST. Notifications return 202. GET and DELETE return 405. There is
+        no session or event stream. Tool payloads are JSON serialized in content[0].text. Execution failures
+        set isError. Protocol failures use the JSON-RPC error object.
+      x-mcp:
+        versions:
+          - 2024-11-05
+          - 2025-03-26
+          - 2025-06-18
+        methods:
+          - initialize
+          - ping
+          - tools/list
+          - tools/call
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RpcRequest"
+            example:
+              jsonrpc: "2.0"
+              id: 1
+              method: tools/list
+      responses:
+        "200":
+          description: JSON-RPC response
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RpcResponse"
+              example:
+                jsonrpc: "2.0"
+                id: 1
+                result: {}
+        "202":
+          description: Notification accepted
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RpcResponse"
+              example:
+                jsonrpc: "2.0"
+                id: null
+                error:
+                  code: -32600
+                  message: Invalid request
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RpcResponse"
+              example:
+                jsonrpc: "2.0"
+                id: null
+                error:
+                  code: -32600
+                  message: Forbidden
+components:
+  schemas:
+    MatchedChunk:
+      type: object
+      properties:
+        snippet:
+          type: string
+        page:
+          type: integer
+        pageIsEstimate:
+          type: boolean
+        textSource:
+          type: string
+        noteKey:
+          type: string
+        annotationKey:
+          type: string
+    Links:
+      type: object
+      properties:
+        select:
+          type: string
+        selectHttp:
+          type: string
+        openPdf:
+          type: string
+        openPdfHttp:
+          type: string
+      required:
+        - select
+        - selectHttp
+    SearchResult:
+      type: object
+      properties:
+        itemKey:
+          type: string
+        libraryKey:
+          type:
+            - string
+            - "null"
+        title:
+          type: string
+        year:
+          type: integer
+        score:
+          type: number
+        links:
+          $ref: "#/components/schemas/Links"
+        authors:
+          type: string
+        source:
+          type: string
+          enum:
+            - both
+            - semantic
+            - keyword
+        semanticScore:
+          type:
+            - number
+            - "null"
+        keywordScore:
+          type:
+            - number
+            - "null"
+        matchedChunk:
+          anyOf:
+            - $ref: "#/components/schemas/MatchedChunk"
+            - type: "null"
+      required:
+        - itemKey
+        - libraryKey
+        - title
+        - score
+        - matchedChunk
+        - source
+    SimilarPaper:
+      type: object
+      properties:
+        itemKey:
+          type: string
+        libraryKey:
+          type:
+            - string
+            - "null"
+        title:
+          type: string
+        year:
+          type: integer
+        score:
+          type: number
+        links:
+          $ref: "#/components/schemas/Links"
+        authors:
+          type: array
+          items:
+            type: string
+        matchedChunk:
+          type: "null"
+      required:
+        - itemKey
+        - libraryKey
+        - title
+        - score
+        - matchedChunk
+    IndexStatus:
+      type: object
+      properties:
+        ready:
+          type: boolean
+        modelLoaded:
+          type: boolean
+        indexedPapers:
+          type: integer
+        totalChunks:
+          type: integer
+        modelId:
+          type: string
+        activeModel:
+          type: string
+        coverage:
+          type: object
+          properties:
+            covered:
+              type: integer
+            total:
+              type: integer
+          required:
+            - covered
+            - total
+        lastIndexed:
+          type:
+            - string
+            - "null"
+        storageUsedBytes:
+          type: integer
+      required:
+        - ready
+        - modelLoaded
+        - indexedPapers
+        - totalChunks
+        - modelId
+        - activeModel
+        - coverage
+        - lastIndexed
+        - storageUsedBytes
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+    RpcRequest:
+      type: object
+      properties:
+        jsonrpc:
+          const: "2.0"
+        id:
+          type:
+            - integer
+            - string
+            - "null"
+        method:
+          type: string
+        params:
+          type: object
+      required:
+        - jsonrpc
+        - method
+    RpcResponse:
+      oneOf:
+        - type: object
+          properties:
+            jsonrpc:
+              const: "2.0"
+            id:
+              type:
+                - integer
+                - string
+                - "null"
+            result:
+              type: object
+          required:
+            - jsonrpc
+            - id
+            - result
+        - type: object
+          properties:
+            jsonrpc:
+              const: "2.0"
+            id:
+              type:
+                - integer
+                - string
+                - "null"
+            error:
+              type: object
+              properties:
+                code:
+                  type: integer
+                message:
+                  type: string
+              required:
+                - code
+                - message
+          required:
+            - jsonrpc
+            - id
+            - error
