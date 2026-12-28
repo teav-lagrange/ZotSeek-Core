@@ -1,6 +1,0 @@
-{
-  "comment": "Known type errors, tolerated so new ones can be detected. Regenerate with `npm run typecheck -- --update`. Shrink this list; never grow it deliberately.",
-  "generated": "2026-12-28",
-  "total": 0,
-  "signatures": []
-}

@@ -44,8 +44,7 @@ jobs:
         env:
           ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
-      # Type errors never fail the build: esbuild strips types without checking
-      # them. Compares against scripts/typecheck-baseline.json.
+      # esbuild strips types. Fail CI on any TypeScript error in sources or tests.
       - name: Type check
         run: npm run typecheck
 

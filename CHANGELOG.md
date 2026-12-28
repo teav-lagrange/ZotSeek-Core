@@ -5,6 +5,7 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 ## [Unreleased]
 
 ### Changed
+- CI now fails on any TypeScript error in the plugin or its tests. `npm run typecheck` runs the compiler directly with no list of accepted errors.
 - The search window, Similar Documents, JavaScript, REST and MCP now use the same search service and global vector cache.
 - Manual and automatic indexing, note backfill, model coverage and repair share one indexing engine. Normal indexing keeps the current embedding pipeline available to searches.
 - Existing indexes and model partitions remain compatible. See [Shared search and indexing](docs/SEARCH_ARCHITECTURE.md#shared-search-and-indexing).

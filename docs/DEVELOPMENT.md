@@ -603,6 +603,7 @@ Add to `package.json`:
   "scripts": {
     "build": "node scripts/build.js",
     "build:dev": "node scripts/build.js --dev",
+    "typecheck": "tsc --noEmit --project tsconfig.test.json",
     "watch": "node scripts/build.js --watch"
   }
 }
@@ -688,28 +689,14 @@ as well.
 
 ### Type Checking
 
-esbuild strips TypeScript types without checking them, so `npm run build`
-succeeds even when the tree has type errors. `npm run typecheck` closes that
-gap. It runs `tsc --noEmit` and compares the result against
-`scripts/typecheck-baseline.json`, a recorded list of known-bad code, failing
-only on errors that are new:
+Run `npm run typecheck` before submitting changes. CI runs the same command
+before the unit tests because esbuild strips types without checking them.
+Any TypeScript error or compiler failure stops the job.
 
-```bash
-npm run typecheck              # fails (exit 1) on any error not in the baseline
-npm run typecheck -- --update  # re-record the baseline
-```
-
-It checks `src/` and `test/` together via `tsconfig.test.json`, which exists
-only because the main `tsconfig.json` sets `rootDir` to `src/` for the build and
-anything outside it is a hard `TS6059`. It also exits 2 when `tsc` itself fails
-without producing file-level errors (a broken config, a crash), rather than
-mistaking "no error lines" for a clean run.
-
-Errors are matched by signature (file + error code + message) with line and
-column numbers stripped, so edits that shift lines around do not cause spurious
-failures. When a baseline error stops occurring the run still passes, but prints
-a reminder to re-record so the improvement is locked in. The list should only
-ever shrink.
+The command runs `tsc --noEmit --project tsconfig.test.json` directly.
+This configuration inherits strict mode from `tsconfig.json` and sets
+`rootDir` to the repository root so TypeScript checks `src/` and `test/`
+together without writing build files.
 
 ---
 
