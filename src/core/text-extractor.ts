@@ -2,9 +2,8 @@ import { nativeLog } from '../utils/logger';
 /**
  * Text Extractor - Extract text from Zotero items for embedding
  * 
- * Supports two indexing modes:
- * - abstract: Title + Abstract only (fast, good for most uses)
- * - full: Title + Abstract + PDF sections (thorough, for deep research)
+ * Abstract mode reads title and abstract. Full Document mode also reads
+ * document passages. Both modes can append child notes when enabled.
  */
 
 import { Logger } from '../utils/logger';

@@ -147,13 +147,16 @@ if (result.status === "partial") {
 | `empty` | No items were supplied. |
 | `busy` | Another job owns the writer. Retry after it finishes. |
 | `cancelled` | The user stopped the run. Committed batches are retained. |
-| `unchanged` | No passages needed writing or no usable content was found. |
+| `unchanged` | The checked inputs match the saved index. |
+| `skipped` | No eligible items or usable passages remained to write. |
 | `completed` | The run saved passages without reported extraction or embedding failures. |
 | `partial` | Some extractions or embeddings failed. The run may have saved zero passages. |
 
-Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
+Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. When a Full Document refresh cannot read PDF text for a previously indexed item, `partial` includes `retainedPdfs`. This count is part of `failedExtractions`. The old passages and hash remain intact so you can retry after restoring access.
 
-The writer commits batches of up to ten items. A pass that saves no passages keeps the previous indexing mode and duration.
+A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
+
+The writer commits batches of up to ten items. An update that saves no passages keeps the last writing mode and duration. Clearing the whole index removes those details. The settings pane hides them when the index is empty.
 
 ### `getStats()`
 

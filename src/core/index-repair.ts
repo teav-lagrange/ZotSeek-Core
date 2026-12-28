@@ -1,9 +1,10 @@
+import { hasExcludeTag } from './index-settings';
 import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { hasExcludeTag, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
+import { hasPDFAttachment, documentFilesPresent } from './indexing-targets';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks } from './text-extractor';
 import {

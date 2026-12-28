@@ -141,9 +141,12 @@ transaction for the reserved `orphan` library key.
 Normal indexing and searches share the existing embedding pipeline and
 SQLite store. Maintenance operations, including switching models and
 compacting the database, wait for active queries to finish before admitting
-new ones. A requested rebuild checks its scope and initializes the model
-before clearing the old index. The refactor requires no schema migration
-or automatic rebuild.
+new ones. A rebuild requires two confirmations. The second names the scope
+to repopulate. The writer selects eligible items and prepares the active
+model before clearing the index. The clear removes all libraries, all models
+and the last writing mode and duration in one transaction. Schema and migration
+metadata survive. Subsequent batches cover only the confirmed scope and active
+model. Cancelling after the clear can leave a partial index.
 
 The plugin offers three search modes.
 
@@ -738,7 +741,7 @@ Embedding time scales **O(n²)** with sequence length due to transformer attenti
 
 ### Default maxTokens
 
-The default is **2000 tokens** per chunk. Firefox 140+ (Zotero 8) handles this efficiently. You can override it in Settings > ZotSeek.
+Startup, the settings pane and the chunker share defaults of **2000 tokens** per chunk and **100 chunks** per paper. The worker also enforces its character limit.
 
 ### Paragraph-Based Chunking
 
@@ -778,9 +781,9 @@ chunkDocumentWithPagesEx(...) → {
 }
 ```
 
-These three values are stored on the `items` table (`was_truncated`, `pages_indexed`, `pages_total` — added in schema v7) so the index-status column and the indexing progress window can surface partial coverage to the user. See [README §Indexing Status Column](../README.md#indexing-status-column) for the user-facing glyphs.
+The column reads these values from `item_models` for the active model. See [Indexing Status Column](../README.md#indexing-status-column) for the glyphs.
 
-To capture the full content of long papers, raise *Max Chunks per Paper* in **Settings → ZotSeek** or switch the affected papers to Abstract mode (tag them with `zotseek-exclude` if you want only the abstract).
+To include more passages, raise **Max chunks per paper** and run **Verify and Repair Index**. Abstract mode reads title and abstract, plus child notes if enabled. A matching exclusion tag skips the whole item during indexing and leaves previously stored passages intact.
 
 ### Token Estimation
 
@@ -1210,7 +1213,7 @@ The shared indexing engine protects previously indexed items during automatic up
 | The content hash for the active model is unchanged | The write would produce byte-identical chunks. Most note notifications land here, because Zotero fires `modify` on saves that do not change a note's text. |
 | Full mode produced no document body (`methods`/`findings`/`content`) although the item has a PDF attachment | The PDF is unreachable (linked file on an unmounted volume, download-as-needed) or extraction failed. Writing would replace a fully indexed paper with a single summary chunk — invisible damage, since `item_models` survives, the status column still shows a full tick, and every bulk path skips the item afterwards. |
 
-First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. A full update retains the previous index if an existing PDF yields no text.
+First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. For existing coverage, failure to obtain PDF text in full mode takes precedence over a matching summary hash. Automatic and bulk updates report a warning, preserve existing passages and allow a retry.
 
 ### Performance Benchmarks
 

@@ -6,6 +6,7 @@ import { nativeLog } from '../utils/logger';
  * using the VirtualizedTableHelper from zotero-plugin-toolkit.
  */
 
+import { getIndexingMode } from '../core/index-settings';
 import { SearchResultsTable } from './results-table';
 import type { SearchResult } from '../core/search-engine';
 import type { QueryOptions, SearchAPI } from '../core/search-service';
@@ -167,16 +168,7 @@ export class ZotSeekDialogVTable {
           this.searchMode = mode;
         }
 
-        // Load indexing mode to determine if granularity toggle should be shown
-        const indexMode = Z.Prefs.get('extensions.zotero.zotseek.indexingMode', true);
-        this.logger.info(`Loaded indexingMode preference: "${indexMode}" (type: ${typeof indexMode})`);
-        if (indexMode === 'abstract' || indexMode === 'full') {
-          this.indexingMode = indexMode;
-        } else {
-          // Default to showing the toggle (full mode) if preference is unclear
-          this.indexingMode = 'full';
-          this.logger.warn(`Unknown indexingMode "${indexMode}", defaulting to "full"`);
-        }
+        this.indexingMode = getIndexingMode(Z);
       }
     } catch (e) {
       this.logger.warn('Failed to load preferences, using defaults:', e);

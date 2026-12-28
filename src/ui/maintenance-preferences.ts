@@ -1,4 +1,5 @@
 /** Index status, confirmation prompts and maintenance commands for one pane. */
+import { getIndexingMode } from '../core/index-settings';
 import { getZotero } from '../utils/zotero-helper';
 import { getString } from '../utils/locale';
 import { getVectorStore } from '../core/storage-factory';
@@ -147,7 +148,7 @@ export class MaintenancePreferences {
       const indexedMode = stats.indexedWithMode ? displayMode(stats.indexedWithMode) : null;
       showStat(doc, 'zotseek-stat-indexedmode', indexedMode);
       showModeWarning(doc, indexedMode, stats.indexedPapers,
-        Z.Prefs.get('zotseek.indexingMode', true) || 'abstract');
+        getIndexingMode(Z));
 
       this.logger.debug('Stats loaded successfully');
     } catch (error) {

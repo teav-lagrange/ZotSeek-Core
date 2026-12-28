@@ -1,14 +1,12 @@
 /**
  * Chunker - Semantic section-based chunking for nomic-embed-text-v1.5
  * 
- * Philosophy: With 8K context, chunk by SEMANTIC PURPOSE, not token limits.
- * This improves retrieval quality by creating focused embeddings.
- * 
- * Two clear indexing modes:
- * - abstract: Title + Abstract only (fast, good for most uses)
- * - full: Title + Abstract + PDF sections (thorough, for deep research)
+ * Abstract mode indexes the title and abstract. Full Document mode also
+ * indexes body passages. Either mode can append child note passages.
  */
 
+import { NUMBER_SETTINGS, boundedSetting } from '../core/index-settings';
+export { getIndexingMode } from '../core/index-settings';
 import { MAX_EMBEDDING_CHARS } from './embedding-limits';
 import {
   findReferencesHeader,
@@ -46,8 +44,8 @@ export interface ChunkWithLocation extends Chunk {
 }
 
 export interface ChunkOptions {
-  maxTokens?: number;      // Safety limit (default: 7000)
-  maxChunks?: number;      // Max chunks per paper (default: 5)
+  maxTokens?: number;      // Estimated token ceiling per passage
+  maxChunks?: number;      // Passage limit per paper
   maxChars?: number;       // Hard character limit per chunk (must match embedding worker MAX_CHARS)
   totalPages?: number;     // Total pages from Zotero.Fulltext.getPages() for calibrated estimation
   // Index child notes for this run regardless of the zotseek.indexNotes pref.
@@ -70,14 +68,10 @@ export interface ChunkResult {
 // Two clear modes
 export type IndexingMode = 'abstract' | 'full';
 
-// Default options for nomic-embed-v1.5 (8192 token limit)
-// PERFORMANCE: Smaller chunks embed MUCH faster due to O(n²) attention
-// - 7000 tokens: ~45 seconds per chunk (too slow!)
-// - 500 tokens: ~0.3-0.5 seconds per chunk (very fast!)
-// With paragraph-level chunking, we need many more chunks
+// Use the same defaults as startup and the settings pane when no overrides are supplied.
 const DEFAULT_OPTIONS: Omit<Required<ChunkOptions>, 'totalPages' | 'includeNotes'> = {
-  maxTokens: 2000,    // ~6000 chars - larger chunks for better context capture on Firefox 140+
-  maxChunks: 100,     // Allow up to 100 paragraphs per paper (covers most papers)
+  maxTokens: NUMBER_SETTINGS.maxTokens.initial,
+  maxChunks: NUMBER_SETTINGS.maxChunksPerPaper.initial,
   maxChars: MAX_EMBEDDING_CHARS,
 };
 
@@ -856,18 +850,10 @@ export function getChunkOptionsFromPrefs(Zotero: any): ChunkOptions {
   const maxChunks = Zotero?.Prefs?.get('zotseek.maxChunksPerPaper', true);
 
   return {
-    maxTokens: typeof maxTokens === 'number' ? maxTokens : DEFAULT_OPTIONS.maxTokens,
-    maxChunks: typeof maxChunks === 'number' ? maxChunks : DEFAULT_OPTIONS.maxChunks,
+    maxTokens: boundedSetting('maxTokens', maxTokens),
+    maxChunks: boundedSetting('maxChunksPerPaper', maxChunks),
     maxChars: DEFAULT_OPTIONS.maxChars,
   };
-}
-
-/**
- * Get indexing mode from Zotero preferences
- */
-export function getIndexingMode(Zotero: any): IndexingMode {
-  const mode = Zotero?.Prefs?.get('zotseek.indexingMode', true);
-  return mode === 'full' ? 'full' : 'abstract';
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

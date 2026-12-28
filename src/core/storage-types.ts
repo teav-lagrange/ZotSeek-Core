@@ -36,13 +36,13 @@ export interface PaperEmbedding {
   // LOCAL convenience (resolved at runtime, not stored as identity)
   itemId?: number;          // Current Zotero.Item.id for this row in this session
 
-  chunkIndex: number;       // 0 = summary (title+abstract), 1+ = fulltext chunks
+  chunkIndex: number;       // Position within the item. Use textSource to distinguish body and note passages.
   /** @deprecated Use libraryKey for identity. This field is populated at read
    *  time from libraryKey but is not stored in v8. Will be removed in v2.1. */
   libraryId?: number;
   title: string;
   abstract?: string;
-  chunkText?: string;       // The actual text that was embedded (for debugging)
+  chunkText?: string;       // Stored passage before model-specific prefixes. The worker rejects oversized document input.
   textSource: TextSourceType;
   embedding: number[];      // Width depends on the embedding model
   modelId: string;
