@@ -1,3 +1,14 @@
+> [!IMPORTANT]
+> **ZotSeek-Core 2.1.0-alpha-1 · Zotero 11.x only**
+>
+> Parts of this README still describe the original ZotSeek. Some instructions, settings and performance figures may differ from this alpha. A full documentation review is pending.
+>
+> Please refer to the [CHANGELOG](CHANGELOG.md) for the current changes.
+>
+> Once published, download `zotseek-2.1.0-alpha-1.xpi` from [Releases](https://github.com/teav-lagrange/ZotSeek-Core/releases). Installation and updates are manual.
+>
+> ZotSeek-Core shares ZotSeek’s plugin ID. Installing it replaces ZotSeek in the same profile.
+
 <img src="docs/images/icon.png" alt="ZotSeek icon" width="96" height="96">
 
 # ZotSeek | AI-Powered Semantic Search & MCP Server for Zotero

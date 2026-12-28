@@ -4,37 +4,53 @@ This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
 ## [2.1.0-alpha-1] - Unreleased
 
-ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This alpha requires Zotero 11.
+ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This alpha is based on ZotSeek 2.0.0-beta.1.
 
-Install the XPI manually. The update feed and download link use placeholder addresses under `.invalid`. ZotSeek-Core keeps the original plugin ID, so installing it replaces an existing ZotSeek installation in the same profile.
+### Before installing
 
-### Fixed
-- Allow API keys during local model discovery and keep preferences usable when Zotero's own HTTP server is off.
-- Preserve distinct server models and their indexes when model names normalize to the same ID.
-- Keep the previous indexing mode and duration when a pass writes no passages.
-- Return explicit outcomes from `api.indexItems()` and reject the promise on storage failures.
-- Count papers once across models and report semantic readiness from active-model coverage in MCP and REST.
-- Apply the selected similarity threshold to each semantic query and keep the best matching passage per item. Literal matches remain eligible in AND and OR searches.
-- Search indexed group libraries by keyword and honour explicit library and collection filters.
-- Honour result limits above 50, exclude books before ranking and show each matching passage once in hybrid mode.
-- Report embedding service failures separately from successful searches with no matches.
-- Load unopened libraries before checking exclusions, indexing and displaying search results.
-- Refresh edited titles, abstracts and enabled notes on manual updates, preserving unchanged passages.
-- Preserve pending work across unrelated jobs and interrupted updates.
-- Split long note passages before inference and report partial coverage at the note limit.
-- Isolate rejected server inputs and adapt batch timeouts to slower inference.
-- Concurrent full-text writes no longer redirect new passages to an unrelated SQLite row.
-- Automatic updates and note backfill in abstract mode keep previously indexed document passages, vectors and page coverage.
-- Backups record the actual schema version. Upgrading through v9 restores both passage indexes before the first search.
-- Builds and releases reject missing, incomplete or corrupt bundled ONNX weights, including Git LFS pointers.
+- **Zotero 11.x is required.** Install the XPI and subsequent updates manually. Both update URLs use placeholder addresses under `.invalid`.
+- **Installing ZotSeek-Core replaces ZotSeek in the same profile.** Both use the plugin ID `zotseek@zotero.org`.
+- **Back up your index before upgrading.** ZotSeek-Core upgrades `zotseek.sqlite` schemas v7 through v9 to v10 and opens v10 indexes directly. Earlier indexes require reindexing. Legacy `zs_*` tables in Zotero’s own database remain untouched.
 
 ### Changed
-- Removed the citation dialog integration. Semantic search, Similar Documents, the REST API and the MCP server remain available.
-- Index upgrades start at SQLite schema v7. Earlier index files require reindexing. ZotSeek leaves legacy tables in Zotero's database untouched.
-- CI now fails on any TypeScript error in the plugin or its tests. `npm run typecheck` runs the compiler directly with no list of accepted errors.
-- The search window, Similar Documents, JavaScript, REST and MCP now use the same search service and global vector cache.
-- Manual and automatic indexing, note backfill, model coverage and repair share one indexing engine. Normal indexing keeps the current embedding pipeline available to searches.
-- Existing indexes and model partitions remain compatible. See [Shared search and indexing](docs/SEARCH_ARCHITECTURE.md#shared-search-and-indexing).
+
+- The search window, Similar Documents, JavaScript API, REST API and MCP server share one search service and vector cache.
+- One [indexing engine](docs/SEARCH_ARCHITECTURE.md#shared-search-and-indexing) handles manual and automatic updates, note backfill, model coverage and repair. Searches remain available during normal indexing.
+- [WebAssembly SIMD](docs/SEARCH_ARCHITECTURE.md#simd-scoring-and-javascript-fallback) narrows the candidate list for 768- and 1,024-dimensional vectors. JavaScript computes the final scores and handles the full scan when SIMD is unavailable or the vector size is unsupported.
+- ZotSeek-Core batches SQLite reads and index writes.
+- Native Zotero 11 APIs handle logging, menus, events and notifications. Only the virtualized results tables use Zotero Plugin Toolkit.
+
+### Removed
+
+- Removed ZotSeek’s passage suggestions from Zotero’s citation dialog and the code that patched Zotero methods at runtime.
+- Removed compatibility code for Zotero versions before 11.
+
+### Fixed
+
+- Multi-query searches apply the similarity threshold to each semantic query and keep the best matching passage per item. Literal matches remain eligible in AND and OR searches.
+- Keyword searches include eligible group libraries and respect library and collection filters. Searches honour limits above 50, exclude books before ranking when requested and show each matching passage once in hybrid mode.
+- Searches report embedding service failures separately from empty results.
+- Indexing loads unopened libraries before checking exclusions. Manual updates detect edits to titles, abstracts and enabled notes while preserving unchanged passages.
+- Interrupted indexing jobs retain their scope across unrelated jobs. Automatic updates and note backfill in abstract mode preserve previously indexed document passages, vectors and page coverage.
+- Long notes are split before inference. Indexing reports partial coverage when a note reaches the limit. Server indexing isolates rejected inputs and adjusts timeouts for slow batches.
+- Local model discovery accepts an API key before the first request. Preferences remain accessible when Zotero’s HTTP server is off.
+- Models whose names normalize to the same ID keep separate registrations and indexes.
+- Concurrent full-text writes keep passages attached to the correct items. Migration backups record the detected schema version. Upgrades through v9 restore both passage indexes before the first search.
+
+### API changes
+
+- [`api.indexItems()`](docs/API.md) returns `empty`, `busy`, `cancelled`, `unchanged`, `completed` or `partial` in the result’s `status` field. Storage failures reject the promise. A pass that saves no passages preserves the previous indexing mode and duration.
+- In `api.getStats()`, `totalPapers` counts distinct non-orphan items in the index. `indexedPapers` counts those with at least one stored passage. Each item counts once, even if several models cover it.
+- [MCP and REST](docs/MCP.md#mcp-tools) report `ready` when at least one item has completed indexing for the active model. Check `coverage` for completeness and `modelLoaded` for pipeline state.
+
+### Development
+
+- Builds and packaging check the bundled ONNX model’s size and SHA-256 digest. Missing or corrupt files and Git LFS pointers fail the check.
+- Production builds exclude the self-test runner. `npm run typecheck` fails on any TypeScript error in the plugin or its tests.
+
+---
+
+*The entries below cover the original ZotSeek.*
 
 ## [2.0.0-beta.1] - 2026-12-26
 
