@@ -1,3 +1,4 @@
+import { closeProgressWindows } from './utils/stable-progress';
 /** Startup and shutdown ordering for one plugin instance. */
 import { getZotero } from './utils/zotero-helper';
 import type { Logger } from './utils/logger';
@@ -267,6 +268,7 @@ export class PluginLifecycle {
     autoIndexManager.stop();
     shutdownServerManager();
     preferencesManager.destroy();
+    closeProgressWindows();
     this.services.windowUI.stop();
     this.removeMenus?.();
     this.removeMenus = undefined;

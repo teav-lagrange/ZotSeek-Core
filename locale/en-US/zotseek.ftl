@@ -439,3 +439,12 @@ zotseek-prefs-exclusions = Exclusions
 
 zotseek-pref-embeddingModelTitle = Embedding Model
 zotseek-pref-manageModelsTitle = Manage downloaded models
+
+# Indexing and repair window
+zotseek-progress-pause = Pause
+zotseek-progress-resume = Resume
+zotseek-progress-cancel = Cancel
+zotseek-progress-close = Close
+zotseek-progress-paused = Paused
+zotseek-progress-eta = Time left
+zotseek-progress-starting = Starting…

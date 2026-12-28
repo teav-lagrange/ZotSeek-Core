@@ -411,3 +411,12 @@ zotseek-export-itemcountEmpty = No items to add.
 zotseek-export-statusExported = Added { $count } items to "{ $name }".
 zotseek-export-statusExportedSkipped = Added { $count } items to "{ $name }", { $skipped } skipped.
 zotseek-export-statusFailed = Failed to save results as collection.
+
+# Indexing and repair window
+zotseek-progress-pause = 暂停
+zotseek-progress-resume = 继续
+zotseek-progress-cancel = 取消
+zotseek-progress-close = 关闭
+zotseek-progress-paused = 已暂停
+zotseek-progress-eta = 剩余时间
+zotseek-progress-starting = 正在开始…

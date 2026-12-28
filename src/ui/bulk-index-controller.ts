@@ -13,7 +13,7 @@ interface BulkContext extends IndexingContext {
   alert(message: string): void;
 }
 
-const tick = 'chrome://zotero/skin/tick.png';
+const tick = 'success';
 
 function progressOptions(
   progressWindow: StableProgressWindow, count: number, kind: 'bulk' | 'backfill',
@@ -97,7 +97,7 @@ function showSummary(
   if (totalItemsFailed > 0) {
     progressWindow.addLine(
       getString('indexing-completeFailed', { count: totalItemsFailed }),
-      'chrome://zotero/skin/cross.png'
+      'warning'
     );
     // Repeat to the debug log so the list survives the auto-close
     logger.warn(
@@ -110,7 +110,7 @@ function showSummary(
     // Show a prominent warning so users notice partial indexing
     progressWindow.addLine(
       getString('indexing-completeTruncated', { count: totalItemsTruncated }),
-      'chrome://zotero/skin/cross.png'
+      'warning'
     );
     // Repeat to debug log so the warning survives the auto-close
     logger.warn(
@@ -205,8 +205,7 @@ export async function runBulkIndex(
     }
     logger.error(`Indexing failed: ${error}`);
     const message = getString('indexing-failed', { error: error?.message || String(error) });
-    progressWindow.error(message, false);
-    setTimeout(() => progressWindow.close(), 10000);
+    progressWindow.error(message, true);
     ctx.alert(message);
   }
 }

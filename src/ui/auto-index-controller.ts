@@ -15,7 +15,7 @@ function showProgress(Z: any, items: any[]) {
   const displayText = items.length === 1 ? truncTitle : `${items.length} items`;
 
   const itemRow = new progressWin.ItemProgress(
-    'chrome://zotero/skin/spinner-16px.png',
+    'document',
     getString('indexing-progressItem', { title: displayText })
   );
   progressWin.show();
@@ -26,7 +26,11 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
   const autoTruncatedCount = stats.truncated.length;
   const noContent = stats.skipped === count;
   const unchanged = stats.guarded > 0 && stats.guarded + stats.skipped === count;
-  try { itemRow.setIcon(noContent ? 'chrome://zotero/skin/cross.png' : 'chrome://zotero/skin/tick.png'); } catch { /* optional */ }
+  if (noContent) itemRow.setError();
+  else {
+    itemRow.setItemTypeAndIcon('document', 'tick');
+    itemRow.setProgress(100);
+  }
   if (noContent) itemRow.setText(getString('indexing-noContent'));
   else if (unchanged) itemRow.setText(getString('indexing-alreadyUpToDate'));
   else itemRow.setText(stats.failed > 0
@@ -34,13 +38,10 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
     : getString('indexing-chunksIndexed', { count: stats.chunks }));
   if (autoTruncatedCount > 0) {
     // Append a partial-content warning so the user sees it before the window auto-closes
-    try {
-      const warnRow = new progressWin.ItemProgress(
-        'chrome://zotero/skin/cross.png',
-        getString('indexing-completeTruncated', { count: autoTruncatedCount })
-      );
-      warnRow.setProgress(100);
-    } catch { /* ignore — progress row API can vary across Zotero versions */ }
+    const warnRow = new progressWin.ItemProgress(
+      'document', getString('indexing-completeTruncated', { count: autoTruncatedCount })
+    );
+    warnRow.setError();
     progressWin.startCloseTimer(8000);
   } else {
     progressWin.startCloseTimer(3000);
@@ -60,7 +61,7 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
     const { targets: filteredItems } = await indexingEngine.select(store, items, 'auto');
     if (filteredItems.length === 0) {
       ctx.logger.info('All queued items were removed or excluded');
-      try { itemRow.setIcon('chrome://zotero/skin/tick.png'); } catch { /* ignore */ }
+      itemRow.setProgress(100);
       itemRow.setText(getString('indexing-allExcluded'));
       progressWin.startCloseTimer(3000);
       return;
@@ -76,9 +77,8 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
     showResult(progressWin, itemRow, stats, filteredItems.length);
   } catch (error: any) {
     ctx.logger.error(`Auto-indexing failed: ${error?.message || error}`);
-    // Show error in progress window - use try-catch for setIcon
     const errMsg = error?.message || 'Unknown error';
-    try { itemRow.setIcon('chrome://zotero/skin/cross.png'); } catch { /* ignore */ }
+    itemRow.setError();
     itemRow.setText(`✗ Error: ${errMsg}`);
     progressWin.startCloseTimer(4000);
   }

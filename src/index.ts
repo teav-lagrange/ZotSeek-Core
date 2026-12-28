@@ -412,7 +412,7 @@ class ZotSeekPlugin {
         this.logger.info('Index cleared via preferences');
 
         // Show additional alert for confirmation
-        setTimeout(() => {
+        getZotero().getMainWindow().setTimeout(() => {
           this.showAlert(getString('indexing-clearedMsg'));
         }, 500);
       }
@@ -776,13 +776,12 @@ class ZotSeekPlugin {
         if (progress.isCancelled()) {
           showQuickNotification(getString('repair-cancelled'), 'default', 3000);
         } else {
-          progress.error(getString('repair-modelChanged'), false);
-          setTimeout(() => progress.close(), 10000);
+          progress.error(getString('repair-modelChanged'), true);
         }
         return;
       }
 
-      const tick = 'chrome://zotero/skin/tick.png';
+      const tick = 'success';
       progress.setHeadline(getString('repair-complete'));
       progress.addLine(getString('repair-summaryChecked', { checked: summary.checked, repaired: summary.repaired }), tick);
       if (summary.repaired > 0) {
@@ -798,7 +797,7 @@ class ZotSeekPlugin {
         progress.addLine(getString('repair-summarySkipped', { count: skipped }));
       }
       if (summary.retryLater > 0) {
-        progress.addLine(getString('repair-summaryRetry', { retry: summary.retryLater }), 'chrome://zotero/skin/cross.png');
+        progress.addLine(getString('repair-summaryRetry', { retry: summary.retryLater }), 'warning');
       }
       progress.addLine(getString('indexing-completeDuration', { duration: formatDuration(Date.now() - startedAt) }), tick);
       progress.complete(getString('repair-complete'), true);
@@ -806,8 +805,7 @@ class ZotSeekPlugin {
       const message = error?.message || String(error);
       this.logger.error(`Repair failed: ${message}`);
       if (error?.stack) nativeLog.debug(error.stack);
-      progress.error(getString('repair-failed', { error: message }), false);
-      setTimeout(() => progress.close(), 10000);
+      progress.error(getString('repair-failed', { error: message }), true);
       this.showAlert(getString('repair-failed', { error: message }));
     }
   }
@@ -1003,13 +1001,11 @@ class ZotSeekPlugin {
     // the modelId it actually used so chunks carry it rather than this snapshot.
     const activeModelId = getActiveModelId();
 
-    const progressWin = new (Z.ProgressWindow as any)({ closeOnClick: true });
-    progressWin.changeHeadline('[ZotSeek] Indexing for new model...');
-    const itemRow = new progressWin.ItemProgress(
-      'chrome://zotero/skin/spinner-16px.png',
-      'Looking up items...'
-    );
-    progressWin.show();
+    const progressWin = new StableProgressWindow({
+      title: getString('indexing-progressTitle'),
+      cancelCallback: () => this.logger.info('Model coverage cancelled'),
+    });
+    progressWin.updateProgress('Looking up items...');
 
     try {
       await this.ensureStoreReady();
@@ -1019,40 +1015,45 @@ class ZotSeekPlugin {
 
       const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId);
       if (missing === 0) {
-        try { itemRow.setIcon('chrome://zotero/skin/tick.png'); } catch { /* ignore */ }
-        itemRow.setText('All items already covered by this model.');
-        progressWin.startCloseTimer(3000);
+
+        progressWin.complete('All items already covered by this model.');
+
         return;
       }
 
       if (zoteroItems.length === 0) {
-        try { itemRow.setIcon('chrome://zotero/skin/tick.png'); } catch { /* ignore */ }
-        itemRow.setText('No eligible items to index.');
-        progressWin.startCloseTimer(3000);
+
+        progressWin.complete('No eligible items to index.');
+
         return;
       }
 
-      itemRow.setText(`Loading model for ${zoteroItems.length} items...`);
+      progressWin.updateProgress(`Loading model for ${zoteroItems.length} items...`);
       const { recorded: totalItemsIndexed, chunks: totalChunksIndexed, failed: totalFailedChunks } =
         await indexingEngine.process(this.vectorStore!, this.logger, zoteroItems, activeModelId, {
           kind: 'model', mode: getIndexingMode(Z),
-          onStart: batch => itemRow.setText(`Extracting batch ${batch.number}/${batch.total}...`),
-          onEmbedding: (batch, count) => itemRow.setText(`Embedding batch ${batch.number}/${batch.total} (${count} chunks)...`),
-          onSaving: batch => itemRow.setText(`Saving batch ${batch.number}/${batch.total}...`),
+          checkpoint: async () => {
+            await progressWin.waitIfPaused();
+            if (progressWin.isCancelled()) throw new Error('Model coverage cancelled');
+          },
+          onStart: batch => progressWin.updateProgress(`Extracting batch ${batch.number}/${batch.total}...`),
+          onEmbedding: (batch, count) => progressWin.updateProgress(`Embedding batch ${batch.number}/${batch.total} (${count} chunks)...`),
+          onSaving: batch => progressWin.updateProgress(`Saving batch ${batch.number}/${batch.total}...`),
         }, invalidateItems);
       this.logger.info(`reindexForActiveModel: indexed ${totalItemsIndexed} items (${totalChunksIndexed} chunks, ${totalFailedChunks} failed) for model ${activeModelId}`);
       if (startedEmpty && totalFailedChunks === 0 && totalItemsIndexed === missing) recordRepairDone(activeModelId, true);
-      try { itemRow.setIcon('chrome://zotero/skin/tick.png'); } catch { /* ignore */ }
-      itemRow.setText(totalFailedChunks > 0
+
+      progressWin.complete(totalFailedChunks > 0
         ? `${totalChunksIndexed} chunks indexed (${totalFailedChunks} failed)`
         : `${totalChunksIndexed} chunks indexed`);
-      progressWin.startCloseTimer(4000);
+
 
     } catch (error: any) {
+      if (progressWin.isCancelled()) return;
       this.logger.error(`reindexForActiveModel failed: ${error?.message || error}`);
-      try { itemRow.setIcon('chrome://zotero/skin/cross.png'); } catch { /* ignore */ }
-      itemRow.setText(`Error: ${error?.message || 'unknown'}`);
-      progressWin.startCloseTimer(4000);
+
+      progressWin.error(`Error: ${error?.message || 'unknown'}`, true);
+
     }
   }
 
