@@ -1,7 +1,7 @@
 /**
  * Self-test suite for #53: an item with a failed chunk is never recorded as
- * indexed. Drives the real auto-index path (indexItemsSilent) on one real item
- * with a stubbed embedding call, then re-indexes it for real to restore it.
+ * indexed. Run the shared automatic indexing path with an injected failing
+ * pipeline, then restore the synthetic candidate via indexItemsSilent.
  *
  * The candidate is an item whose fresh extraction under the current prefs
  * matches what is stored, so the restoring run rewrites exactly what was there.

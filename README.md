@@ -623,23 +623,22 @@ After installation, ZotSeek is ready to use — open **Zotero → Settings → Z
 
 ### For Developers
 
+Use Node.js 22.13 or newer for the SQLite tests. Use an isolated Zotero 11 profile for runtime checks.
+
 ```bash
-# Clone the repository
-git clone https://github.com/introfini/ZotSeek
+git clone https://github.com/teav-lagrange/ZotSeek-Core
 cd ZotSeek-Core
-
-# Install dependencies (includes zotero-plugin-toolkit for stable progress windows)
-npm install
-
-# Build the plugin
+npm ci
+npm test
+npm run typecheck
+npm run check:versions
 npm run build
-
-# Create extension proxy file (macOS)
-echo "$(pwd)/build" > ~/Library/Application\ Support/Zotero/Profiles/*.default/extensions/zotseek@zotero.org
-
-# Restart Zotero with debug console
-open -a Zotero --args -purgecaches -ZoteroDebugText -jsconsole
+npm run build:dev
 ```
+
+The production plugin is in `build/`. The separate `build-dev/` tree includes the self-test runner. In a disposable profile only, enable `zotseek.devMode` to expose `Zotero.ZotSeek._selfTest` in the development build. Some suites deliberately change the index. The production build ignores this preference.
+
+Zotero 11 provides logging, menu registrations, reader and library events, and short notifications. A dedicated non-modal window shows long operations. Only the two results dialogs use Zotero Plugin Toolkit 7.0.0, through the shared virtualized table. See the [development guide](docs/DEVELOPMENT.md) for the architecture and checks.
 
 ### Building a Distributable XPI
 
@@ -718,7 +717,7 @@ While reading a PDF, you can search for related documents based on selected text
 
 1. Open a PDF in Zotero's reader
 2. Select a passage that describes a concept you want to explore
-3. Right-click → **"Find Related Documents"**
+3. Choose **Find Related Documents** in the text selection popup. The context menu also offers this action when the reader supplies selected text.
 4. ZotSeek opens with the selected text as the search query
 5. Results show documents related to that concept (current document is excluded)
 

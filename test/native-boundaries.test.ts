@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { buildSync } from 'esbuild';
 import { registerEndpoints, unregisterEndpoints } from '../src/server/server-manager';
 import { MCP_PATH } from '../src/server/mcp-endpoint';
 
@@ -30,7 +31,7 @@ function violations(file: string, source: string) {
   function visit(n: ts.Node) {
     const code = (v: ts.Node) => v.getText(tree).replace(/\s+|asany|[()]/g, '').replace(/\[['"]([\w$]+)['"]\]/g, '.$1');
     const report = () => hits.push(file + ':' + (tree.getLineAndCharacterOfPosition(n.getStart()).line + 1));
-    if (ts.isIdentifier(n) && n.text === 'PatchHelper') report();
+    if (ts.isIdentifier(n) && ['PatchHelper', '_iframeWindow', '_selectionRanges', '_readers', '_columns', '_rowCache'].includes(n.text)) report();
     if (ts.isCallExpression(n)) {
       const callee = code(n.expression);
       if (/\.(patch|mockImplementation|spyOn|mock\.method)$/.test(callee)) report();
@@ -64,4 +65,33 @@ test('runtime code and test suites do not patch host APIs, services or prototype
   }
   const files = ['bootstrap.js', ...['src', 'test', 'content'].flatMap(walk)];
   assert.deepEqual(files.flatMap(file => violations(file, fs.readFileSync(path.join(root, file), 'utf8'))), []);
+});
+
+test('only the two virtualized result bundles use Toolkit, and no patch utility ships', () => {
+  for (const [entry, table, dev] of [
+    ['src/index.ts', false, false],
+    ['src/dev/entry.ts', false, true],
+    ['src/ui/collection-export-dialog.ts', false, false],
+    ['src/ui/search-dialog-vtable.ts', true, false],
+    ['src/ui/similar-documents-dialog.ts', true, false],
+  ] as const) {
+    const { outputFiles, metafile } = buildSync({
+      entryPoints: [entry], platform: 'browser', target: 'firefox153', bundle: true,
+      write: false, metafile: true, logLevel: 'silent',
+    });
+    const output = outputFiles[0].text;
+    const inputs = Object.keys(metafile.inputs);
+    assert.equal(inputs.some(f => f.includes('/zotero-plugin-toolkit/')), table, entry);
+    assert.equal(inputs.some(f => f.startsWith('src/dev/')), dev, entry);
+    assert.equal(output.includes('VirtualizedTableHelper'), table, entry);
+    assert.equal(output.includes('_selfTest'), dev, entry);
+    // Toolkit's tree-shaken build retains its unused waitForReader export.
+    // Guard host internals in our AST above. No patch utility may be bundled.
+    const forbidden = output.match(/PatchHelper|No patch data set|ProgressWindowHelper|_selectionRanges/);
+    assert.equal(forbidden?.[0], undefined, entry);
+  }
+  const file = 'src/ui/results-table.ts';
+  const source = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+  assert.match(source, /import \{ VirtualizedTableHelper \} from 'zotero-plugin-toolkit'/);
+  assert.equal((source.match(/['"]zotero-plugin-toolkit['"]/g) ?? []).length, 1);
 });

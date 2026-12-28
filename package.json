@@ -26,7 +26,7 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",
-    "zotero-plugin-toolkit": "^5.1.0-beta.13"
+    "zotero-plugin-toolkit": "7.0.0"
   },
   "engines": {
     "node": ">=18.0.0"

@@ -69,6 +69,7 @@ function copyStaticFiles() {
   const prefsDest = path.resolve(buildDir, 'prefs.js');
   if (fs.existsSync(prefsSrc)) {
     fs.copyFileSync(prefsSrc, prefsDest);
+    if (isDev) fs.appendFileSync(prefsDest, '\npref("zotseek.devMode", false);\n');
     console.log('Copied prefs.js');
   }
 
@@ -243,10 +244,22 @@ async function build() {
     for (const options of entries) {
       options.metafile = true;
       options.plugins = [{
-        name: 'production-boundary',
+        name: 'bundle-boundaries',
         setup(builder) {
+          builder.onResolve({ filter: /^zotero-plugin-toolkit($|\/)/ }, args => {
+            if (args.path !== 'zotero-plugin-toolkit' ||
+                args.importer !== path.resolve(srcDir, 'ui/results-table.ts')) {
+              throw new Error('Only the results table may import Toolkit: ' + args.importer);
+            }
+          });
           builder.onEnd(result => {
-            if (isDev || !result.metafile) return;
+            if (!result.metafile) return;
+            const inputs = Object.keys(result.metafile.inputs);
+            const toolkitAllowed = options === searchDialogBuildOptions || options === similarDocsBuildOptions;
+            if (!toolkitAllowed && inputs.some(file => file.includes('node_modules/zotero-plugin-toolkit/'))) {
+              throw new Error('Toolkit leaked into ' + options.outfile);
+            }
+            if (isDev) return;
             const devFiles = Object.keys(result.metafile.inputs).filter(file => file.startsWith('src/dev/'));
             if (devFiles.length) throw new Error('Production depends on self-tests: ' + devFiles.join(', '));
           });

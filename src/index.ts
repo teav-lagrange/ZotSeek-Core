@@ -1,4 +1,3 @@
-import { nativeLog } from './utils/logger';
 /**
  * ZotSeek - Semantic Search for Zotero
  *
@@ -24,7 +23,6 @@ import { getZotero } from './utils/zotero-helper';
 import { itemTitle } from './utils/item-metadata';
 import { autoIndexManager, isNoteIndexingEnabled } from './core/auto-index-manager';
 import { getString } from './utils/locale';
-// Use stable progress window from toolkit to avoid crashes
 import { StableProgressWindow, showQuickNotification } from './utils/stable-progress';
 // UI components
 import { searchDialogWithVTable } from './ui/search-dialog-with-vtable';
@@ -51,7 +49,7 @@ import { collectCollectionItems } from './utils/collection-items';
 import { collectNoteBackfillItems, NoteBackfillDeps } from './utils/note-backfill';
 import { cleanupObserver } from './core/index-cleanup-observer';
 
-import { Logger } from './utils/logger';
+import { Logger, nativeLog } from './utils/logger';
 
 /**
  * Wire the notes-backfill selection to the live Zotero and the vector store.
@@ -182,7 +180,10 @@ class ZotSeekPlugin {
     onShutdown: () => this.onShutdown(),
     onMainWindowLoad: (win: Window) => this.onMainWindowLoad(win),
     onMainWindowUnload: (win: Window) => this.onMainWindowUnload(win),
-    onLibraryViewLoad: (win: Window, view: any) => toolbarButton.add(win, view),
+    onLibraryViewLoad: (win: any, view: any) => {
+      toolbarButton.add(win, view);
+      void itemTreeIndexColumn.onViewReady(win.ZoteroPane, view.itemsView);
+    },
     onLibraryViewUnload: (_win: Window, view: any) => toolbarButton.remove(view),
     onPrefsEvent: (type: string, data: any) => this.onPrefsEvent(type, data),
   };

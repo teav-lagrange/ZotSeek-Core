@@ -21,12 +21,12 @@ import { ItemTreeIndexColumn } from '../src/ui/item-tree-column';
 const NAMESPACED_KEY = 'zotseek\\@zotero\\.org-zotseek-index-status';
 
 test('unregisters the column under the key Zotero returned when registering it', async () => {
-  // firstShown skips the first-run reveal, which needs a real item tree
   const stub = installZoteroStub({ 'zotseek.indexStatusColumn.firstShown': true });
+  stub.getMainWindow = () => null;
   const unregistered: unknown[] = [];
   stub.ItemTreeManager = {
-    registerColumns: async () => [NAMESPACED_KEY],
-    unregisterColumns: async (keys: unknown) => { unregistered.push(keys); },
+    registerColumn: () => NAMESPACED_KEY,
+    unregisterColumn: (keys: unknown) => { unregistered.push(keys); },
   };
 
   const column = new ItemTreeIndexColumn();
@@ -34,4 +34,37 @@ test('unregisters the column under the key Zotero returned when registering it',
   await column.unregister();
 
   assert.deepEqual(unregistered, [NAMESPACED_KEY]);
+});
+
+test('native column settings preserve user choices and refresh every library view', async () => {
+  const z = installZoteroStub();
+  const calls: string[] = [];
+  let settings: any = { title: { width: '170' } };
+  const makeView = (name: string) => ({
+    prefsId: 'main',
+    async reloadColumnPrefs() { calls.push(name + ':reload'); },
+    invalidateRowCache(all: boolean) { assert.equal(all, true); calls.push(name + ':rows'); },
+    tree: { invalidate() { calls.push(name + ':paint'); } },
+  });
+  const a = makeView('a'), b = makeView('b');
+  const pane = {
+    libraryViews: [{ itemsView: a }, { itemsView: b }], itemsView: a,
+    getItemTreeColumnPrefs() { return settings; },
+    setItemTreeColumnPrefs(_: string, prefs: any) { settings = prefs; },
+  };
+  z.getMainWindow = () => ({ ZoteroPane: pane });
+  z.getMainWindows = () => [z.getMainWindow()];
+  z.ItemTreeManager = { registerColumn: () => NAMESPACED_KEY, unregisterColumn() {} };
+  const column = new ItemTreeIndexColumn();
+  await column.register({} as any);
+  assert.deepEqual(settings, { title: { width: '170' }, [NAMESPACED_KEY]: { hidden: false } });
+  settings[NAMESPACED_KEY].hidden = true;
+  z.Prefs.clear('zotseek.indexStatusColumn.firstShown', true);
+  await column.onViewReady(pane, b);
+  assert.equal(settings[NAMESPACED_KEY].hidden, true);
+  column.invalidate([1]);
+  column.invalidate([2]);
+  await new Promise(resolve => setTimeout(resolve, 550));
+  assert.deepEqual(calls, ['a:reload', 'a:rows', 'a:paint', 'b:rows', 'b:paint']);
+  await column.unregister();
 });

@@ -27,7 +27,9 @@ let useWebGPU = false; // Will be set after actual GPU adapter check
 import { pipeline, env } from '@huggingface/transformers';
 
 // CRITICAL: Configure wasmPaths BEFORE any pipeline initialization
-env.backends.onnx.wasm.wasmPaths = 'chrome://zotseek/content/wasm/';
+const wasm = env.backends.onnx.wasm;
+if (!wasm) throw new Error('The bundled ONNX Runtime has no WebAssembly backend');
+wasm.wasmPaths = 'chrome://zotseek/content/wasm/';
 
 // Configure for local/bundled operation
 env.allowRemoteModels = false;
@@ -39,7 +41,7 @@ env.useBrowserCache = false;
 
 // Use multiple threads for faster embedding
 // ChromeWorker supports SharedArrayBuffer in Zotero's privileged context
-env.backends.onnx.wasm.numThreads = navigator.hardwareConcurrency || 4;
+wasm.numThreads = navigator.hardwareConcurrency || 4;
 
 // Log configuration
 postMessage({
@@ -47,9 +49,9 @@ postMessage({
   level: 'info',
   message: 'Transformers.js v3 environment configured',
   data: {
-    wasmPaths: env.backends.onnx.wasm.wasmPaths,
+    wasmPaths: wasm.wasmPaths,
     webGPUDetected: hasWebGPU,
-    numThreads: env.backends.onnx.wasm.numThreads,
+    numThreads: wasm.numThreads,
   }
 });
 

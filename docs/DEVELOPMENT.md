@@ -1,4 +1,19 @@
-# ZotSeek Plugin - Development Guide
+# Developing ZotSeek-Core for Zotero 11
+
+Use the [build instructions](../README.md#for-developers) and [engineering rules](../AGENTS.md). Both the install manifest and the update manifest require Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
+
+## Runtime boundaries
+
+- Bootstrap owns one plugin instance. It forwards both library view events. `src/ui/native-menus.ts` registers menus once through MenuManager and uses the command context. `src/ui/toolbar-button.ts` attaches a button to each existing and newly loaded library view. Reader controls are added when Zotero renders its toolbar or text selection popup. Reopen an existing reader after enabling the plugin if its toolbar was already rendered.
+- Use `Logger` for diagnostics. Zotero controls collection through its own Debug Output Logging settings. Pass errors separately so the original stack survives. Keep queries, selected text and document contents out of logs.
+- Use Zotero's own ProgressWindow for short notifications. Long tasks own a non-modal `indexProgress.xhtml` window. Pause and cancel take effect at safe checkpoints. Dismissing an active cancellable window requests cancellation. Closing a completed window leaves the result intact.
+- Only `src/ui/results-table.ts` imports `VirtualizedTableHelper`. Keep Toolkit out of the main plugin, worker, export dialog, search service and indexing engine. The build checks the module graph and tests inspect the emitted code.
+- Never substitute methods on Zotero, existing services or prototypes. Use injected dependencies and isolated doubles. Install the development build only in a disposable profile with synthetic data. With the global preference `zotseek.devMode` enabled, run a named suite using `await Zotero.ZotSeek._selfTest.runSelfTest('task-44-hybrid-backfill')`.
+- Check multi-window menus, toolbar teardown, selection search, progress cancellation, model switching, local offline inference, semantic and hybrid results, and opt-in REST and MCP requests in Zotero. Compare SIMD and JavaScript results on the same fixtures.
+
+## Historical development journal
+
+The following journal records the original implementation. Its old targets, installation commands and API examples are historical. The current ZotSeek-Core requirements and build commands above take precedence.
 
 > **📝 Disclaimer:** This is a development journal documenting lessons learned while building ZotSeek. It contains hard-won insights about Zotero 8 plugin development, ChromeWorker + Transformers.js integration, and SQLite quirks. Some information may be version-specific. Use as a reference, not a step-by-step tutorial.
 >

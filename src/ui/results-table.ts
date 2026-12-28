@@ -147,18 +147,7 @@ export class SearchResultsTable {
     this.container.innerHTML = '';
 
     try {
-      this.logger.debug('Creating VirtualizedTableHelper...');
-      
-      // Check if VirtualizedTableHelper is available
-      if (!VirtualizedTableHelper) {
-        throw new Error('VirtualizedTableHelper is not available');
-      }
-      
-      this.logger.debug('VirtualizedTableHelper constructor found, creating instance...');
-      
-      this.logger.debug('Columns configuration:', JSON.stringify(this.options.columns));
-      
-      // Create the VirtualizedTable - following zotero-addons pattern
+      // The sole Toolkit boundary. The surrounding dialog owns the window and its lifetime.
       this.tableHelper = new VirtualizedTableHelper(win)
       .setContainerId(this.options.containerId)
       .setProp({
@@ -171,11 +160,7 @@ export class SearchResultsTable {
         linesPerRow: 1.6,  // Match zotero-addons row height
       })
       .setProp('getRowCount', () => this.results.length)
-      .setProp('getRowData', (index: number) => {
-        const data = this.getRowData(index);
-        this.logger.debug(`getRowData(${index}):`, JSON.stringify(data));
-        return data;
-      })
+      .setProp('getRowData', (index: number) => this.getRowData(index))
       .setProp('getRowString', (index: number) => this.results[index]?.title || '')
       .setProp('onSelectionChange', (selection: { selected: Set<number> }) => {
         if (this.options.onSelectionChange) {
