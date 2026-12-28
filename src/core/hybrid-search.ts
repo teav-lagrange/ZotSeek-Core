@@ -691,6 +691,8 @@ export class HybridSearchEngine {
         rrfScore += keywordWeight * (1 / (k + keyword.rank));
       }
 
+      if (rrfScore === 0) continue;
+
       // Determine source
       let source: 'both' | 'semantic' | 'keyword';
       if (semantic && keyword) {
@@ -865,7 +867,7 @@ export class HybridSearchEngine {
 
     return this.search(query, {
       ...options,
-      semanticWeight: analysis.semanticWeight,
+      semanticWeight: options.semanticWeight ?? analysis.semanticWeight,
     });
   }
 

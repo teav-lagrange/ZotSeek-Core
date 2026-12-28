@@ -1557,9 +1557,9 @@ Maximum: 1.00 (100%)
 | Preference | Default | Description |
 |------------|---------|-------------|
 | `hybridSearch.mode` | `"hybrid"` | `"hybrid"`, `"semantic"`, or `"keyword"` |
-| `hybridSearch.semanticWeightPercent` | `50` | Balance (0=keyword, 100=semantic) |
-| `hybridSearch.rrfK` | `60` | RRF constant (higher = more weight to top ranks) |
-| `hybridSearch.autoAdjustWeights` | `true` | Auto-adjust based on query analysis |
+| `hybridSearch.semanticWeightPercent` | `50` | Manual weight from 0 (keyword) to 100 (semantic) when auto-adjustment is off. |
+| `hybridSearch.rrfK` | `60` | Positive integer. Larger values reduce the relative advantage of higher ranks. |
+| `hybridSearch.autoAdjustWeights` | `true` | Adjust the weight for each query. An explicit request weight takes priority. |
 | `minSimilarityPercent` | `30` | Minimum similarity of semantic matches |
 
 ### Chunking Settings

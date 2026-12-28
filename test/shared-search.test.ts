@@ -150,3 +150,25 @@ test('AND requires an eligible hit in each box and ranks mixed evidence before l
   ]);
   assert.deepEqual((await query(2)).map(r => r.itemId), [5,2]);
 });
+
+test('hybrid preferences keep zero and yield to explicit weights and automatic analysis', async () => {
+  const prefix = 'extensions.zotero.zotseek.hybridSearch.';
+  const z = installZoteroStub({[prefix+'autoAdjustWeights']:false,[prefix+'rrfK']:23});
+  const calls: unknown[] = [];
+  const service = createSearchService({
+    async search(_, o) { calls.push([o?.semanticWeight,o?.rrfK]); return []; },
+    async smartSearch(_, o) { calls.push(['auto',o?.rrfK]); return []; },
+  });
+  const revision = service.searchRevision();
+  for (const percent of [0,50,100,-1,125]) {
+    z.Prefs.set(prefix+'semanticWeightPercent',percent,true);
+    if (percent === 0) assert.notEqual(service.searchRevision(),revision);
+    await service.searchQueries(['delta']);
+  }
+  assert.equal(service.searchRevision(),revision);
+  z.Prefs.set(prefix+'autoAdjustWeights',true,true);
+  z.Prefs.set(prefix+'rrfK',0,true);
+  await service.searchQueries(['delta']);
+  await service.searchQueries(['delta'],{semanticWeight:0,rrfK:9});
+  assert.deepEqual(calls,[[0,23],[.5,23],[1,23],[.5,23],[.5,23],['auto',60],[0,9]]);
+});

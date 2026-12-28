@@ -232,3 +232,16 @@ test('reject stale query vectors and mid-ranking model changes', async () => {
     return true;
   }}), /Model changed/);
 });
+
+test('opposing keyword and semantic ranks follow the selected weight and RRF constant', async () => {
+  const { api, z } = await fixture([{title:'delta',scores:[.1]},{title:'river',scores:[1]}]);
+  const prefix = 'extensions.zotero.zotseek.hybridSearch.';
+  z.Prefs.set(prefix+'autoAdjustWeights',false,true);
+  z.Prefs.set(prefix+'rrfK',9,true);
+  for (const [percent,id] of [[0,1],[100,2]]) {
+    z.Prefs.set(prefix+'semanticWeightPercent',percent,true);
+    const {results} = await api.searchQueries(['delta'],{mode:'hybrid'});
+    assert.equal(results[0].itemId,id);
+    assert.equal(results[0].rrfScore, .1);
+  }
+});
