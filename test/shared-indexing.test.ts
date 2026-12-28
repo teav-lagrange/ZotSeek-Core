@@ -2,8 +2,6 @@ import { installZoteroStub } from './helpers/zotero-stub';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { IndexingEngine } from '../src/core/indexing-engine';
-import { embeddingPipeline } from '../src/core/embedding-pipeline';
-import { textExtractor } from '../src/core/text-extractor';
 import { getActiveModelId } from '../src/core/model-registry';
 import type { IVectorStore, PaperEmbedding } from '../src/core/storage-factory';
 
@@ -17,7 +15,6 @@ function fixture(t: TestContext, n = 1) {
   z.Items.get = (id: number) => items[id - 1];
   z.Items.getAsync = async (ids: number[]) => ids.map(z.Items.get);
   const model = getActiveModelId();
-  const engine = new IndexingEngine();
   const writes: PaperEmbedding[][] = [];
   const invalidated: number[][] = [];
   const store = {
@@ -34,16 +31,20 @@ function fixture(t: TestContext, n = 1) {
     itemId: item.id, itemKey: item.key, libraryId: 1, contentHash: 'hash', title: item.key,
     chunks: [{ index: 0, text: 'passage', type: 'summary' }],
   }));
-  t.mock.method(textExtractor, 'extractChunksFromItems', extract);
-  t.mock.method(embeddingPipeline, 'init', async () => {});
-  t.mock.method(embeddingPipeline, 'getModelId', () => model);
-  t.mock.method(embeddingPipeline, 'isServerBacked', () => true);
-  t.mock.method(embeddingPipeline, 'embedDocuments', async (texts: string[]) => texts.map(() => [1, 0]));
+  const failures = { offline: '', incomplete: false, model };
+  const engine = new IndexingEngine({
+    async init() { if (failures.offline) throw Error(failures.offline); },
+    getModelId: () => failures.model,
+    isServerBacked: () => true,
+    embedDocuments: async (texts: string[]) => failures.incomplete ? [] : texts.map(() => [1, 0]),
+    async embed() { throw Error('unexpected local inference'); },
+    async setModel() { throw Error('unexpected model switch'); },
+  }, { extractChunksFromItems: extract as any });
   const process = (opts: Partial<Parameters<IndexingEngine['process']>[4]> = {}) =>
     engine.run(() => engine.process(store, { info() {}, warn() {} }, items, model,
       { kind: 'bulk', mode: 'abstract', ...opts } as Parameters<IndexingEngine['process']>[4],
       ids => invalidated.push(ids)));
-  return { engine, store, items, writes, invalidated, process, model };
+  return { engine, store, items, writes, invalidated, process, model, failures };
 }
 
 test('bulk and model coverage write bounded checkpoints and release the writer', async t => {
@@ -70,9 +71,9 @@ test('selection deduplicates items and only ordinary bulk skips existing coverag
 });
 
 test('an all-reused automatic update does not initialize the model', async t => {
-  const { process, store } = fixture(t);
+  const { process, store, failures } = fixture(t);
   store.getChunkTextEmbeddings = async () => new Map([['passage', [1,0]]]);
-  t.mock.method(embeddingPipeline, 'init', async () => { throw Error('offline'); });
+  failures.offline = 'offline';
   const result = await process({ kind: 'auto' });
   assert.equal(result.reused, 1);
   assert.equal(result.recorded, 1);
@@ -105,10 +106,10 @@ test('items trashed during embedding cannot be resurrected', async t => {
 });
 
 test('wrong model and incomplete server replies never reach the store', async t => {
-  const { process, engine, writes } = fixture(t);
-  t.mock.method(embeddingPipeline, 'embedDocuments', async () => []);
+  const { process, engine, writes, failures } = fixture(t);
+  failures.incomplete = true;
   await assert.rejects(process(), /Incomplete/);
-  t.mock.method(embeddingPipeline, 'getModelId', () => 'different');
+  failures.model = 'different';
   await assert.rejects(process(), /model/);
   assert.deepEqual(writes, []);
   assert.equal(engine.busy, false);
@@ -130,10 +131,10 @@ test('busy writers reject maintenance and replay coalesced automatic work after 
 });
 
 test('failed initialization leaves the old index in place on rebuild', async t => {
-  const { engine, store, model } = fixture(t);
+  const { engine, store, model, failures } = fixture(t);
   let cleared = false;
   store.clear = async () => { cleared = true; };
-  t.mock.method(embeddingPipeline, 'init', async () => { throw Error('not ready'); });
+  failures.offline = 'not ready';
   await assert.rejects(engine.run(() => engine.prepareBulk(store, model, async () => {}, true)), /not ready/);
   assert.equal(cleared, false);
 });

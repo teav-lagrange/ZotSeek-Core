@@ -7,6 +7,9 @@
  * matches what is stored, so the restoring run rewrites exactly what was there.
  */
 
+import { indexingEngine } from '../../core/indexing-engine';
+import { vectorStoreSQLite } from '../../core/vector-store-sqlite';
+import { invalidateItems } from '../../index';
 import { selfTest, scenario, assertEq, assertTrue, Scenario } from '../self-test';
 import { getActiveModelId } from '../../core/model-registry';
 import { embeddingPipeline } from '../../core/embedding-pipeline';
@@ -64,18 +67,22 @@ async function markLastChunk(pk: number, modelId: string): Promise<void> {
     [MARK, pk, modelId, pk, modelId]);
 }
 
-async function withFailingEmbed<T>(fn: () => Promise<T>): Promise<{ result: T; calls: number }> {
-  const original = embeddingPipeline.embed;
+async function withFailingEmbed(item: any, modelId: string): Promise<{ calls: number }> {
   let calls = 0;
-  (embeddingPipeline as any).embed = async () => {
-    calls++;
-    throw new Error('task-53 stub: embedding refused');
-  };
-  try {
-    return { result: await fn(), calls };
-  } finally {
-    (embeddingPipeline as any).embed = original;
-  }
+  await indexingEngine.run(() => indexingEngine.process(
+    vectorStoreSQLite, { info() {}, warn() {} }, [item], modelId,
+    { kind: 'auto', mode: getIndexingMode(Zotero) }, invalidateItems, {
+      init: () => embeddingPipeline.init(),
+      getModelId: () => modelId,
+      isServerBacked: () => false,
+      embedDocuments: async () => { throw new Error('unexpected server call'); },
+      embed: async () => {
+        calls++;
+        throw new Error('task-53 stub: embedding refused');
+      },
+    },
+  ));
+  return { calls };
 }
 
 selfTest.register('task-53-partial-write', async () => {
@@ -101,7 +108,7 @@ selfTest.register('task-53-partial-write', async () => {
       await markLastChunk(c.pk, modelId);
       await Zotero.DB.queryAsync(
         `UPDATE ${DB}.item_models SET content_hash = 'task-53-stale' WHERE item_pk = ? AND model_id = ?`, [c.pk, modelId]);
-      const { calls } = await withFailingEmbed(() => plugin.indexItemsSilent([c.item]));
+      const { calls } = await withFailingEmbed(c.item, modelId);
       assertTrue(calls > 0, 'the run must have tried to embed the changed chunk');
       const s = await state(c.pk, modelId);
       assertEq(s.count, original.count, 'chunk count');
@@ -121,7 +128,7 @@ selfTest.register('task-53-partial-write', async () => {
     results.push(await scenario('a first-time item with a failed chunk gets its good chunks and no row', async () => {
       await markLastChunk(c.pk, modelId);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB}.item_models WHERE item_pk = ? AND model_id = ?`, [c.pk, modelId]);
-      const { calls } = await withFailingEmbed(() => plugin.indexItemsSilent([c.item]));
+      const { calls } = await withFailingEmbed(c.item, modelId);
       assertTrue(calls > 0, 'the run must have tried to embed the changed chunk');
       const s = await state(c.pk, modelId);
       assertEq(s.count, c.count - 1, 'every chunk but the failed one');

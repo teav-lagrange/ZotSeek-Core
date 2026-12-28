@@ -15,18 +15,19 @@ export interface DatabaseSync {
   prepare(sql: string): { all(...params: any[]): any[]; setReturnArrays?(on: boolean): void };
 }
 
-// Some Node versions announce node:sqlite as experimental the moment it loads,
-// so it is required here, with that one warning held back.
-const emitWarning = process.emitWarning;
-process.emitWarning = ((warning: any, ...rest: any[]) => {
-  if (!String(warning).includes('SQLite')) (emitWarning as any).call(process, warning, ...rest);
-}) as typeof process.emitWarning;
 const sqlite: { DatabaseSync: new (path: string) => DatabaseSync } = require('node:sqlite');
-process.emitWarning = emitWarning;
 
-// The store logs every step through the toolkit, which also prints each line to
-// the console with a stack trace. The stub's debugLog still records them.
-console.groupCollapsed = console.groupEnd = console.trace = () => {};
+class MemoryStore extends VectorStoreSQLite {
+  invalidations = 0;
+  protected override async ensureInit() {}
+  protected override async attachDatabase() {}
+  override async detachDatabase() {}
+  protected override getDbPath() { return '/nowhere'; }
+  override invalidateCache() {
+    this.invalidations++;
+    super.invalidateCache();
+  }
+}
 
 function makeDB(db: DatabaseSync) {
   let inTransaction = false;
@@ -81,7 +82,7 @@ function makeDB(db: DatabaseSync) {
  */
 export async function openTestStore(
   prefs: Record<string, unknown> = {},
-): Promise<{ store: VectorStoreSQLite; secondStore: () => VectorStoreSQLite; db: DatabaseSync; zotero: ZoteroStub }> {
+): Promise<{ store: MemoryStore; secondStore: () => MemoryStore; db: DatabaseSync; zotero: ZoteroStub }> {
   const db = new sqlite.DatabaseSync(':memory:');
   db.exec(`ATTACH ':memory:' AS zotseek`);
 
@@ -92,11 +93,7 @@ export async function openTestStore(
   zotero.Items.getIDFromLibraryAndKey = (libraryID: number, key: string) =>
     zotero.itemIds.get(`${libraryID}/${key}`) ?? false;
 
-  const secondStore = () => {
-    const other = new VectorStoreSQLite();
-    (other as any).ensureInit = async () => {};
-    return other;
-  };
+  const secondStore = () => new MemoryStore();
   const store = secondStore();
   await (store as any).createTables();
 

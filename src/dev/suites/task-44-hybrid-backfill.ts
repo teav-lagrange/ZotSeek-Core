@@ -20,7 +20,7 @@
 
 import { selfTest, scenario, assertTrue, assertEq } from '../self-test';
 import { HybridSearchEngine, HybridSearchResult } from '../../core/hybrid-search';
-import { searchEngine } from '../../core/search-engine';
+import { SearchEngine, searchEngine } from '../../core/search-engine';
 import { embeddingPipeline } from '../../core/embedding-pipeline';
 
 declare const Zotero: any;
@@ -132,17 +132,16 @@ selfTest.register('task-44-hybrid-backfill', async () => {
       // second embedQuery would be a whole extra inference, or an extra HTTP
       // round trip on a server-backed model.
       if (!query) return;
-      const original = embeddingPipeline.embedQuery.bind(embeddingPipeline);
       let calls = 0;
-      (embeddingPipeline as any).embedQuery = async (q: string) => {
-        calls++;
-        return original(q);
-      };
-      try {
-        await engine.search(query, { finalTopK: 10, minSimilarity: 0 });
-      } finally {
-        (embeddingPipeline as any).embedQuery = original;
-      }
+      const measured = new HybridSearchEngine(new SearchEngine({
+        init: () => embeddingPipeline.init(),
+        isReady: () => embeddingPipeline.isReady(),
+        embedQuery(query) {
+          calls++;
+          return embeddingPipeline.embedQuery(query);
+        },
+      }));
+      await measured.search(query, { finalTopK: 10, minSimilarity: 0 });
       assertEq(calls, 1, `embedQuery ran ${calls} times for one hybrid search`);
     }),
 

@@ -280,12 +280,9 @@ test('a paper that appears in the library gets its local id without a reload', a
 test('losing the connection, closing and deleting the file invalidate', async () => {
   for (const act of [(s: any) => s.reattachAfterConnectionLoss(), (s: any) => s.close(), (s: any) => s.deleteDatabase()]) {
     const { store } = await openTestStore();
-    Object.assign(store as any, { attachDatabase: async () => {}, detachDatabase: async () => {}, getDbPath: () => '/nowhere' });
-    let calls = 0;
-    const real = store.invalidateCache.bind(store);
-    store.invalidateCache = () => { calls++; real(); };
+    const before = store.invalidations;
     await act(store);
-    assert.ok(calls > 0);
+    assert.ok(store.invalidations > before);
   }
 });
 

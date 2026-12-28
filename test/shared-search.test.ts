@@ -2,9 +2,8 @@ import { installZoteroStub } from './helpers/zotero-stub';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
-import { searchService } from '../src/core/search-service';
-import { HybridSearchEngine, type HybridSearchResult } from '../src/core/hybrid-search';
-import { searchEngine } from '../src/core/search-engine';
+import { createSearchService } from '../src/core/search-service';
+import type { HybridSearchResult } from '../src/core/hybrid-search';
 import { isSearchInProgress, withSearchPaused } from '../src/core/search-activity';
 
 function hit(itemId: number, score: number): HybridSearchResult {
@@ -24,8 +23,11 @@ test('standalone dialogs cannot instantiate an engine, worker, store or cache', 
   }
 });
 
-test('one engine owns smart weighting, exclusion and the best passage of each item', async t => {
-  t.mock.method(HybridSearchEngine.prototype, 'smartSearch', async () => [hit(1,.4), hit(2,.8), hit(1,.9), hit(3,1)]);
+test('one engine owns smart weighting, exclusion and the best passage of each item', async () => {
+  const searchService = createSearchService({
+    smartSearch: async () => [hit(1,.4), hit(2,.8), hit(1,.9), hit(3,1)],
+    async search() { throw Error('expected smart search'); },
+  });
   const opts = { mode: 'hybrid', autoAdjustWeights: true, excludeItemId: 3 } as const;
   const { raw, results } = await searchService.searchQueries(['q'], opts);
   assert.deepEqual(raw.map(r => r.itemId), [1,2,1]);
@@ -34,12 +36,13 @@ test('one engine owns smart weighting, exclusion and the best passage of each it
   assert.deepEqual(passages.results, raw);
 });
 
-test('multiple queries preserve beta thresholds, ranking, AND formulas and OR', async t => {
-  t.mock.method(HybridSearchEngine.prototype, 'search', async (q: string, opts: any) => {
+test('multiple queries preserve beta thresholds, ranking, AND formulas and OR', async () => {
+  const search = async (q: string, opts: any) => {
     assert.equal(opts.minSimilarity, .15);
     assert.equal(opts.finalTopK, 100);
     return q === 'first' ? [hit(1, .9), hit(2, 1)] : [hit(1, .4), hit(3, .1)];
-  });
+  };
+  const searchService = createSearchService({ search, smartSearch: search });
   const run = async (operator: 'and' | 'or', andFormula: 'min' | 'product' | 'average', minSimilarity = .3) =>
     (await searchService.searchQueries(['first','second'], { operator, andFormula, minSimilarity })).results;
   assert.deepEqual(await run('and','min',.5), []);
@@ -49,14 +52,18 @@ test('multiple queries preserve beta thresholds, ranking, AND formulas and OR', 
   assert.deepEqual((await run('or','min')).map(r => r.queryScores), [[1,0],[.9,.4]]);
 });
 
-test('maintenance drains admitted requests and releases new ones even on failure', async t => {
+test('maintenance drains admitted requests and releases new ones even on failure', async () => {
   let resume!: () => void;
   const waiting = new Promise<void>(resolve => { resume = resolve; });
   const events: string[] = [];
-  t.mock.method(searchEngine, 'search', async (q: string) => {
-    events.push(q);
-    if (q === 'first') await waiting;
-    return [];
+  const searchService = createSearchService(undefined, {
+    async findSimilar() { return []; },
+    async findSimilarByIdentity() { return []; },
+    async search(q: string) {
+      events.push(q);
+      if (q === 'first') await waiting;
+      return [];
+    },
   });
   const first = searchService.search('first');
   assert.equal(isSearchInProgress(), true);
@@ -70,17 +77,18 @@ test('maintenance drains admitted requests and releases new ones even on failure
   assert.equal(isSearchInProgress(), false);
 });
 
-test('dialogs and HTTP share defaults while explicit options stay authoritative', async t => {
+test('dialogs and HTTP share defaults while explicit options stay authoritative', async () => {
   const z = installZoteroStub({
     'zotseek.topK': 7,
     'zotseek.minSimilarityPercent': 42,
     'extensions.zotero.zotseek.hybridSearch.autoAdjustWeights': false,
   });
   const calls: any[] = [];
-  t.mock.method(HybridSearchEngine.prototype, 'search', async (_: string, opts: any) => {
+  const search = async (_: string, opts: any) => {
     calls.push(opts);
     return [];
-  });
+  };
+  const searchService = createSearchService({ search, smartSearch: search });
   const revision = searchService.searchRevision();
   await searchService.searchQueries(['first']);
   assert.equal(calls[0].finalTopK, 7);

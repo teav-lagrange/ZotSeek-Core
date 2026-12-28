@@ -54,7 +54,10 @@ function invalidateServerProbe(doc: any, state: ProbeState): void {
   if (els.add) els.add.disabled = true;
 }
 
-async function testServerConnection(doc: any, state: ProbeState): Promise<void> {
+const listServerModels = (baseUrl: string) =>
+  new ServerEmbeddingClient({ baseUrl, serverModelName: '' }).listModels();
+
+async function testServerConnection(doc: any, state: ProbeState, list: typeof listServerModels): Promise<void> {
   if (state.testing) return;
   state.testing = true;
   const gen = ++state.generation;
@@ -65,8 +68,7 @@ async function testServerConnection(doc: any, state: ProbeState): Promise<void> 
     const raw = (els.url?.value || '').trim();
     const base = assertLoopbackUrl(raw); // throws with a user-readable message
     setServerStatus(doc, 'Connecting...');
-    const client = new ServerEmbeddingClient({ baseUrl: base.origin, serverModelName: '' });
-    const models = await client.listModels();
+    const models = await list(base.origin);
     if (gen !== state.generation || !docAlive(doc)) return;
     if (models.length === 0) {
       setServerStatus(doc, 'Connected, but the server lists no models. Load a model in the server first.');
@@ -157,10 +159,10 @@ async function addProbedServerModel(doc: any, state: ProbeState): Promise<void> 
   }
 }
 
-export function initServerSection(doc: Document, events: PreferenceEvents): void {
+export function initServerSection(doc: Document, events: PreferenceEvents, list = listServerModels): void {
   const state: ProbeState = { generation: 0, probe: null, testing: false };
   const els = serverSectionEls(doc);
-  events.on(els.test, 'command', () => { void testServerConnection(doc, state); });
+  events.on(els.test, 'command', () => { void testServerConnection(doc, state, list); });
   events.on(els.modelMenu, 'command', () => { void probeServerModel(doc, state); });
   events.on(els.add, 'command', () => { void addProbedServerModel(doc, state); });
   // Editing the URL or API key invalidates any completed/in-flight probe: the persisted

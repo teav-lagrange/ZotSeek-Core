@@ -107,12 +107,12 @@ interface ItemSimilarity {
 }
 
 export class SearchEngine {
-  private store: IVectorStore | null = null;
-  private pipeline: EmbeddingPipeline;
   private logger: Logger;
 
-  constructor(pipeline: EmbeddingPipeline = embeddingPipeline) {
-    this.pipeline = pipeline;
+  constructor(
+    private readonly pipeline: Pick<EmbeddingPipeline, 'isReady' | 'init' | 'embedQuery'> = embeddingPipeline,
+    private store: IVectorStore | null = null,
+  ) {
     this.logger = new Logger('SearchEngine');
   }
 

@@ -80,41 +80,45 @@ function searchPreferences() {
 
 // Constructed only in the main bundle. Both HTTP transports and window
 // requests use this instance, including keyword-only searches without a model.
-const hybrid = new HybridSearchEngine(searchEngine);
+export function createSearchService(
+  hybrid: Pick<HybridSearchEngine, 'smartSearch' | 'search'> = new HybridSearchEngine(searchEngine),
+  semantic: Pick<typeof searchEngine, 'search' | 'findSimilar' | 'findSimilarByIdentity'> = searchEngine,
+) {
+  async function searchQueries(queries: string[], options: QueryOptions = {}) {
+    // Copy input before yielding. A dialog can change or close during a search.
+    const inputs = [...queries];
+    const defaults = searchPreferences();
+    const { autoAdjustWeights, operator, andFormula, excludeItemId, ...opts } = {
+      mode: 'hybrid' as const, finalTopK: defaults.topK, minSimilarity: defaults.minSimilarity,
+      autoAdjustWeights: defaults.autoAdjustWeights, ...options,
+    };
+    return withSearchAccess(async () => {
+      const multi = inputs.length > 1;
+      const perQuery = multi ? { ...opts, finalTopK: 100, minSimilarity: 0.15 } : opts;
+      const groups = await Promise.all(inputs.map(query =>
+        opts.mode === 'hybrid' && autoAdjustWeights
+          ? hybrid.smartSearch(query, perQuery)
+          : hybrid.search(query, perQuery)
+      ));
+      const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
+      const raw = excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== excludeItemId);
+      return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };
+    });
+  }
 
-async function searchQueries(queries: string[], options: QueryOptions = {}) {
-  // Copy input before yielding. A dialog can change or close during a search.
-  const inputs = [...queries];
-  const defaults = searchPreferences();
-  const { autoAdjustWeights, operator, andFormula, excludeItemId, ...opts } = {
-    mode: 'hybrid' as const, finalTopK: defaults.topK, minSimilarity: defaults.minSimilarity,
-    autoAdjustWeights: defaults.autoAdjustWeights, ...options,
+  return {
+    searchQueries,
+    searchPreferences,
+    // Preserve the public semantic API, including candidateFilter and passage results.
+    search: (query: string, options?: SearchOptions) =>
+      withSearchAccess(() => semantic.search(query, options)),
+    findSimilar: (itemId: number, options?: SearchOptions) =>
+      withSearchAccess(() => semantic.findSimilar(itemId, options)),
+    findSimilarByIdentity: (libraryKey: string, itemKey: string, options?: SearchOptions) =>
+      withSearchAccess(() => semantic.findSimilarByIdentity(libraryKey, itemKey, options)),
+    searchRevision: () => JSON.stringify([getActiveModelId(), Zotero.zotseekIndexGeneration?.value, searchPreferences()]),
   };
-  return withSearchAccess(async () => {
-    const multi = inputs.length > 1;
-    const perQuery = multi ? { ...opts, finalTopK: 100, minSimilarity: 0.15 } : opts;
-    const groups = await Promise.all(inputs.map(query =>
-      opts.mode === 'hybrid' && autoAdjustWeights
-        ? hybrid.smartSearch(query, perQuery)
-        : hybrid.search(query, perQuery)
-    ));
-    const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
-    const raw = excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== excludeItemId);
-    return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };
-  });
 }
 
-export const searchService = {
-  searchQueries,
-  searchPreferences,
-  // Preserve the public semantic API, including candidateFilter and passage results.
-  search: (query: string, options?: SearchOptions) =>
-    withSearchAccess(() => searchEngine.search(query, options)),
-  findSimilar: (itemId: number, options?: SearchOptions) =>
-    withSearchAccess(() => searchEngine.findSimilar(itemId, options)),
-  findSimilarByIdentity: (libraryKey: string, itemKey: string, options?: SearchOptions) =>
-    withSearchAccess(() => searchEngine.findSimilarByIdentity(libraryKey, itemKey, options)),
-  searchRevision: () => JSON.stringify([getActiveModelId(), Zotero.zotseekIndexGeneration?.value, searchPreferences()]),
-};
-
+export const searchService = createSearchService();
 export type SearchAPI = typeof searchService;

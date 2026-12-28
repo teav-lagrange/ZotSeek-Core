@@ -5,13 +5,11 @@
  * Runs in a ChromeWorker thread with privileged access.
  */
 
-declare const self: any;
 declare const postMessage: (data: any) => void;
 declare const addEventListener: (type: string, handler: (event: any) => void) => void;
 
 // Set up globals that Transformers.js expects
-(globalThis as any).self = globalThis;
-(globalThis as any).window = globalThis;
+if (typeof window === 'undefined') (globalThis as any).window = globalThis;
 if (typeof navigator === 'undefined') {
   (globalThis as any).navigator = {
     userAgent: 'Zotero ChromeWorker',

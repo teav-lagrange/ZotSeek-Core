@@ -1,7 +1,5 @@
 /** Isolated development entry. Never included by the production build. */
-import { addon, invalidateItems, maybeOfferRepair } from '../index';
-import { indexingEngine } from '../core/indexing-engine';
-import { runIndexRepair, type RepairContext } from '../core/index-repair';
+import { addon } from '../index';
 import { selfTest } from './self-test';
 // Task suites: imported for registration side effects only.
 import './suites/task-1-identity-resolver';
@@ -31,9 +29,5 @@ import './suites/task-53-repair';
 declare const Zotero: any;
 
 if (Zotero.Prefs.get('zotseek.devMode', true) === true) {
-  Object.assign(addon, {
-    _selfTest: selfTest,
-    _runIndexRepair: (ctx: RepairContext) => indexingEngine.run(() => runIndexRepair(ctx, invalidateItems)),
-    _maybeOfferRepair: maybeOfferRepair,
-  });
+  Object.defineProperty(addon, '_selfTest', { value: selfTest });
 }

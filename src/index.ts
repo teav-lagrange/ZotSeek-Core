@@ -1291,12 +1291,6 @@ class ZotSeekPlugin {
 // Create plugin instance
 const addon = new ZotSeekPlugin();
 
-// Attach to Zotero global (like BetterNotes does)
-const Z = getZotero();
-if (Z) {
-  Z.ZotSeek = addon;
-}
-
 // Development-only entry imports these without installing global test hooks in production.
 export { addon, invalidateItems, maybeOfferRepair };
 

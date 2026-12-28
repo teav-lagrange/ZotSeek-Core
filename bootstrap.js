@@ -4,6 +4,7 @@
  */
 
 var chromeHandle;
+var instance;
 
 function install(data, reason) {}
 
@@ -11,6 +12,11 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   Zotero.debug("[ZotSeek Bootstrap] Waiting for initialization...");
   await Zotero.initializationPromise;
   Zotero.debug("[ZotSeek Bootstrap] Zotero initialized");
+
+  if (Zotero.ZotSeek != null) {
+    Zotero.logError(new Error("ZotSeek is already registered"));
+    return;
+  }
 
   // Register chrome content and locale
   Zotero.debug("[ZotSeek Bootstrap] Registering chrome content...");
@@ -51,28 +57,28 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
     return;
   }
 
-  // The script attaches itself to Zotero.ZotSeek
-  if (Zotero.ZotSeek) {
-    Zotero.debug("[ZotSeek Bootstrap] Calling onStartup...");
-    Zotero.ZotSeek.setInfo({ id, version, rootURI });
-    await Zotero.ZotSeek.hooks.onStartup();
-    Zotero.debug("[ZotSeek Bootstrap] Startup complete");
-  } else {
-    Zotero.debug("[ZotSeek Bootstrap] ERROR: Zotero.ZotSeek not found!");
+  if (!ctx.addon || Zotero.ZotSeek != null) {
+    Zotero.logError(new Error("Cannot register the ZotSeek instance"));
+    return;
   }
+  instance = ctx.addon;
+  Zotero.ZotSeek = instance;
+  instance.setInfo({ id, version, rootURI });
+  await instance.hooks.onStartup();
+  Zotero.debug("[ZotSeek Bootstrap] Startup complete");
 }
 
 function onMainWindowLoad({ window: win }) {
-  Zotero.ZotSeek?.hooks.onMainWindowLoad(win);
+  instance?.hooks.onMainWindowLoad(win);
 }
 
 function onMainWindowUnload({ window: win }) {
-  Zotero.ZotSeek?.hooks.onMainWindowUnload(win);
+  instance?.hooks.onMainWindowUnload(win);
 }
 
 // Zotero 11+: called for every library view, after its toolbar exists
 function onLibraryViewLoad({ window: win }) {
-  Zotero.ZotSeek?.hooks.onLibraryViewLoad(win);
+  instance?.hooks.onLibraryViewLoad(win);
 }
 
 function shutdown({ id, version, resourceURI, rootURI }, reason) {
@@ -80,7 +86,12 @@ function shutdown({ id, version, resourceURI, rootURI }, reason) {
     return;
   }
 
-  Zotero.ZotSeek?.hooks.onShutdown();
+  try {
+    instance?.hooks.onShutdown();
+  } finally {
+    if (instance && Zotero.ZotSeek === instance) delete Zotero.ZotSeek;
+    instance = null;
+  }
 
   if (chromeHandle) {
     chromeHandle.destruct();

@@ -41,9 +41,7 @@ async function observed() {
   zotero.Notifier = {
     registerObserver: (ref: any, types: string[]) => { observer = ref; watched = types; return 'id'; },
   };
-  // The module attaches the plugin to Zotero when it is first evaluated
-  require('../src/index');
-  const addon = zotero.ZotSeek;
+  const { addon } = require('../src/index');
   addon.vectorStore = store;
   addon.registerCleanupObserver();
 

@@ -9,6 +9,9 @@ import { splitReusable, type ReuseCandidate, type StoredEmbeddings } from './emb
 declare const Zotero: any;
 
 interface ChunkForEmbedding { id: string; text: string; title: string; }
+export type BatchPipeline = Pick<typeof embeddingPipeline,
+  'init' | 'getModelId' | 'isServerBacked' | 'embedDocuments' | 'embed'>;
+
 export interface EmbedChunksResult {
   embeddings: Map<string, { embedding: number[]; modelId: string }>;
   failedChunks: number;
@@ -41,6 +44,7 @@ const SERVER_EMBED_GROUP = 32;
 async function embedChunks(
   chunks: ChunkForEmbedding[],
   onProgress: (processed: number) => Promise<void> | void,
+  pipeline: BatchPipeline,
 ): Promise<EmbedChunksResult> {
   const embeddings = new Map<string, { embedding: number[]; modelId: string }>();
   let failedChunks = 0;
@@ -49,14 +53,14 @@ async function embedChunks(
 
   // A fully reusable batch should also work when the server is offline.
   if (chunks.length) {
-    await embeddingPipeline.init();
-    if (embeddingPipeline.getModelId() !== getActiveModelId()) throw new Error('Unexpected embedding model');
+    await pipeline.init();
+    if (pipeline.getModelId() !== getActiveModelId()) throw new Error('Unexpected embedding model');
   }
-  if (embeddingPipeline.isServerBacked()) {
-    const modelId = embeddingPipeline.getModelId();
+  if (pipeline.isServerBacked()) {
+    const modelId = pipeline.getModelId();
     for (let i = 0; i < chunks.length; i += SERVER_EMBED_GROUP) {
       const group = chunks.slice(i, i + SERVER_EMBED_GROUP);
-      const vectors = await embeddingPipeline.embedDocuments(group.map(c => c.text));
+      const vectors = await pipeline.embedDocuments(group.map(c => c.text));
       if (vectors.length !== group.length || vectors.some(v => !v?.length)) {
         throw new Error('Incomplete embedding batch');
       }
@@ -69,7 +73,7 @@ async function embedChunks(
   // An empty result is a failure like a thrown one: before #53 it dropped the
   // chunk silently while the item was still recorded as fully indexed.
   const embedOnce = async (text: string) => {
-    const result = await embeddingPipeline.embed(text);
+    const result = await pipeline.embed(text);
     if (!result?.embedding?.length) throw new Error('the pipeline returned no embedding');
     return result;
   };
@@ -115,6 +119,7 @@ async function embedChunksWithReuse(
   extracted: Array<{ itemId: number; chunks: Array<{ index: number; text: string }> }>,
   chunks: ChunkForEmbedding[],
   onProgress: (processed: number) => Promise<void> | void,
+  pipeline: BatchPipeline,
 ): Promise<EmbedChunksResult> {
   const modelId = getActiveModelId();
 
@@ -147,7 +152,7 @@ async function embedChunksWithReuse(
   // percentage divides progress by the unfiltered chunk count and under-reports.
   const result = await embedChunks(
     chunks.filter(c => wanted.has(c.id)),
-    (processed) => onProgress(processed + reused.size)
+    (processed) => onProgress(processed + reused.size), pipeline,
   );
   for (const [key, value] of reused) {
     result.embeddings.set(key, value);
@@ -268,6 +273,7 @@ export async function writeIndexBatch(
     progress(processed: number, total: number): void;
     saving(embedded: EmbedChunksResult): void;
   },
+  pipeline: BatchPipeline,
 ): Promise<{ embedded: EmbedChunksResult; write: BatchWrite }> {
   const chunks = extracted.flatMap(e => e.chunks.map(c => ({
     id: `${e.itemId}_${c.index}`, text: c.text, title: e.title,
@@ -278,8 +284,8 @@ export async function writeIndexBatch(
   };
   // No reuse lookup for first coverage. Updates can reuse unchanged text.
   const embedded = options.knownUnindexed
-    ? await embedChunks(chunks, onProgress)
-    : await embedChunksWithReuse(store, extracted, chunks, onProgress);
+    ? await embedChunks(chunks, onProgress, pipeline)
+    : await embedChunksWithReuse(store, extracted, chunks, onProgress, pipeline);
   options.saving(embedded);
   for (const vector of embedded.embeddings.values()) {
     if (vector.modelId !== modelId) throw new Error('Embedding model changed during indexing');

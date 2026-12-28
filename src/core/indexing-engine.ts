@@ -3,7 +3,7 @@ import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
 import { filterReindexTargets, hasExcludeTag } from './indexing-targets';
-import { writeIndexBatch, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
+import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
 import type { IndexingMode } from '../utils/chunker';
@@ -33,6 +33,11 @@ export const RESUME_THRESHOLD = 25;
  * long run are coalesced by item and resolved again when the writer is free.
  */
 export class IndexingEngine {
+  constructor(
+    private readonly pipeline: BatchPipeline & Pick<typeof embeddingPipeline, 'setModel'> = embeddingPipeline,
+    private readonly extractor: Pick<typeof textExtractor, 'extractChunksFromItems'> = textExtractor,
+  ) {}
+
   private active = false;
   private pending = new Set<number>();
   private cleanups: Array<() => Promise<void>> = [];
@@ -120,7 +125,7 @@ export class IndexingEngine {
   }
 
   setModel(id: string): Promise<void> {
-    return this.maintain(() => embeddingPipeline.setModel(id));
+    return this.maintain(() => this.pipeline.setModel(id));
   }
 
   removeModel(id: string, remove: () => Promise<void>): Promise<void> {
@@ -133,12 +138,12 @@ export class IndexingEngine {
 
   async prepareBulk(store: IVectorStore, modelId: string, checkpoint: () => Promise<void>, rebuild: boolean) {
     if (!this.active) throw new Error('Bulk indexing requires an active writer');
-    await embeddingPipeline.init();
+    await this.pipeline.init();
     await checkpoint();
     if (!rebuild) return;
     await withSearchPaused(async () => {
       await checkpoint();
-      if (modelId !== getActiveModelId() || modelId !== embeddingPipeline.getModelId()) {
+      if (modelId !== getActiveModelId() || modelId !== this.pipeline.getModelId()) {
         throw new Error('Active model changed before rebuilding');
       }
       await store.clear();
@@ -183,6 +188,7 @@ export class IndexingEngine {
   async process(
     store: IVectorStore, logger: Logger, items: any[], modelId: string,
     options: IndexingOptions, invalidate: (ids: number[]) => void,
+    pipeline: BatchPipeline = this.pipeline,
   ) {
     if (!this.active) throw new Error('Indexing requires an active writer');
     const checkpoint = async () => {
@@ -201,7 +207,7 @@ export class IndexingEngine {
       const batch = { start, number: 1 + start / CHECKPOINT_SIZE, total, items: items.slice(start, start + CHECKPOINT_SIZE) };
       options.onStart?.(batch);
       const raw = options.kind === 'repair' ? await options.extract(batch)
-        : await textExtractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
+        : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
           if (progress.status === 'error') stats.failedTitles.push(progress.currentTitle);
           options.onExtract?.(batch, progress);
         });
@@ -225,7 +231,7 @@ export class IndexingEngine {
         checkpoint,
         progress: (processed, n) => options.onProgress?.(batch, processed, n),
         saving: result => options.onSaving?.(batch, result),
-      });
+      }, pipeline);
       invalidate(extracted.map(e => e.itemId));
       stats.recorded += write.recordedItemIds.length;
       stats.chunks += write.embeddings.length;

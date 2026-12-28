@@ -6,12 +6,7 @@ import { formatDuration, getIndexStatistics } from '../src/core/index-statistics
 const logger = { debug() {}, error() {}, warn() {} };
 
 test('statistics read scalar metadata, including legacy modes and numeric durations', async () => {
-  const { store, zotero } = await openTestStore();
-  const original = zotero.DB.queryAsync;
-  zotero.DB.queryAsync = async (sql: string, ...args: any[]) => {
-    if (/SELECT value FROM zotseek\.metadata/i.test(sql)) return [{}];
-    return original(sql, ...args);
-  };
+  const { store } = await openTestStore();
   assert.equal(await store.getMetadata('missing'), undefined);
   for (const [mode, label] of [['hybrid', 'Full Paper'], ['fulltext', 'Full Paper'],
     ['full', 'Full Paper'], ['abstract', 'Abstract Only'], ['custom', 'custom']]) {
@@ -30,11 +25,14 @@ test('statistics read scalar metadata, including legacy modes and numeric durati
 
 test('missing metadata does not hide the rest of the statistics', async () => {
   const { store } = await openTestStore();
-  store.getMetadata = async key => {
-    if (key === 'indexingMode') throw new Error('unavailable');
-    return '1250';
-  };
-  const stats = await getIndexStatistics(async () => store, logger);
+  const stats = await getIndexStatistics(async () => ({
+    getStats: () => store.getStats(),
+    getDatabasePath: () => store.getDatabasePath(),
+    async getMetadata(key) {
+      if (key === 'indexingMode') throw new Error('unavailable');
+      return '1250';
+    },
+  }), logger);
   assert.equal(stats.indexedWithMode, undefined);
   assert.equal(stats.lastIndexDuration, '1.3s');
   assert.equal(stats.lastIndexed, 'Never');

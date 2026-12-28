@@ -1,4 +1,6 @@
 import { installZoteroStub } from './helpers/zotero-stub';
+import { buildSync } from 'esbuild';
+import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { simdShortlist } from '../src/core/similarity-simd';
@@ -8,7 +10,7 @@ import { getActiveModelId } from '../src/core/model-registry';
 const options = { topK: 3, minSimilarity: -1, returnAllChunks: false };
 const yieldToUI = async () => {};
 
-function fixture(dim: number) {
+function fixture(dim: number, fault?: 'read' | 'write') {
   const z = installZoteroStub();
   z.Promise = { delay: yieldToUI };
   const vector = (score: number) => {
@@ -27,13 +29,21 @@ function fixture(dim: number) {
     ...Array.from({ length: 1020 }, (_, i) => row(4 + i, -0.75)),
     row(1024, 0.7999999),
   ];
-  const engine = new SearchEngine({ isReady: () => true } as any);
-  (engine as any).store = {
+  const engine = new SearchEngine({
+    isReady: () => true, init: async () => {},
+    embedQuery: async () => ({ embedding: Array.from(vector(1)), modelId: getActiveModelId() }),
+  } as any, {
     isReady: () => true,
-    getAllCached: async () => rows,
+    async getAllCached() {
+      if (fault === 'read') throw Error('database locked');
+      return rows;
+    },
     getItemChunksByIdentity: async () => [1, 0.99].map(score => ({ embedding: Array.from(vector(score)) })),
-    getChunkTexts: async (pairs: any[]) => new Map(pairs.map(p => [p.itemPk + ':' + p.chunkIndex, 'page ' + p.chunkIndex])),
-  };
+    getChunkTexts: async (pairs: any[]) => {
+      if (fault === 'write') z.zotseekIndexGeneration.value++;
+      return new Map(pairs.map(p => [p.itemPk + ':' + p.chunkIndex, 'page ' + p.chunkIndex]));
+    },
+  } as any);
   return { z, vector, rows, engine };
 }
 
@@ -75,20 +85,18 @@ test('invalid dimensions, mixed blocks and a missing WebAssembly runtime use Jav
   rows.at(-1)!.embedding = new Float32Array(1024);
   assert.equal(await shortlist([vector(1)]), null);
   rows.pop();
-  const wasm = globalThis.WebAssembly;
-  try {
-    (globalThis as any).WebAssembly = undefined;
-    assert.equal(await shortlist([vector(1)]), null);
-    const results = await engine.search('q', { queryEmbedding: vector(1), ...options });
-    assert.deepEqual(results.map(r => r.itemPk), [3, 1, 2]);
-    (globalThis as any).WebAssembly = {
-      Memory: wasm.Memory,
-      Instance: class { exports = { scan_f32() { throw new Error('trap'); } }; },
-    };
-    assert.equal(await shortlist([vector(1)]), null);
-  } finally {
-    globalThis.WebAssembly = wasm;
+  const source = buildSync({
+    entryPoints: ['src/core/similarity-simd.ts'], write: false, format: 'iife', globalName: 'scoring',
+  }).outputFiles[0].text;
+  for (const runtime of [undefined, {
+    Module: WebAssembly.Module, Memory: WebAssembly.Memory,
+    Instance: class { exports = { scan_f32() { throw new Error('trap'); } }; },
+  }]) {
+    const { simdShortlist } = runInNewContext(source + '\nscoring', { atob, WebAssembly: runtime });
+    assert.equal(await simdShortlist([vector(1)], rows, options, false, yieldToUI), null);
   }
+  const results = await engine.search('q', { queryEmbedding: vector(1), ...options });
+  assert.deepEqual(results.map(r => r.itemPk), [3, 1, 2]);
 });
 
 test('overlapping scans keep independent workspaces and exact dense scores', async () => {
@@ -107,22 +115,16 @@ test('overlapping scans keep independent workspaces and exact dense scores', asy
 });
 
 test('a write while reading excerpts cannot return matches from an older revision', async () => {
-  const { z, vector, engine } = fixture(768);
+  const { z, vector, engine } = fixture(768, 'write');
   z.zotseekIndexGeneration = { value: 1 };
-  (engine as any).store.getChunkTexts = async () => {
-    z.zotseekIndexGeneration.value++;
-    return new Map();
-  };
   await assert.rejects(engine.search('q', { queryEmbedding: vector(1) }), /Index changed/);
 });
 
 test('an index failure is distinct from an empty result in semantic and hybrid mode', async () => {
-  const { engine } = fixture(768);
+  const { z, engine } = fixture(768, 'read');
+  z.Search = class { addCondition() {} async search() { return []; } };
   const { HybridSearchEngine } = await import('../src/core/hybrid-search');
   const hybrid = new HybridSearchEngine(engine);
-  (engine as any).store.getAllCached = async () => { throw new Error('database locked'); };
-  (engine as any).embedQueryNormalized = async () => new Float32Array(768);
-  (hybrid as any).keywordSearchQuery = async () => [];
   await assert.rejects(hybrid.search('q', { mode: 'semantic' }), /database locked/);
   await assert.rejects(hybrid.search('q', { mode: 'hybrid' }), /database locked/);
 });

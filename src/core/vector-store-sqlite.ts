@@ -99,7 +99,7 @@ export class VectorStoreSQLite {
   /**
    * Get the path to the ZotSeek database file
    */
-  private getDbPath(): string {
+  protected getDbPath(): string {
     return PathUtils.join(Zotero.DataDirectory.dir, DB_FILE);
   }
 
@@ -185,7 +185,7 @@ export class VectorStoreSQLite {
   /**
    * Attach the ZotSeek database to Zotero's connection
    */
-  private async attachDatabase(): Promise<void> {
+  protected async attachDatabase(): Promise<void> {
     if (this.attached) return;
 
     const dbPath = this.getDbPath();
@@ -2858,7 +2858,7 @@ export class VectorStoreSQLite {
   /**
    * Ensure store is initialized
    */
-  private async ensureInit(): Promise<void> {
+  protected async ensureInit(): Promise<void> {
     if (!this.initialized) {
       await this.init();
       return;

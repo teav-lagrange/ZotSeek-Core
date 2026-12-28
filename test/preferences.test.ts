@@ -5,7 +5,6 @@ import { IndexPreferences } from '../src/ui/index-preferences';
 import { MaintenancePreferences } from '../src/ui/maintenance-preferences';
 import { PreferenceEvents } from '../src/ui/preferences-events';
 import { initServerSection } from '../src/ui/server-preferences';
-import { ServerEmbeddingClient } from '../src/core/server-embedding-client';
 import { getString } from '../src/utils/locale';
 
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -76,10 +75,9 @@ test('mismatch warning requires an indexed item and a different mode', async () 
 
 test('editing the server URL invalidates an in-flight model list', async t => {
   let resolve!: (models: string[]) => void;
-  t.mock.method(ServerEmbeddingClient.prototype, 'listModels', () =>
-    new Promise<string[]>(done => { resolve = done; }));
+  const list = () => new Promise<string[]>(done => { resolve = done; });
   const { doc, elements } = pane('server-test', 'server-url', 'server-status', 'server-add');
-  initServerSection(doc, new PreferenceEvents());
+  initServerSection(doc, new PreferenceEvents(), list);
   elements['server-url'].value = 'http://127.0.0.1:8080';
   elements['server-test'].dispatchEvent(new Event('command'));
   elements['server-url'].value = 'http://127.0.0.1:8081';

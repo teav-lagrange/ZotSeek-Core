@@ -29,8 +29,7 @@ const rows = [
 ];
 
 const pipeline = { isReady: () => true, embedQuery: async () => ({ embedding: [1, 0] }) };
-const engine = new SearchEngine(pipeline as any);
-(engine as any).store = { isReady: () => true, getAllCached: async (_library: number | undefined, model: string) => rows.filter(r => r.modelId === model) };
+const engine = new SearchEngine(pipeline as any, { isReady: () => true, getAllCached: async (_library: number | undefined, model: string) => rows.filter(r => r.modelId === model) } as any);
 
 const notNotes = (c: { textSource: string }) => c.textSource !== 'note';
 const summary = (r: Array<{ itemPk: number; textSource: string; similarity: number }>) =>

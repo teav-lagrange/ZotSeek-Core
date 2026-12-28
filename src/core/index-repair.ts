@@ -21,6 +21,7 @@ export interface RepairContext {
   /** Candidates; null entries count as vanished. Omitted: every indexed item. */
   items?: any[];
   progress?: StableProgressWindow;
+  filesPresent?: typeof documentFilesPresent;
 }
 
 /** Thrown from progress callbacks to stop a repair; never escapes runIndexRepair. */
@@ -34,8 +35,6 @@ class RepairStopped extends Error {}
  * without a note_key (#52). Unchanged items are never written. Rewrites go
  * through embedding reuse, so only text that is new is embedded.
  *
- * Module-level (pitfall #6), and reached from the self-test through
- * Zotero.ZotSeek._runIndexRepair.
  *
  * Returns completed: false when cancelled or when the active model is not the
  * one the run is for; the caller records the model as done only on completion.
@@ -113,7 +112,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           summary.checked++;
 
           const mode = inferIndexedMode(profile);
-          if (mode === 'full' && keepExistingWhenFileMissing(mode, await documentFilesPresent(item))) {
+          if (mode === 'full' && keepExistingWhenFileMissing(mode, await (ctx.filesPresent ?? documentFilesPresent)(item))) {
             summary.keptUnreachable++;
             logger.warn(`Repair: kept item ${item.key} as is, a PDF or snapshot file is not on this computer`);
             continue;
