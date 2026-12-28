@@ -381,7 +381,7 @@ zotseek-indexing-alreadyUpToDate = ✓ 已是最新
 zotseek-indexing-embedding = 嵌入 { $current }/{ $total }...
 zotseek-indexing-saving = 正在保存...
 zotseek-indexing-chunksIndexed = ✓ { $count } 个分块已索引
-zotseek-indexing-chunksIndexedWithFailed = ✓ { $count } 个分块已索引（{ $failed } 个失败）
+zotseek-indexing-chunksIndexedWithFailed = ⚠ { $count } 个分块已索引（{ $failed } 个失败）
 
 ## Export to Collection (issue #28)
 

@@ -395,7 +395,7 @@ zotseek-indexing-alreadyUpToDate = ✓ Already up to date
 zotseek-indexing-embedding = Embedding { $current }/{ $total }...
 zotseek-indexing-saving = Saving...
 zotseek-indexing-chunksIndexed = ✓ { $count } chunks indexed
-zotseek-indexing-chunksIndexedWithFailed = ✓ { $count } chunks indexed ({ $failed } failed)
+zotseek-indexing-chunksIndexedWithFailed = ⚠ { $count } chunks indexed ({ $failed } failed)
 
 ## Export to Collection (issue #28)
 

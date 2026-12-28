@@ -46,12 +46,31 @@ export class ServerUnavailableError extends Error {
   }
 }
 
-// Backoff between retry attempts (network error, timeout or 5xx only).
+/** Only these responses can identify a bad text or an oversized submission.
+ * Do not include echoed document text from the server in error messages. */
+export class ServerInputError extends Error {
+  constructor(readonly status: number) {
+    super(`Inference server rejected the input (HTTP ${status}).`);
+  }
+}
+
+export class ServerTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`Local inference server did not finish within ${ms / 1000} seconds. Check server load.`);
+  }
+}
+
+// Backoff between retry attempts for network errors and 5xx responses.
 const RETRY_DELAYS_MS = [2000, 5000, 15000];
 const REQUEST_TIMEOUT_MS = 30000;
 
+// Give a full group time to run on a slow CPU while keeping a finite deadline.
+export function embeddingTimeoutMs(count: number): number {
+  return Math.max(REQUEST_TIMEOUT_MS, Math.min(32, count) * 2000);
+}
+
 export class ServerEmbeddingClient {
-  constructor(private cfg: ServerClientConfig) {}
+  constructor(private cfg: ServerClientConfig, private send: typeof fetch = (url, init) => fetch(url, init)) {}
 
   private headers(): Record<string, string> {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -65,33 +84,29 @@ export class ServerEmbeddingClient {
     const url = assertLoopbackUrl(new URL(path, this.cfg.baseUrl).href);
     const AC = getAbortControllerCtor();
     const ctrl = AC ? new AC() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new ServerTimeoutError(timeoutMs));
+        ctrl?.abort();
+      }, timeoutMs);
+    });
     try {
-      const doFetch = fetch(url.href, {
-        ...init,
-        headers: this.headers(),
-        redirect: 'error', // a redirect off-loopback must abort, never be followed
-        ...(ctrl ? { signal: ctrl.signal } : {}),
-      });
-      // Without AbortController the fetch itself is never cancelled, but the
-      // caller still gets a timely timeout error instead of hanging forever.
-      const resp = ctrl
-        ? await doFetch
-        : await Promise.race([
-            doFetch,
-            new Promise<never>((_, rej) =>
-              setTimeout(() => rej(new Error(`Request timed out after ${timeoutMs}ms`)), timeoutMs)
-            ),
-          ]);
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '');
-        const err: any = new Error(`HTTP ${resp.status}: ${body.slice(0, 300)}`);
-        err.status = resp.status;
-        throw err;
-      }
-      return await resp.json();
+      const read = async () => {
+        const resp = await this.send(url.href, {
+          ...init, headers: this.headers(), redirect: 'error',
+          ...(ctrl ? { signal: ctrl.signal } : {}),
+        });
+        if (!resp.ok) {
+          if ([400, 413, 422].includes(resp.status)) throw new ServerInputError(resp.status);
+          throw Object.assign(new Error(`HTTP ${resp.status}`), { status: resp.status });
+        }
+        return resp.json();
+      };
+      // The deadline covers the response body too, even without AbortController.
+      return await Promise.race([read(), deadline]);
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
     }
   }
 
@@ -109,9 +124,8 @@ export class ServerEmbeddingClient {
 
   /**
    * Embed a batch of texts (caller applies task prefixes first).
-   * Retries network errors, timeouts and 5xx up to `retries` times with
-   * backoff; 4xx fails immediately (configuration problem, retrying won't
-   * help). After retries are exhausted, throws ServerUnavailableError.
+   * Retry network and 5xx errors with backoff. A caller with item identities
+   * can split rejected inputs or slow batches without retrying the same group.
    */
   async embed(texts: string[], retries = 3): Promise<number[][]> {
     let lastErr: any;
@@ -124,7 +138,7 @@ export class ServerEmbeddingClient {
         const json = await this.request('/v1/embeddings', {
           method: 'POST',
           body: JSON.stringify({ model: this.cfg.serverModelName, input: texts }),
-        });
+        }, embeddingTimeoutMs(texts.length));
         const data = Array.isArray(json?.data) ? [...json.data] : [];
         if (data.length !== texts.length) {
           const err: any = new Error(`server returned ${data.length} embeddings for ${texts.length} inputs`);
@@ -137,7 +151,7 @@ export class ServerEmbeddingClient {
         // Loopback-validation errors must propagate untouched (never
         // retried, never wrapped as "unavailable"): validation errors carry
         // code LOOPBACK_REJECTED (see loopback-url.ts).
-        if (e?.code === 'LOOPBACK_REJECTED') {
+        if (e instanceof ServerInputError || e instanceof ServerTimeoutError || e?.code === 'LOOPBACK_REJECTED') {
           throw e;
         }
         const status = e?.status;
@@ -147,7 +161,7 @@ export class ServerEmbeddingClient {
             `Check the model name and server configuration.`
           );
         }
-        lastErr = e; // network error, timeout or 5xx: retry
+        lastErr = e; // Network errors and 5xx get bounded retries.
       }
     }
     throw new ServerUnavailableError(this.cfg.baseUrl, lastErr?.message || 'no response');

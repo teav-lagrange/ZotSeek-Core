@@ -1,3 +1,4 @@
+import { ServerInputError, ServerTimeoutError } from './server-embedding-client';
 import { nativeLog } from '../utils/logger';
 import { embeddingPipeline } from './embedding-pipeline';
 import type { IVectorStore, PaperEmbedding } from './storage-factory';
@@ -33,11 +34,8 @@ const SERVER_EMBED_GROUP = 32;
  * Worker runtime: per-chunk with one retry; a chunk that fails twice is
  * skipped and reported (embedding compute is local, failures are per-chunk).
  *
- * Server runtime: groups of SERVER_EMBED_GROUP per request. Errors are NOT
- * swallowed per chunk: the client already retried with backoff, and a dead
- * server must stop the run cleanly (ServerUnavailableError propagates to the
- * caller's outer catch). Falling back to the in-process model is forbidden -
- * it would mix vector spaces under one model_id.
+ * Server runtime: isolate rejected inputs while keeping the same model.
+ * Connection, authentication and protocol failures abort the checkpoint.
  *
  * onProgress(processed) runs after each chunk (worker) or group (server);
  * it may throw (e.g. 'Cancelled by user') to abort the run.
@@ -59,14 +57,40 @@ async function embedChunks(
   }
   if (pipeline.isServerBacked()) {
     const modelId = pipeline.getModelId();
-    for (let i = 0; i < chunks.length; i += SERVER_EMBED_GROUP) {
-      const group = chunks.slice(i, i + SERVER_EMBED_GROUP);
-      const vectors = await pipeline.embedDocuments(group.map(c => c.text));
+    let processed = 0;
+    async function submit(group: ChunkForEmbedding[]): Promise<void> {
+      let vectors: number[][];
+      try {
+        vectors = await pipeline.embedDocuments(group.map(c => c.text));
+      } catch (error) {
+        // A timeout may mean the group is too large for this machine.
+        // Stop once a small group also times out. Never mark it as bad text.
+        const slow = error instanceof ServerTimeoutError && group.length > 8;
+        if (!(error instanceof ServerInputError) && !slow) throw error;
+        if (group.length > 1) {
+          const mid = Math.floor(group.length / 2);
+          await onProgress(processed);
+          await submit(group.slice(0, mid));
+          await submit(group.slice(mid));
+          return;
+        }
+        const [chunk] = group;
+        failedChunks++;
+        failedItems.add(chunk.title);
+        failedItemIds.add(itemIdFromChunkId(chunk.id));
+        nativeLog.debug(`Server rejected chunk ${chunk.id}: ${error.message}`);
+        await onProgress(++processed);
+        return;
+      }
       if (vectors.length !== group.length || vectors.some(v => !v?.length)) {
         throw new Error('Incomplete embedding batch');
       }
       group.forEach((c, j) => embeddings.set(c.id, { embedding: vectors[j], modelId }));
-      await onProgress(Math.min(i + group.length, chunks.length));
+      processed += group.length;
+      await onProgress(processed);
+    }
+    for (let i = 0; i < chunks.length; i += SERVER_EMBED_GROUP) {
+      await submit(chunks.slice(i, i + SERVER_EMBED_GROUP));
     }
     return { embeddings, failedChunks, failedItems, failedItemIds, reused: 0 };
   }

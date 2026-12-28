@@ -27,7 +27,7 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
   const autoTruncatedCount = stats.truncated.length;
   const noContent = stats.skipped === count;
   const unchanged = stats.guarded > 0 && stats.guarded + stats.skipped === count;
-  if (noContent) itemRow.setError();
+  if (noContent || stats.failed) itemRow.setError();
   else {
     itemRow.setItemTypeAndIcon('document', 'tick');
     itemRow.setProgress(100);

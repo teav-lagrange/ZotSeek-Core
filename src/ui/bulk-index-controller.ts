@@ -45,8 +45,8 @@ function progressOptions(
     ),
     onSaving: (batch, embedded) => {
       if (embedded.failedChunks) {
-        progressWindow.addLine(getString('indexing-chunksFailed', {
-          count: embedded.failedChunks, items: [...embedded.failedItems].join(', '),
+        progressWindow.addCheckpointLine(getString('indexing-chunksFailed', {
+          count: embedded.failedChunks, items: [...embedded.failedItems].slice(0, 5).join(', '),
         }));
       }
       progressWindow.setHeadline(getString('indexing-batchSaving', { current: batch.number, total: batch.total }));
@@ -119,7 +119,13 @@ function showSummary(
     );
   }
 
-  progressWindow.complete(getString('indexing-completeSuccess'), true);
+  if (result.failed) {
+    progressWindow.complete(getString('indexing-chunksIndexedWithFailed', {
+      count: totalChunksIndexed, failed: result.failed,
+    }), false);
+  } else {
+    progressWindow.complete(getString('indexing-completeSuccess'), true);
+  }
 }
 
 async function selectItems(
