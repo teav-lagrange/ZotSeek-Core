@@ -32,7 +32,7 @@ describe('bestChunkPerItem', () => {
     // (itemPk, chunkIndex); without it a back-filled hit still has no snippet.
     const matches = bestChunkPerItem(QUERY, [
       chunk(1, 0, [0.6, 0.8], { itemPk: 55, pageNumber: 3, paragraphIndex: 1, textSource: 'fulltext' }),
-      chunk(1, 1, [1, 0], { itemPk: 55, pageNumber: 7, paragraphIndex: 2, textSource: 'methods' }),
+      chunk(1, 1, [1, 0], { itemPk: 55, pageNumber: 7, paragraphIndex: 2, textSource: 'methods', attachmentKey: 'BBBB3333' }),
     ], [1]);
 
     assert.deepEqual(matches.get(1), {
@@ -40,6 +40,7 @@ describe('bestChunkPerItem', () => {
       chunkIndex: 1,
       itemPk: 55,
       pageNumber: 7,
+      attachmentKey: 'BBBB3333',
       paragraphIndex: 2,
       textSource: 'methods',
     });

@@ -80,23 +80,22 @@ interface SearchResult {
   chunkIndex?: number;     // Present when returnAllChunks=true
   authors?: string[];
   year?: number;
-  pageNumber?: number;     // 1-based page number of matched chunk
+  pageNumber?: number;     // 1-based, possibly estimated
+  attachmentKey?: string;  // Source PDF key for a passage read page by page
   paragraphIndex?: number; // 0-based paragraph index within page
   noteKey?: string;        // Key of the child note the match came from ("note" only)
 }
 ```
 
-`textSource` is `"note"` when the match came from a note attached to the item rather than
-from its abstract or its PDF. Note-sourced results carry no location data: `pageNumber` and
-`paragraphIndex` are always absent, because a note has no page in the document. Treat a
-falsy `pageNumber` as "no location" rather than as page zero.
+The title and abstract come from item metadata and have no PDF location.
+For a body passage, use `pageNumber` to navigate only when `attachmentKey` resolves
+to a live PDF child of this item in the same library. The physical page starts at
+1. The reader takes `pageIndex = pageNumber - 1`. A page without a key is an
+estimate or an older location with unknown origin. Select the item in that case.
 
-Those results carry `noteKey` instead: the matched note's own Zotero key, portable like
-`itemKey`. Each note is chunked on its own, so a result points at exactly one note. Resolve
-it with `Zotero.Items.getIDFromLibraryAndKey(item.libraryID, noteKey)` — a child note lives
-in its parent's library — and expect that to return nothing for a note deleted since
-indexing; fall back to the parent item. `noteKey` is absent on every other `textSource`,
-and on note results indexed before ZotSeek 1.22.0, which need re-indexing to gain one.
+A `"note"` result has no page. Its optional `noteKey` identifies the child note.
+Resolve it with `Zotero.Items.getByLibraryAndKey(item.libraryID, noteKey)`.
+If the key is missing or the note was deleted or moved, select the parent item.
 
 Results are ranked by similarity (descending). When `returnAllChunks` is `false` (default), MaxSim aggregation is used: each paper appears once with the score of its best-matching chunk.
 

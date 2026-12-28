@@ -1,4 +1,4 @@
-import { selfTest, scenario, assertEq, assertContains } from '../self-test';
+import { selfTest, scenario, assertContains } from '../self-test';
 import { vectorStoreSQLite } from '../../core/vector-store-sqlite';
 
 declare const Zotero: any;
@@ -21,11 +21,6 @@ selfTest.register('task-37b-schema-v9', async () => {
       assertContains(cols, 'item_pk');
       assertContains(cols, 'model_id');
       assertContains(cols, 'pages_indexed');
-    }),
-    await scenario('schema_version is 9', async () => {
-      const v = await Zotero.DB.valueQueryAsync(
-        `SELECT value FROM ${DB}.metadata WHERE key = 'schema_version'`);
-      assertEq(String(v), '9');
     }),
   ];
 });

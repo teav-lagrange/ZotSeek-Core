@@ -103,63 +103,6 @@ function closeSearchHistoryMenu(doc: Document): void {
   menu?.hidePopup?.();
 }
 
-/**
- * Resolve the child note a result came from to a local Zotero item ID.
- *
- * Note chunks store the note's stable 8-char key, never a local ID, so the
- * database can be copied between machines. The note lives in the same library
- * as its parent, which is what makes the parent enough to resolve it.
- *
- * Returns null when the key resolves to nothing (a note deleted or merged
- * since indexing) so the caller can fall back to the parent item instead of
- * failing the click. Module-level, not a class method: SpiderMonkey does not
- * reliably register class methods added to this project's esbuild IIFE bundle
- * (helpers that do not need `this` stay plain functions).
- */
-function resolveNoteItemId(parentItemId: number, noteKey: string): number | null {
-  try {
-    const parent = Zotero.Items.get(parentItemId);
-    if (!parent) return null;
-    const noteId = Zotero.Items.getIDFromLibraryAndKey(parent.libraryID, noteKey);
-    if (!noteId) return null;
-    const note = Zotero.Items.get(noteId);
-    if (!note || note.deleted) return null;
-    return noteId;
-  } catch (error: any) {
-    nativeLog.debug(
-      `SearchDialog Could not resolve note ${noteKey}: ` +
-      `${error?.message || error?.toString() || 'Unknown error'}`
-    );
-    return null;
-  }
-}
-
-/**
- * Open the reader on the annotation a keyword hit came from (issue #65).
- *
- * The annotation and its attachment are stored as keys and resolved in the
- * parent's library, as notes are. Returns false when either no longer
- * resolves, so the caller can fall back to opening the paper. Module-level for
- * the same reason as resolveNoteItemId.
- */
-async function openAnnotation(parentItemId: number, attachmentKey: string, annotationKey: string): Promise<boolean> {
-  try {
-    const parent = Zotero.Items.get(parentItemId);
-    if (!parent) return false;
-    const attachment = Zotero.Items.getByLibraryAndKey(parent.libraryID, attachmentKey);
-    const annotation = Zotero.Items.getByLibraryAndKey(parent.libraryID, annotationKey);
-    if (!attachment || attachment.deleted || !annotation || annotation.deleted) return false;
-    await Zotero.Reader.open(attachment.id, { annotationID: annotationKey });
-    return true;
-  } catch (error: any) {
-    nativeLog.debug(
-      `SearchDialog Could not open annotation ${annotationKey}: ` +
-      `${error?.message || error?.toString() || 'Unknown error'}`
-    );
-    return false;
-  }
-}
-
 export class ZotSeekDialogVTable {
   private logger: Logger;
   private zoteroAPI: ZoteroAPI;
@@ -182,7 +125,7 @@ export class ZotSeekDialogVTable {
   private lastRevision = '';
   private searchMode: SearchMode = 'hybrid';
 
-  // Results granularity: 'section' shows aggregated by section, 'location' shows exact page/paragraph
+  // Results granularity: 'section' shows aggregated by section, 'location' shows individual passages
   private granularity: 'section' | 'location' = 'section';
 
   // Indexing mode: 'abstract' or 'full' - affects whether granularity toggle is shown
@@ -386,10 +329,6 @@ export class ZotSeekDialogVTable {
       const settingsBtn = doc.getElementById('zotseek-settings-btn');
       settingsBtn?.addEventListener('click', () => this.openSettings());
 
-      // Find Pages button
-      const findPagesBtn = doc.getElementById('zotseek-find-pages-btn');
-      findPagesBtn?.addEventListener('click', () => this.findExactPages());
-
       // Add keyboard shortcuts
       win.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
@@ -592,9 +531,6 @@ export class ZotSeekDialogVTable {
         : this.buildMultiQueryStatusMessage(activeQueries);
       this.setStatus(statusMsg);
 
-      // Enable Find Pages button if we have results
-      this.setFindPagesEnabled(this.displayedResults.length > 0);
-
       // Don't steal focus - let user continue typing in whichever field they're in
 
     } catch (error) {
@@ -603,7 +539,6 @@ export class ZotSeekDialogVTable {
       this.rawResults = [];
       this.displayedResults = [];
       if (!this.window || this.window.closed) return;
-      this.setFindPagesEnabled(false);
       this.setSaveCollectionButtonEnabled(false);
       this.setStatus(getString('search-failed', { error: message }));
       await this.resultsTable?.clear();
@@ -996,12 +931,7 @@ export class ZotSeekDialogVTable {
         this.setStatus('Item is not in your local Zotero library');
         return;
       }
-      // Get page number (exact from Find Pages, or estimated from index)
-      const exactPage = this.resultsTable?.getExactPage(localId);
-      const hybridResult = result as HybridSearchResult;
-      const pageNumber = exactPage || hybridResult.pageNumber;
-
-      this.openItem(localId, pageNumber, hybridResult.noteKey, hybridResult);
+      this.openItem(localId, result);
     }
   }
 
@@ -1026,10 +956,7 @@ export class ZotSeekDialogVTable {
         this.setStatus('Item is not in your local Zotero library');
         return;
       }
-      const exactPage = this.resultsTable?.getExactPage(localId);
-      const hybridResult = result as HybridSearchResult;
-      const pageNumber = exactPage || hybridResult.pageNumber;
-      this.openItem(localId, pageNumber, hybridResult.noteKey, hybridResult);
+      this.openItem(localId, result);
     } else {
       // Multiple selection: select all in Zotero library (skip orphans)
       const itemIds = results
@@ -1044,54 +971,9 @@ export class ZotSeekDialogVTable {
     }
   }
 
-  /**
-   * Open an item in Zotero, optionally to a specific page.
-   *
-   * When the result came from a child note, the note itself is selected
-   * rather than its parent: selecting a note already shows it in the
-   * right-hand pane, which is what every other result does too. When it came
-   * from an annotation, the reader opens on that annotation. A key that no
-   * longer resolves falls back to the parent item, so a stale key costs
-   * precision, not the click.
-   */
-  private async openItem(
-    itemId: number,
-    pageNumber?: number,
-    noteKey?: string,
-    annotation?: { annotationKey?: string; attachmentKey?: string }
-  ): Promise<void> {
+  private async openItem(itemId: number, result: SearchResult | HybridSearchResult): Promise<void> {
     try {
-      if (annotation?.annotationKey && annotation.attachmentKey) {
-        await this.zoteroAPI.selectItem(itemId);
-        if (await openAnnotation(itemId, annotation.attachmentKey, annotation.annotationKey)) {
-          this.logger.info(`Opened annotation ${annotation.annotationKey} of item ${itemId}`);
-          return;
-        }
-        this.logger.warn(`Annotation ${annotation.annotationKey} of item ${itemId} is gone; opening the item instead`);
-      }
-
-      const noteId = noteKey ? resolveNoteItemId(itemId, noteKey) : null;
-      if (noteId) {
-        this.zoteroAPI.selectItem(noteId);
-        this.logger.info(`Selected note ${noteKey} of item ${itemId}`);
-        return;
-      }
-      if (noteKey) {
-        this.logger.warn(`Note ${noteKey} of item ${itemId} is gone; selecting the item instead`);
-      }
-
-      // Select the item in the library, and wait for it: the selection ends
-      // by switching to the library tab, which must happen before the reader
-      // opens, not after
-      await this.zoteroAPI.selectItem(itemId);
-
-      // If we have a page number, open PDF to that page
-      if (pageNumber) {
-        await this.zoteroAPI.openPDFToPage(itemId, pageNumber);
-        this.logger.info(`Opened item ${itemId} to page ${pageNumber}`);
-      }
-
-      // Keep dialog open so user can browse more results
+      await this.zoteroAPI.openResult(itemId, result);
     } catch (error) {
       this.logger.error('Failed to open item:', error);
       this.setStatus('Failed to open item in Zotero');
@@ -1297,80 +1179,6 @@ export class ZotSeekDialogVTable {
   private setSaveCollectionButtonEnabled(enabled: boolean): void {
     const btn = this.window?.document.getElementById('zotseek-save-collection-btn') as HTMLButtonElement;
     if (btn) btn.disabled = !enabled;
-  }
-
-  /**
-   * Enable/disable find pages button
-   */
-  private setFindPagesEnabled(enabled: boolean): void {
-    const btn = this.window?.document.getElementById('zotseek-find-pages-btn') as HTMLButtonElement;
-    if (btn) {
-      btn.disabled = !enabled;
-    }
-  }
-
-  /**
-   * Find exact PDF page numbers for all search results
-   * Uses PDFWorker to search each PDF page-by-page
-   */
-  private async findExactPages(): Promise<void> {
-    if (!this.resultsTable || this.displayedResults.length === 0) return;
-
-    const findPagesBtn = this.window?.document.getElementById('zotseek-find-pages-btn') as HTMLButtonElement;
-    if (findPagesBtn) {
-      findPagesBtn.disabled = true;
-      findPagesBtn.textContent = 'Finding...';
-    }
-
-    try {
-      const itemIds = this.resultsTable.getResultItemIds();
-      const foundPages = new Map<number, number>();
-      let processed = 0;
-      let found = 0;
-
-      this.setStatus(`Finding page locations (0/${itemIds.length})...`);
-
-      for (const itemId of itemIds) {
-        processed++;
-
-        // Get search text (title) for this item
-        const searchText = this.resultsTable.getSearchTextForItem(itemId);
-        if (!searchText) continue;
-
-        // Find exact page using PDFWorker
-        try {
-          const page = await this.zoteroAPI.findExactPage(itemId, searchText);
-          if (page !== null) {
-            foundPages.set(itemId, page);
-            found++;
-          }
-        } catch (error) {
-          this.logger.warn(`Failed to find page for item ${itemId}:`, error);
-        }
-
-        // Update status periodically
-        if (processed % 3 === 0 || processed === itemIds.length) {
-          this.setStatus(`Finding page locations (${processed}/${itemIds.length})...`);
-        }
-      }
-
-      // Update the table with found pages
-      await this.resultsTable.updateExactPages(foundPages);
-
-      // Show completion status
-      this.setStatus(`Found ${found}/${processed} page locations`);
-      this.logger.info(`Found exact pages for ${found}/${processed} items`);
-
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.setStatus(`Failed to find pages: ${message}`);
-      this.logger.error('Find pages failed:', error);
-    } finally {
-      if (findPagesBtn) {
-        findPagesBtn.disabled = false;
-        findPagesBtn.textContent = 'Find Pages';
-      }
-    }
   }
 
   /**

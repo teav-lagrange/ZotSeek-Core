@@ -5,7 +5,7 @@
  */
 
 import { selfTest, scenario, assertEq, assertTrue, assertContains } from '../self-test';
-import { vectorStoreSQLite } from '../../core/vector-store-sqlite';
+import { SCHEMA_VERSION, vectorStoreSQLite } from '../../core/vector-store-sqlite';
 import { getActiveModelId } from '../../core/model-registry';
 
 declare const Zotero: any;
@@ -34,19 +34,17 @@ selfTest.register('task-50-note-identity', async () => {
       assertEq(Number(col.notnull), 0, 'note_key must be nullable');
       assertEq(String(col.type).toUpperCase(), 'TEXT');
     }),
-    await scenario('schema_version is 10', async () => {
+    await scenario('passage source columns and schema version are current', async () => {
       const v = await Zotero.DB.valueQueryAsync(
         `SELECT value FROM ${DB}.metadata WHERE key = 'schema_version'`);
-      assertEq(String(v), '10');
+      assertEq(String(v), String(SCHEMA_VERSION));
+      assertContains(await chunkColumns(), 'attachment_key');
     }),
     await scenario('migration is idempotent: a second init adds no second column', async () => {
-      // Also proves the method reached the runtime prototype: SpiderMonkey does
-      // not always register class methods added to this esbuild IIFE bundle.
-      const migrate = (vectorStoreSQLite as any).migrateToV10;
-      assertTrue(typeof migrate === 'function', 'migrateToV10 missing from the prototype');
-      await migrate.call(vectorStoreSQLite);
+      await vectorStoreSQLite.init();
       const cols = await chunkColumns();
       assertEq(cols.filter((c) => c === 'note_key').length, 1, 'note_key duplicated');
+      assertEq(cols.filter((c) => c === 'attachment_key').length, 1, 'attachment_key duplicated');
     }),
     await scenario('note_key survives a write/read round trip', async () => {
       // Throwaway identity; removed at the end of the scenario.

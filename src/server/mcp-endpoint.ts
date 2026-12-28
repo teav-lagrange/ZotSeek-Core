@@ -36,10 +36,9 @@ const TOOL_DEFINITIONS = [
     description:
       "Semantic search over the user's Zotero library using ZotSeek's local " +
       'embeddings. Returns papers ranked by relevance, with matched text ' +
-      'excerpts and page numbers where available. Each result carries ' +
-      'zotero:// deep links: links.select opens the item in Zotero, ' +
-      'links.openPdf opens the PDF at the matched page — include them when ' +
-      'citing results to the user. If your client does not render zotero:// ' +
+      'excerpts and page numbers where available. Use links.select for the item. ' +
+      'Only use links.openPdf when supplied for a specific PDF page or annotation. ' +
+      'A page flagged pageIsEstimate is approximate. If your client does not render zotero:// ' +
       'URIs as clickable links, use links.selectHttp / links.openPdfHttp ' +
       'instead (same action via a local HTTP launcher). Results can contain full passages. ' +
       'Hybrid-mode scores are RRF values (small numbers, ~0.005-0.03) meaningful only for ranking within one result set; semantic-mode scores are 0-1 cosine similarities.',
@@ -89,9 +88,7 @@ const TOOL_DEFINITIONS = [
     description:
       'Find papers similar to a known library item, using its stored ' +
       'embeddings. Identify the item by its 8-character Zotero item key. ' +
-      'Results carry zotero:// deep links (links.select / links.openPdf; ' +
-      'use the links.selectHttp / links.openPdfHttp variants when your ' +
-      'client only linkifies http URLs).',
+      'Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.',
     inputSchema: {
       type: 'object',
       properties: {

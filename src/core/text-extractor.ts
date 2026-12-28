@@ -128,10 +128,16 @@ export function hashContent(content: string): string {
   return hash.toString(16);
 }
 
-/** A note that just reached the cap can have the same stored prefix as
- * an earlier complete note. Include the missing suffix status in the hash. */
-export function hashPassages(chunks: {text: string}[], notesTruncated = false): string {
-  return hashContent(chunks.map(c => c.text).join('\n\n') + (notesTruncated ? '\u0000notes-truncated' : ''));
+// A replacement PDF can have exactly the same text on different pages.
+// Include its location in change detection, keeping text-only hashes stable.
+export function hashPassages(
+  chunks: { text: string; attachmentKey?: string; pageNumber?: number }[],
+  notesTruncated = false,
+): string {
+  const parts = chunks.map(c => c.attachmentKey
+    ? c.text + '\u0000pdf:' + c.attachmentKey + ':' + c.pageNumber
+    : c.text);
+  return hashContent(parts.join('\n\n') + (notesTruncated ? '\u0000notes-truncated' : ''));
 }
 
 export interface ExtractedChunks {
@@ -228,29 +234,30 @@ export class TextExtractor {
 
       if (indexingMode === 'full') {
         // Use page-by-page extraction for accurate page numbers
-        const pages = await this.zoteroAPI.getFullTextByPage(item.id);
-
-        if (pages && pages.length > 0) {
-          // Use new page-aware chunker for accurate page numbers
-          this.logger.debug(`Using page-by-page chunking for item ${item.id} (${pages.length} pages)`);
-          const result = chunkDocumentWithPagesEx(title, abstract, pages, indexingMode, chunkOptions);
+        const source = await this.zoteroAPI.getFullTextByPage(item.id);
+        if (source) {
+          const result = chunkDocumentWithPagesEx(title, abstract, source.pages, indexingMode, chunkOptions);
+          chunks = result.chunks;
+          for (const chunk of chunks) {
+            if (chunk.pageNumber) chunk.attachmentKey = source.attachmentKey;
+          }
+          wasTruncated = result.wasTruncated;
+          pagesIndexed = result.pagesIndexed;
+          pagesTotal = source.totalPages;
+        } else {
+          // Fallback to legacy chunker if page extraction fails
+          this.logger.debug(`Falling back to legacy chunking for item ${item.id}`);
+          const cached = await this.zoteroAPI.getFullText(item.id);
+          // Batch options are shared. Calibration belongs to this PDF alone.
+          const totalPages = cached?.singlePdfId
+            ? await this.zoteroAPI.getPageCount(cached.singlePdfId) : undefined;
+          const result = chunkDocumentEx(title, abstract, cached?.text ?? null, indexingMode, {
+            ...chunkOptions, totalPages,
+          });
           chunks = result.chunks;
           wasTruncated = result.wasTruncated;
           pagesIndexed = result.pagesIndexed;
           pagesTotal = result.pagesTotal;
-        } else {
-          // Fallback to legacy chunker if page extraction fails
-          this.logger.debug(`Falling back to legacy chunking for item ${item.id}`);
-          const fulltext = await this.zoteroAPI.getFullText(item.id);
-          const totalPages = await this.zoteroAPI.getPageCount(item.id);
-          if (totalPages) {
-            chunkOptions.totalPages = totalPages;
-          }
-          const result = chunkDocumentEx(title, abstract, fulltext, indexingMode, chunkOptions);
-          chunks = result.chunks;
-          wasTruncated = result.wasTruncated;
-          pagesIndexed = result.pagesIndexed;
-          pagesTotal = result.pagesTotal || (totalPages || 0);
         }
       } else {
         // Abstract mode - no fulltext needed

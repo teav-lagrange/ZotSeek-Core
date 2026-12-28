@@ -18,7 +18,7 @@ export interface BatchOptions {
 }
 
 export interface StoredDocument {
-  passages: Array<{ index: number; text: string }>;
+  passages: Array<{ index: number; text: string; attachmentKey?: string; pageNumber?: number }>;
   wasTruncated: boolean;
   pagesIndexed: number;
   pagesTotal: number;
@@ -60,6 +60,8 @@ export interface PaperEmbedding {
   // the stable 8-char Zotero key, never a local item ID, so the database stays
   // copyable between machines.
   noteKey?: string;
+  /** Stable PDF key, only for passages read page by page (schema v11). */
+  attachmentKey?: string;
 
   // Per-item indexing status (v7) — same value across all chunks of an item.
   // Stored on the items table; populated here so putBatch can write it.

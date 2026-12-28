@@ -99,7 +99,6 @@ export class SearchResultsTable {
   private tableHelper: InstanceType<typeof VirtualizedTableHelper> | null = null;
   private results: AnySearchResult[] = [];
   private enrichedResults: Map<number, ResultMetadata> = new Map();
-  private exactPages: Map<number, number> = new Map();  // itemId -> exact page number
   private options: ResultsTableOptions;
   private container: HTMLElement | null = null;
   private isHybridMode: boolean = false;  // Track if showing hybrid results
@@ -111,7 +110,7 @@ export class SearchResultsTable {
   private boundOnTableMouseMove: ((e: MouseEvent) => void) | null = null;
   private boundHideTooltip: (() => void) | null = null;
 
-  // Granularity mode: 'section' (aggregated) or 'location' (exact page/paragraph)
+  // Granularity mode: 'section' (aggregated) or 'location' (individual passages)
   private granularity: 'section' | 'location' = 'section';
 
   // Sort state tracking
@@ -235,7 +234,6 @@ export class SearchResultsTable {
   async setResults(results: SearchResult[], enrichedData?: Map<number, ResultMetadata>): Promise<void> {
     this.results = results;
     this.enrichedResults = enrichedData || new Map();
-    this.exactPages.clear();  // Clear exact pages when results change
     this.isHybridMode = false;
     this.hideSnippetTooltip();
 
@@ -253,7 +251,6 @@ export class SearchResultsTable {
   async setHybridResults(results: HybridSearchResult[]): Promise<void> {
     this.results = results;
     this.enrichedResults.clear();  // Not needed for hybrid results
-    this.exactPages.clear();  // Clear exact pages when results change
     this.isHybridMode = true;
     this.hideSnippetTooltip();
 
@@ -265,50 +262,13 @@ export class SearchResultsTable {
   }
 
   /**
-   * Set exact page number for an item
-   */
-  setExactPage(itemId: number, pageNumber: number): void {
-    this.exactPages.set(itemId, pageNumber);
-  }
-
-  /**
-   * Update exact pages for multiple items and re-render
-   */
-  async updateExactPages(pages: Map<number, number>): Promise<void> {
-    for (const [itemId, page] of pages) {
-      this.exactPages.set(itemId, page);
-    }
-    if (this.tableHelper) {
-      await this.tableHelper.render();
-    }
-  }
-
-  /**
-   * Get item IDs of current results (for finding pages).
+   * Get item IDs of current results.
    * Orphan results (no resolved local itemId) are filtered out.
    */
   getResultItemIds(): number[] {
     return this.results
       .map(r => r.itemId)
       .filter((id): id is number => id !== undefined);
-  }
-
-  /**
-   * Get search text for an item (for finding exact page)
-   * Uses title as it's typically on page 1 and works well for verification
-   */
-  getSearchTextForItem(itemId: number): string | null {
-    const result = this.results.find(r => r.itemId === itemId);
-    if (!result) return null;
-    // Use title - it's typically on the first page of academic papers
-    return result.title || null;
-  }
-
-  /**
-   * Get exact page number for an item (if found via Find Pages)
-   */
-  getExactPage(itemId: number): number | undefined {
-    return this.exactPages.get(itemId);
   }
 
   /**
@@ -380,7 +340,6 @@ export class SearchResultsTable {
   async clear(): Promise<void> {
     this.results = [];
     this.enrichedResults.clear();
-    this.exactPages.clear();
     this.currentSortColumn = null;
     this.currentSortAscending = true;
     this.hideSnippetTooltip();
@@ -497,7 +456,7 @@ export class SearchResultsTable {
 
   /**
    * Set the granularity mode for result display
-   * @param granularity 'section' for aggregated view, 'location' for exact page/paragraph
+   * @param granularity 'section' for aggregated view, 'location' for individual passages
    */
   setGranularity(granularity: 'section' | 'location'): void {
     this.granularity = granularity;
@@ -635,7 +594,7 @@ export class SearchResultsTable {
    * result has no matched chunk text to show.
    */
   private buildSnippetHtml(result: AnySearchResult): string | null {
-    const { chunkText, pageNumber, paragraphIndex } = result;
+    const { chunkText, pageNumber } = result;
     if (!chunkText || !chunkText.trim()) return null;
 
     const snippet = this.windowSnippet(chunkText, 360);
@@ -644,7 +603,7 @@ export class SearchResultsTable {
     // Metadata line: location, section, score
     const meta: string[] = [];
     if (pageNumber) {
-      meta.push(`📍 ${getString('column-location')}: ${formatLocation(pageNumber, paragraphIndex)}`);
+      meta.push(`📍 ${getString('column-location')}: ${formatLocation(result)}`);
     }
     const sectionLabel = formatSource(result.textSource);
     if (sectionLabel) meta.push(`🏷️ ${sectionLabel}`);
@@ -736,7 +695,6 @@ export class SearchResultsTable {
     this.tableHelper = null;
     this.results = [];
     this.enrichedResults.clear();
-    this.exactPages.clear();
     this.currentSortColumn = null;
     this.currentSortAscending = true;
     this.container = null;
