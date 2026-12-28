@@ -114,6 +114,20 @@ export interface ExtractedText {
   contentHash: string;
 }
 
+/**
+ * Generate a hash for content to detect changes
+ */
+export function hashContent(content: string): string {
+  // Use a simple hash for change detection
+  let hash = 0;
+  for (let i = 0; i < content.length; i++) {
+    const char = content.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash; // Convert to 32-bit integer
+  }
+  return hash.toString(16);
+}
+
 export interface ExtractedChunks {
   itemId: number;
   itemKey: string;
@@ -165,7 +179,7 @@ export class TextExtractor {
       }
 
       // Generate content hash for change detection
-      const contentHash = this.hashContent(text);
+      const contentHash = hashContent(text);
 
       return {
         itemId: item.id,
@@ -265,7 +279,7 @@ export class TextExtractor {
 
       // Generate content hash from all chunk texts
       const allText = chunks.map(c => c.text).join('\n\n');
-      const contentHash = this.hashContent(allText);
+      const contentHash = hashContent(allText);
 
       return {
         itemId: item.id,
@@ -449,20 +463,6 @@ export class TextExtractor {
     this.logger.info(`Extracted ${totalChunks} chunks from ${results.length}/${items.length} items (${skipped} skipped)`);
 
     return results;
-  }
-
-  /**
-   * Generate a hash for content to detect changes
-   */
-  private hashContent(content: string): string {
-    // Use a simple hash for change detection
-    let hash = 0;
-    for (let i = 0; i < content.length; i++) {
-      const char = content.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash; // Convert to 32-bit integer
-    }
-    return hash.toString(16);
   }
 
   /**

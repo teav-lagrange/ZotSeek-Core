@@ -121,6 +121,7 @@ async function embedChunksWithReuse(
   chunks: ChunkForEmbedding[],
   onProgress: (processed: number) => Promise<void> | void,
   pipeline: BatchPipeline,
+  preserveDocument: boolean,
 ): Promise<EmbedChunksResult> {
   const modelId = getActiveModelId();
 
@@ -132,7 +133,7 @@ async function embedChunksWithReuse(
     if (!identity) continue;
     stored.byItem.set(
       itemId,
-      await store.getChunkTextEmbeddings(identity.libraryKey, identity.itemKey, modelId)
+      await store.getChunkTextEmbeddings(identity.libraryKey, identity.itemKey, modelId, preserveDocument)
     );
   }
 
@@ -270,6 +271,7 @@ export async function writeIndexBatch(
   logger: { warn(...args: any[]): void },
   options: {
     knownUnindexed: boolean;
+    preserveDocument: boolean;
     checkpoint(): Promise<void>;
     progress(processed: number, total: number): void;
     saving(embedded: EmbedChunksResult): void;
@@ -286,7 +288,7 @@ export async function writeIndexBatch(
   // No reuse lookup for first coverage. Updates can reuse unchanged text.
   const embedded = options.knownUnindexed
     ? await embedChunks(chunks, onProgress, pipeline)
-    : await embedChunksWithReuse(store, extracted, chunks, onProgress, pipeline);
+    : await embedChunksWithReuse(store, extracted, chunks, onProgress, pipeline, options.preserveDocument);
   options.saving(embedded);
   for (const vector of embedded.embeddings.values()) {
     if (vector.modelId !== modelId) throw new Error('Embedding model changed during indexing');
@@ -310,7 +312,11 @@ export async function writeIndexBatch(
     write.recordedItemIds = write.recordedItemIds.filter(id => !removed.has(id));
   }
   if (write.embeddings.length) {
-    await store.putBatch(write.embeddings, { replaceItems: true, skipItemModelsFor: write.skipItemModelsFor });
+    await store.putBatch(write.embeddings, {
+      replaceItems: true,
+      preserveDocument: options.preserveDocument,
+      skipItemModelsFor: write.skipItemModelsFor,
+    });
   }
   return { embedded, write };
 }

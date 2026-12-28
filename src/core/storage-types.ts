@@ -1,6 +1,20 @@
 /** Records shared by the search, indexing and storage APIs. */
 import type { TextSourceType } from './text-source-type';
 
+export interface BatchOptions {
+  replaceItems?: boolean;
+  /** Abstract-mode updates only replace the summary and child notes. */
+  preserveDocument?: boolean;
+  skipItemModelsFor?: ReadonlySet<string>;
+}
+
+export interface StoredDocument {
+  passages: Array<{ index: number; text: string }>;
+  wasTruncated: boolean;
+  pagesIndexed: number;
+  pagesTotal: number;
+}
+
 export interface PaperEmbedding {
   // Internal surrogate PK (assigned by SQLite on insert). Optional on input,
   // present on output. Callers should not depend on its specific value.

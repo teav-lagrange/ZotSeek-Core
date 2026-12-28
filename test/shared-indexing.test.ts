@@ -21,6 +21,7 @@ function fixture(t: TestContext, n = 1) {
     async isIndexedByIdentity() { return false; },
     async getIndexedKeys() { return new Set(); },
     async needsReindexByIdentity() { return true; },
+    async getStoredDocument() { return null; },
     async getChunkTextEmbeddings() { return new Map(); },
     async putBatch(rows: PaperEmbedding[], opts: any) {
       assert.equal(opts.replaceItems, true);

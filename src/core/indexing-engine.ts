@@ -229,6 +229,7 @@ export class IndexingEngine {
       }
       const { write, embedded } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {
         knownUnindexed,
+        preserveDocument: overwrite && options.mode === 'abstract',
         checkpoint,
         progress: (processed, n) => options.onProgress?.(batch, processed, n),
         saving: result => options.onSaving?.(batch, result),

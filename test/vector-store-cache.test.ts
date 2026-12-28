@@ -310,7 +310,6 @@ test('every method that writes chunks or items invalidates the cache', () => {
 
   const allowed = new Set([
     'getOrCreateItemPk', // only put() and putBatch() call it, and they invalidate
-    'migrateToV6',       // runs in init(), before the first load
     'migrateToV8',       // runs in init(), before the first load
   ]);
   const silent = writers

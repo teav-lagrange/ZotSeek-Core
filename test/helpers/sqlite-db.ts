@@ -12,10 +12,11 @@ import { VectorStoreSQLite } from '../../src/core/vector-store-sqlite';
 /** What is used of node:sqlite: the installed Node types predate the module. */
 export interface DatabaseSync {
   exec(sql: string): void;
+  close(): void;
   prepare(sql: string): { all(...params: any[]): any[]; setReturnArrays?(on: boolean): void };
 }
 
-const sqlite: { DatabaseSync: new (path: string) => DatabaseSync } = require('node:sqlite');
+export const sqlite: { DatabaseSync: new (path: string) => DatabaseSync } = require('node:sqlite');
 
 class MemoryStore extends VectorStoreSQLite {
   invalidations = 0;
@@ -29,14 +30,18 @@ class MemoryStore extends VectorStoreSQLite {
   }
 }
 
-function makeDB(db: DatabaseSync) {
+type AfterStatement = (sql: string, db: DatabaseSync) => void;
+
+export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
   let inTransaction = false;
 
   const run = (sql: string, params: any = [], returnArrays = false): any[] => {
     const statement = db.prepare(sql);
     if (returnArrays) statement.setReturnArrays?.(true);
     const values = (Array.isArray(params) ? params : [params]).map((v) => v ?? null);
-    return statement.all(...values);
+    const rows = statement.all(...values);
+    afterStatement?.(sql, db);
+    return rows;
   };
 
   return {
@@ -70,6 +75,7 @@ function makeDB(db: DatabaseSync) {
       }
     },
     inTransaction: () => inTransaction,
+    onConnect() {},
   };
 }
 
@@ -82,13 +88,14 @@ function makeDB(db: DatabaseSync) {
  */
 export async function openTestStore(
   prefs: Record<string, unknown> = {},
+  afterStatement?: AfterStatement,
 ): Promise<{ store: MemoryStore; secondStore: () => MemoryStore; db: DatabaseSync; zotero: ZoteroStub }> {
   const db = new sqlite.DatabaseSync(':memory:');
   db.exec(`ATTACH ':memory:' AS zotseek`);
 
   const zotero = installZoteroStub(prefs);
   zotero.itemIds = new Map<string, number>();
-  zotero.DB = makeDB(db);
+  zotero.DB = makeDB(db, afterStatement);
   zotero.Libraries.userLibraryID = 1;
   zotero.Items.getIDFromLibraryAndKey = (libraryID: number, key: string) =>
     zotero.itemIds.get(`${libraryID}/${key}`) ?? false;

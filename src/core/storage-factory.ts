@@ -10,7 +10,7 @@
  */
 
 import { vectorStoreSQLite } from './vector-store-sqlite';
-import type { PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
+import type { BatchOptions, StoredDocument, PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
 
 export type { PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
 
@@ -21,7 +21,7 @@ export interface IVectorStore {
   init(): Promise<void>;
 
   // Identity-keyed methods (preferred)
-  putBatch(embeddings: PaperEmbedding[], options?: { replaceItems?: boolean; skipItemModelsFor?: ReadonlySet<string> }): Promise<void>;
+  putBatch(embeddings: PaperEmbedding[], options?: BatchOptions): Promise<void>;
   getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<import('./index-integrity').StoredItemProfile | null>;
   listIndexedIdentities(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
   countIndexedItems(modelId: string): Promise<number>;
@@ -29,7 +29,8 @@ export interface IVectorStore {
   put(embedding: PaperEmbedding): Promise<void>;
   getByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding | undefined>;
   getItemChunksByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding[]>;
-  getChunkTextEmbeddings(libraryKey: string, itemKey: string, modelId: string): Promise<Map<string, number[]>>;
+  getStoredDocument(libraryKey: string, itemKey: string, modelId: string): Promise<StoredDocument | null>;
+  getChunkTextEmbeddings(libraryKey: string, itemKey: string, modelId: string, omitDocument?: boolean): Promise<Map<string, number[]>>;
   deleteItem(libraryKey: string, itemKey: string): Promise<void>;
   deleteChunksForItem(libraryKey: string, itemKey: string, modelId?: string): Promise<void>;
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;

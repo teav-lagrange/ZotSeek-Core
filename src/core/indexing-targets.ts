@@ -1,6 +1,7 @@
 import { nativeLog } from '../utils/logger';
 import type { IVectorStore } from './storage-factory';
-import type { ExtractedChunks } from './text-extractor';
+import { hashContent, type ExtractedChunks } from './text-extractor';
+import type { StoredDocument } from './storage-types';
 import { identityFromItem } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
 import { DOCUMENT_TEXT_SOURCES } from './index-integrity';
@@ -67,36 +68,35 @@ export async function hasPDFAttachment(item: any): Promise<boolean> {
   return false;
 }
 
+/** Abstract-mode edits and note backfill can update a full index with
+ * no access to the original file. Reserve the existing document slots and
+ * compute the same content hash as a full extraction (summary, body, notes).
+ * Only the new summary and notes go through the embedding pipeline. */
+function withStoredDocument(row: ExtractedChunks, doc: StoredDocument): ExtractedChunks {
+  const occupied = new Set(doc.passages.map(p => p.index));
+  const summary = row.chunks.filter(c => c.type !== 'note');
+  const notes = row.chunks.filter(c => c.type === 'note');
+  let next = 0;
+  const chunks = summary.map(chunk => {
+    while (occupied.has(next)) next++;
+    return { ...chunk, index: next++ };
+  });
+  next = Math.max(next, doc.passages[doc.passages.length - 1].index + 1);
+  for (const note of notes) chunks.push({ ...note, index: next++ });
+  return {
+    ...row, chunks,
+    contentHash: hashContent([...summary, ...doc.passages, ...notes].map(c => c.text).join('\n\n')),
+    pagesIndexed: doc.pagesIndexed,
+    pagesTotal: doc.pagesTotal,
+    wasTruncated: row.wasTruncated || doc.wasTruncated,
+  };
+}
+
 /**
- * Decide which of the freshly extracted items a RE-INDEX path may write.
- *
- * Two paths replace an already-indexed item's chunks rather than adding to
- * them: the auto-index path, which runs unattended off an ordinary user
- * action, and the notes backfill, whose candidate set is by definition items
- * that already have chunks under the active model. Both are more exposed than
- * ordinary bulk indexing, which only ever writes items that have no chunks
- * yet and so can never overwrite anything.
- *
- * Two guards, both drops rather than partial writes:
- *
- *  - Unchanged content. The stored hash for the active model already matches,
- *    so the write would produce byte-identical chunks. This removes the entire
- *    no-op re-index path, which is the common case for note notifications.
- *  - A previously-indexed item's full mode re-index produced no document body
- *    although the item has a PDF. The file is unreachable (a linked file on an
- *    unmounted volume, download-as-needed) or PDFWorker failed; replacing a
- *    fully indexed paper with a single summary chunk would be invisible
- *    damage, because item_models survives so the item still reads as indexed
- *    and every bulk path skips it afterwards. Only clearing and rebuilding the
- *    index repairs that. This guard only applies to a genuine re-index: an
- *    item's first indexing pass falls through and is written abstract-only,
- *    same as before this guard existed, so a scanned/image-only PDF (which
- *    never has extractable text) or an ordinary PDF whose extraction simply
- *    hasn't finished yet still gets its imperfect-but-real abstract-only
- *    index instead of being skipped forever.
- *
- * Module-level rather than a class method: SpiderMonkey does not reliably
- * register methods added to the class compiled into this esbuild IIFE bundle.
+ * Auto-indexing and notes backfill may overwrite existing coverage. In abstract
+ * mode, include the stored body in change detection and keep its chunk indices.
+ * Skip unchanged items and full re-indexes that fail to extract a known PDF.
+ * A first pass may still store the summary of a scanned or unavailable PDF.
  */
 export async function filterReindexTargets(
   store: IVectorStore,
@@ -107,11 +107,15 @@ export async function filterReindexTargets(
   const modelId = getActiveModelId();
   const keep: ExtractedChunks[] = [];
 
-  for (const e of extracted) {
+  for (let e of extracted) {
     const item = Zotero.Items.get(e.itemId);
     const identity = item ? identityFromItem(item) : null;
 
     if (identity) {
+      if (indexingMode === 'abstract') {
+        const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
+        if (doc) e = withStoredDocument(e, doc);
+      }
       let changed = true;
       try {
         changed = await store.needsReindexByIdentity(
