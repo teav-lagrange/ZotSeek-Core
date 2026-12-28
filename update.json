@@ -3,8 +3,8 @@
     "zotseek@zotero.org": {
       "updates": [
         {
-          "version": "2.0.0-beta.1",
-          "update_link": "https://github.com/teav-lagrange/ZotSeek-Core/releases/download/v2.0.0-beta.1/zotseek-2.0.0-beta.1.xpi",
+          "version": "2.1.0-beta-1",
+          "update_link": "https://updates.zotseek-core.invalid/releases/download/v2.1.0-beta-1/zotseek-2.1.0-beta-1.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "11.0",

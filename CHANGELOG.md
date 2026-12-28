@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to ZotSeek - Semantic Search for Zotero will be documented in this file.
+This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
-## [Unreleased]
+## [2.1.0-beta-1] - Unreleased
+
+ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This beta requires Zotero 11.
+
+Install the XPI manually. The update feed and download link use placeholder addresses under `.invalid`. ZotSeek-Core keeps the original plugin ID, so installing it replaces an existing ZotSeek installation in the same profile.
 
 ### Fixed
 - Allow API keys during local model discovery and keep preferences usable when Zotero's own HTTP server is off.
@@ -25,6 +29,7 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 - Builds and releases reject missing, incomplete or corrupt bundled ONNX weights, including Git LFS pointers.
 
 ### Changed
+- Removed the citation dialog integration. Semantic search, Similar Documents, the REST API and the MCP server remain available.
 - Index upgrades start at SQLite schema v7. Earlier index files require reindexing. ZotSeek leaves legacy tables in Zotero's database untouched.
 - CI now fails on any TypeScript error in the plugin or its tests. `npm run typecheck` runs the compiler directly with no list of accepted errors.
 - The search window, Similar Documents, JavaScript, REST and MCP now use the same search service and global vector cache.

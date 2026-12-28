@@ -10,28 +10,26 @@ const buildDir = path.resolve(rootDir, 'build');
 const manifestPath = path.resolve(rootDir, 'manifest.json');
 const updateJsonPath = path.resolve(rootDir, 'update.json');
 
-// GitHub repo info for update URLs
-const GITHUB_OWNER = 'teav-lagrange';
-const GITHUB_REPO = 'ZotSeek-Core';
-
-/**
- * Generate update.json from manifest.json version
- */
+/** Keep both update URLs on the placeholder host for manual installations. */
 function generateUpdateJson(version) {
   // Read the compatibility gate from manifest.json rather than hardcoding it.
   // The update manifest has its own gate, and it is what decides whether an
   // update is offered at all: if it lags behind the manifest, users on a new
   // Zotero major stay disabled and never receive the build that fixes them.
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const { strict_min_version, strict_max_version } = manifest.applications.zotero;
+  const { id, update_url, strict_min_version, strict_max_version } = manifest.applications.zotero;
+  const feed = new URL(update_url);
+  if (feed.protocol !== 'https:' || !feed.hostname.endsWith('.invalid')) {
+    throw new Error('ZotSeek-Core requires an HTTPS update placeholder under .invalid.');
+  }
 
   const updateJson = {
     addons: {
-      'zotseek@zotero.org': {
+      [id]: {
         updates: [
           {
-            version: version,
-            update_link: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/zotseek-${version}.xpi`,
+            version,
+            update_link: `${feed.origin}/releases/download/v${version}/zotseek-${version}.xpi`,
             applications: {
               zotero: {
                 strict_min_version,
