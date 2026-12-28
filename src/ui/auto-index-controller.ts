@@ -65,11 +65,13 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
     const store = await ctx.ready();
     const indexingMode = getIndexingMode(Z);
 
-    const { targets: filteredItems } = await indexingEngine.select(store, items, 'auto');
+    const { targets: filteredItems, removed, excluded } = await indexingEngine.select(store, items, 'auto');
     if (filteredItems.length === 0) {
       ctx.logger.info('All queued items were removed or excluded');
       itemRow.setProgress(100);
-      itemRow.setText(getString('indexing-allExcluded'));
+      itemRow.setText(removed > 0 && !excluded
+        ? getString('indexing-skippedRemoved', { count: removed })
+        : getString('indexing-allExcluded'));
       progressWin.startCloseTimer(3000);
       return;
     }

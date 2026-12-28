@@ -319,3 +319,13 @@ test('a late cancellation waits for the extraction to settle before admitting an
   assert.equal((await job).status, 'cancelled');
   assert.equal(engine.busy, false);
 });
+
+test('automatic selection distinguishes trash from the exclusion tag at the last filter', async () => {
+  const { engine, store, items } = await fixture();
+  const result = await engine.select(store, [
+    {...items[0],deleted:true}, {...items[1],getTags:()=>[{tag:'zotseek-exclude'}]}, items[2],
+  ], 'auto');
+  assert.equal(result.removed,1);
+  assert.equal(result.excluded,1);
+  assert.deepEqual(result.targets,[items[2]]);
+});
