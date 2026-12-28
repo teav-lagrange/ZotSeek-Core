@@ -202,3 +202,33 @@ test('semantic outages reject the request, while healthy zero hits and offline k
   assert.equal((await api.searchQueries(['offline'], {mode:'keyword'})).results.length, 1);
   assert.deepEqual(queries, ['offline','empty','offline','empty']);
 });
+
+test('two models at the same passage number never exchange text, page or coverage', async () => {
+  const { store, api, z } = await fixture([{title:'delta', scores:[1]}, {title:'river', scores:[.9]}]);
+  const first = getActiveModelId();
+  const [original] = await store.getItemChunksByIdentity('user', 'DOC00001');
+  await store.put({ ...original, modelId: 'bge-m3', chunkText: 'delta second model', pageNumber: 8 });
+  for (const [model, text, page, covered] of [
+    [first, 'delta 0', 1, 2], ['bge-m3', 'delta second model', 8, 1], [first, 'delta 0', 1, 2],
+  ] as const) {
+    z.Prefs.set('zotseek.embeddingModel', model, true);
+    assert.deepEqual((await store.getStats()).coverage, {covered, total:2});
+    const [best] = await api.search('delta');
+    assert.deepEqual([best.chunkText, best.pageNumber], [text, page]);
+    const {results} = await api.searchQueries(['delta'], {mode:'hybrid'});
+    assert.deepEqual([results[0].chunkText, results[0].pageNumber], [text, page]);
+  }
+});
+
+test('reject stale query vectors and mid-ranking model changes', async () => {
+  const { store, z, api } = await fixture([{title:'delta',scores:[1]}]);
+  const stale = new SearchEngine({
+    isReady: () => true, init: async () => {},
+    async embedQuery() { return {embedding:[1,0,0],modelId:'bge-m3',processingTimeMs:0}; },
+  }, store);
+  await assert.rejects(stale.search('delta'), /query model/);
+  await assert.rejects(api.search('delta', {candidateFilter: () => {
+    z.Prefs.set('zotseek.embeddingModel', 'bge-m3', true);
+    return true;
+  }}), /Model changed/);
+});

@@ -3,6 +3,7 @@ import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult } from './hybrid-search';
 import { excludeBooks } from './search-scope';
 import { withSearchAccess } from './search-activity';
+import { SearchIndexError } from './embedding-cache';
 import { getActiveModelId } from './model-registry';
 
 declare const Zotero: any;
@@ -108,6 +109,8 @@ export function createSearchService(
       autoAdjustWeights: defaults.autoAdjustWeights, ...options,
     };
     return withSearchAccess(async () => {
+      // A settings change outside the model picker can bypass the writer.
+      const model = getActiveModelId();
       const multi = inputs.length > 1;
       // Combined rows represent items. MaxSim gives each item one slot even
       // when a single paper contains hundreds of high-scoring passages.
@@ -119,6 +122,9 @@ export function createSearchService(
           ? hybrid.smartSearch(query, perQuery)
           : hybrid.search(query, perQuery)
       ));
+      if (opts.mode !== 'keyword' && getActiveModelId() !== model) {
+        throw new SearchIndexError('Model changed during search. Please retry.');
+      }
       const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
       const raw = opts.excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== opts.excludeItemId);
       return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };

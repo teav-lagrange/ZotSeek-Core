@@ -76,6 +76,11 @@ can start without loading a model. A dialog can reuse its last displayed
 results only while its query, settings, model and index generation still match.
 HTTP callers retain their own result limit and response schema.
 
+Passage numbers are local to one item and embedding model. Scoring and excerpt
+lookups use the same model. A change during a semantic or hybrid request
+requires a retry. Similar-document results deliberately omit excerpts.
+Coverage counts only committed per-model entries, even during a partial pass.
+
 The dialog invalidates the previous request as soon as the active inputs change.
 It waits 500 ms after typing. Explicit searches and reader selections skip the
 delay. While the service is busy, the dialog keeps only the newest replacement.
