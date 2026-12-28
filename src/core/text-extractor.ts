@@ -16,7 +16,7 @@ import {
   chunkDocumentEx,
   chunkDocumentWithPagesEx,
   NoteSource,
-  chunkNotes,
+  chunkNotesEx,
   getChunkOptionsFromPrefs,
   getIndexingMode
 } from '../utils/chunker';
@@ -41,13 +41,13 @@ async function collectNoteChunks(
   item: ZoteroItem,
   title: string,
   options: ChunkOptions
-): Promise<Chunk[]> {
-  if (!(options.includeNotes ?? Zotero.Prefs.get('zotseek.indexNotes', true))) return [];
+): Promise<ReturnType<typeof chunkNotesEx> | null> {
+  if (!(options.includeNotes ?? Zotero.Prefs.get('zotseek.indexNotes', true))) return null;
 
   const getNotes = (item as any).getNotes;
-  if (typeof getNotes !== 'function') return [];
+  if (typeof getNotes !== 'function') return null;
   const noteIds: number[] = getNotes.call(item) || [];
-  if (noteIds.length === 0) return [];
+  if (noteIds.length === 0) return null;
 
   const parts: NoteSource[] = [];
   for (const noteId of noteIds) {
@@ -66,9 +66,9 @@ async function collectNoteChunks(
       );
     }
   }
-  if (parts.length === 0) return [];
+  if (parts.length === 0) return null;
 
-  return chunkNotes(title, parts, options);
+  return chunkNotesEx(title, parts, options);
 }
 
 /**
@@ -128,6 +128,12 @@ export function hashContent(content: string): string {
   return hash.toString(16);
 }
 
+/** A note that just reached the cap can have the same stored prefix as
+ * an earlier complete note. Include the missing suffix status in the hash. */
+export function hashPassages(chunks: {text: string}[], notesTruncated = false): string {
+  return hashContent(chunks.map(c => c.text).join('\n\n') + (notesTruncated ? '\u0000notes-truncated' : ''));
+}
+
 export interface ExtractedChunks {
   itemId: number;
   itemKey: string;
@@ -139,6 +145,7 @@ export interface ExtractedChunks {
 
   // Indexing status — populated from the chunker so callers can detect
   // when the maxChunksPerPaper limit cut off content from a long paper.
+  notesTruncated?: boolean;
   wasTruncated: boolean;
   pagesIndexed: number;
   pagesTotal: number;
@@ -254,10 +261,11 @@ export class TextExtractor {
         pagesTotal = result.pagesTotal;
       }
 
-      const noteChunks = await collectNoteChunks(item, title, chunkOptions);
-      if (noteChunks.length > 0) {
+      const notes = await collectNoteChunks(item, title, chunkOptions);
+      if (notes) {
         const base = chunks.length;
-        chunks = chunks.concat(noteChunks.map((c, i) => ({ ...c, index: base + i })));
+        chunks = chunks.concat(notes.chunks.map((c, i) => ({ ...c, index: base + i })));
+        wasTruncated ||= notes.wasTruncated;
       }
 
       if (chunks.length === 0) {
@@ -278,8 +286,7 @@ export class TextExtractor {
       this.logger.debug(`Item ${item.id}: ${chunks.length} chunks across pages [${pageInfo}]`);
 
       // Generate content hash from all chunk texts
-      const allText = chunks.map(c => c.text).join('\n\n');
-      const contentHash = hashContent(allText);
+      const contentHash = hashPassages(chunks, notes?.wasTruncated);
 
       return {
         itemId: item.id,
@@ -289,6 +296,7 @@ export class TextExtractor {
         abstract,
         chunks,
         contentHash,
+        notesTruncated: notes?.wasTruncated,
         wasTruncated,
         pagesIndexed,
         pagesTotal,

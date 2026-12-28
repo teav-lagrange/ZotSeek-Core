@@ -1,6 +1,6 @@
 import { nativeLog } from '../utils/logger';
 import type { IVectorStore } from './storage-factory';
-import { hashContent, type ExtractedChunks } from './text-extractor';
+import { hashPassages, type ExtractedChunks } from './text-extractor';
 import type { StoredDocument } from './storage-types';
 import { identityFromItem } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
@@ -85,7 +85,7 @@ function withStoredDocument(row: ExtractedChunks, doc: StoredDocument): Extracte
   for (const note of notes) chunks.push({ ...note, index: next++ });
   return {
     ...row, chunks,
-    contentHash: hashContent([...summary, ...doc.passages, ...notes].map(c => c.text).join('\n\n')),
+    contentHash: hashPassages([...summary, ...doc.passages, ...notes], row.notesTruncated),
     pagesIndexed: doc.pagesIndexed,
     pagesTotal: doc.pagesTotal,
     wasTruncated: row.wasTruncated || doc.wasTruncated,

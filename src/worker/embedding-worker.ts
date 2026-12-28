@@ -5,6 +5,8 @@
  * Runs in a ChromeWorker thread with privileged access.
  */
 
+import { MAX_EMBEDDING_CHARS as MAX_CHARS } from '../utils/embedding-limits';
+
 declare const postMessage: (data: any) => void;
 declare const addEventListener: (type: string, handler: (event: any) => void) => void;
 
@@ -81,13 +83,6 @@ const MODEL_OPTIONS = {
   dtype: 'q8' as const,
   local_files_only: true,  // Only use local bundled files
 };
-
-// PERFORMANCE OPTIMIZATION: Smaller chunks = much faster embedding
-// Embedding time scales ~O(n²) with sequence length due to attention
-// - 24000 chars (~8000 tokens): ~45 seconds (too slow!)
-// - 8000 chars (~2000 tokens): ~3-5 seconds (acceptable)
-// The chunker now creates smaller chunks, this is a safety limit.
-const MAX_CHARS = 8000;
 
 /**
  * Check if WebGPU is actually available and working
@@ -276,7 +271,11 @@ async function generateEmbedding(jobId: string, text: string, kind: 'query' | 'd
   try {
     const startTime = Date.now();
 
-    // Truncate if needed (should be rare with 8K context)
+    // A stored passage must correspond to the entire input that produced
+    // its vector. Only search queries may be shortened at this boundary.
+    if (kind === 'doc' && text.length > MAX_CHARS) {
+      throw new Error(`Document passage exceeds the ${MAX_CHARS} character limit`);
+    }
     let processedText = text.length > MAX_CHARS ? text.substring(0, MAX_CHARS) : text;
 
     // Add instruction prefix based on whether this is a query or document
