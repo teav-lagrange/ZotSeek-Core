@@ -28,7 +28,7 @@ Search your Zotero library by meaning, by keyword or both. Find related papers f
 | I want to… | Read |
 | --- | --- |
 | Search, change settings or repair an index | [User guide](docs/USER_GUIDE.md) |
-| Connect a client or another plugin | [MCP and REST](docs/MCP.md) · [JavaScript API](docs/API.md) |
+| Connect a client or another plugin | [MCP](docs/MCP.md) · [REST](docs/REST.md) · [OpenAPI](api/openapi.yaml) · [JavaScript API](docs/API.md) |
 | Understand ranking, storage and performance | [Search architecture](docs/SEARCH_ARCHITECTURE.md) |
 | Build or contribute | [Local build](docs/DEVELOPMENT.md#build-and-test) · [Contributing](CONTRIBUTING.md) |
 | Review changes | [Changelog](CHANGELOG.md) |

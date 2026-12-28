@@ -2,6 +2,17 @@
 
 Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.md). The manifests target Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
 
+## Local API reference
+
+Edit [openapi.yaml](../api/openapi.yaml) for wire formats, examples and tools.
+Each GET operation with `x-mcp` defines a tool. Its query parameters map to
+`x-mcp-name` in the generated MCP input schema. The POST operation describes
+JSON-RPC and declares the supported protocol versions. Edit
+[the guide template](../api/mcp-guide.md) for setup and usage guidance.
+Run `npm run docs:generate` and commit the resulting references and tool definitions.
+`npm run docs:check` validates the specification, checks examples and compares
+generated files without writing. The in-process JavaScript API has its own guide.
+
 ## Build and test
 
 Use Node.js 22.13 or newer for the SQLite tests. Install Git LFS for the bundled ONNX model. To build the current development branch, run the following commands.
