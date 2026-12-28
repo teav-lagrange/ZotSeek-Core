@@ -3070,79 +3070,42 @@ The SQLite table clearly had data:
 
 In other words: **the store had rows, but `getAll()` returned `[]`**.
 
-#### UPDATE: Fixed with Reliable Methods (December 2025)
+#### Reading several columns together
 
-We've completely fixed this issue by replacing all `queryAsync()` calls for data retrieval with more reliable methods:
+Use `valueQueryAsync()` for one value and `columnQueryAsync()` for one
+column. For multi-column reads, use the `onRow` callback with
+`getResultByIndex()`. This bypasses the unreliable returned array and
+keeps all fields of a passage in the same statement. The store's
+`readRows()` helper follows this pattern.
 
 ```typescript
-// ❌ OLD - Unreliable in Zotero 8
-const rows = await Zotero.DB.queryAsync(`SELECT * FROM ss_embeddings`);
-// Often returns [] even when data exists!
-
-// ✅ NEW - Reliable methods
-// For single columns:
-const ids = await Zotero.DB.columnQueryAsync(`SELECT item_id FROM ss_embeddings`);
-
-// For single values:
-const exists = await Zotero.DB.valueQueryAsync(`SELECT 1 FROM ss_embeddings WHERE item_id = ? LIMIT 1`, [itemId]);
-
-// For multiple fields - fetch in parallel:
-const [itemKey, title, embedding] = await Promise.all([
-  Zotero.DB.valueQueryAsync(`SELECT item_key FROM ss_embeddings WHERE item_id = ?`, [itemId]),
-  Zotero.DB.valueQueryAsync(`SELECT title FROM ss_embeddings WHERE item_id = ?`, [itemId]),
-  Zotero.DB.valueQueryAsync(`SELECT embedding FROM ss_embeddings WHERE item_id = ?`, [itemId]),
-]);
+await Zotero.DB.queryAsync(
+  'SELECT item_pk, chunk_index FROM zotseek.chunks WHERE model_id = ?',
+  [modelId],
+  { onRow: row => consume(row.getResultByIndex(0), row.getResultByIndex(1)) }
+);
 ```
 
-**Key principle:** Never use `queryAsync()` for reading data - only for writes (INSERT, UPDATE, DELETE).
+### 15. Search cache and SIMD checks
 
-#### Why it happens
+The [search architecture](SEARCH_ARCHITECTURE.md#embedding-cache) describes
+model and library scopes, load sharing and invalidation. Invalidate the
+cache in `finally` on any path that can change index rows. The main bundle
+owns the cache. Dialogs use the plugin API and check the revision.
 
-On some Zotero 8 betas, the SQLite wrapper behind `Zotero.DB.queryAsync()` can occasionally return:
-
-- `undefined`, or
-- an empty array,
-
-for certain `SELECT` queries (especially multi-column selects), **even though the database contains rows**.
-
-This is why "count queries" may succeed while "metadata queries" come back empty.
-
-#### The fix (robust fallback strategy)
-
-The solution is to avoid relying on a single multi-column `queryAsync()` call when you *know* data should exist:
-
-- Prefer `Zotero.DB.columnQueryAsync()` for single-column result sets (it's often more reliable for "ID list" queries).
-- If metadata batch fetch returns empty, fetch a reliable list of item IDs first, then reconstruct rows using `Zotero.DB.valueQueryAsync()` per field.
-- Don't gate the fallback on `getCount()` alone — if the ID list is available, just rebuild rows from IDs.
-
-#### Key insight: multi-column queries are unreliable
-
-| Query Type | Reliability |
-|------------|-------------|
-| `SELECT COUNT(*)` | ✅ Usually works |
-| `columnQueryAsync("SELECT item_id ...")` | ✅ Usually works |
-| `valueQueryAsync("SELECT field WHERE id = ?")` | ✅ Usually works |
-| `queryAsync("SELECT col1, col2, col3 ...")` | ⚠️ May return empty |
-
-The pattern: **use single-column queries to get keys, then fetch fields individually**.
-
-**Tip:** Use `Zotero.debug()` for warnings, reserve `Zotero.logError()` for true errors only.
-
-### 15. In-Memory Caching for Fast Search
-
-Cache embeddings with pre-normalized Float32Arrays for 4-5x faster searches:
-
-| Operation | Before | After | Improvement |
-|-----------|--------|-------|-------------|
-| First search | ~200ms | ~200ms | Same (cache miss) |
-| Subsequent | ~200ms | <50ms | **4-5x faster** |
-
-**Key techniques:**
-- The cache does not expire by time: it is kept until the index is written to
-- Pre-normalize vectors so similarity = dot product
-- Use Float32Array (50% less memory than JS arrays)
-- Invalidate the cache on every write to the index, a partial or failed one included (`finally`); a write path that does not leaves searches wrong until Zotero restarts
-- Search dialogs are separate bundles with their own copy, so the write count they all check lives on the `Zotero` object (`src/core/embedding-cache.ts`)
+- Run `npm test -- embedding-cache`, `npm test -- vector-store-cache`
+  and `npm test -- similarity-simd`. The store suite uses real in-memory SQLite.
+- Use isolated Zotero profiles for integration checks. Compare ordered keys,
+  scores, passage numbers and locations with `zotseek.simd.enabled` set to
+  `true` and `false`. Look for `Scoring query` and `Scoring similar` in
+  the debug log. Confirm that a model switch loads only the chosen partition.
+- Measure cold loads, warm searches with a supplied normalized query vector
+  and end-to-end searches separately. Include multi-passage sources, mixed
+  libraries, close ties and writes between searches.
+- After editing `src/core/similarity-simd.wat`, use WABT to regenerate
+  the inline bytes with `wat2wasm src/core/similarity-simd.wat -o - | base64`.
+  Update `SCAN_BASE64`, run the tests and rebuild the plugin. WABT is only
+  needed to regenerate or independently check the kernel.
 
 ### 16. Academic-Aware Document Chunking
 

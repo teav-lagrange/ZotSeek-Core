@@ -78,7 +78,9 @@ changes received while busy, resolves the latest items by ID and drops deleted
 items before replay. `process()` handles batches of up to ten items. Each
 batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or
 generate vectors, check the active model and item identities, and commit
-through a single `putBatch()` call. Only a completed transaction advances
+through a single `putBatch()` call. Each insert binds up to 40 passages
+(480 parameters). All inserts and any replacements share one transaction.
+Only a completed transaction advances
 the recorded item count. Repair reads the original extraction policy in
 `src/core/index-repair.ts`.
 
@@ -572,7 +574,11 @@ The matched passage is fetched lazily, only for the rows the user will actually 
     4. result.chunkText is now set → UI shows it on hover
 ```
 
-`getChunkTexts()` issues one `valueQueryAsync` per `(item_pk, chunk_index)` pair, for the active model (each model cuts its passages differently, so the pair alone does not identify a passage), in parallel (bounded by `topK`), following the Zotero 8 single-column query convention. No schema change is involved: `chunk_text` has been stored in the `chunks` table since the v6 normalization.
+`getChunkTexts()` deduplicates the requested pairs and joins a bound
+`VALUES` list to the primary key of `chunks`. Each statement reads up to
+400 exact pairs for one model. Missing or empty text leaves the snippet
+unset. `getChunkTextsContaining()` reads matching keys and text together
+in one statement with the existing term limit and literal escaping.
 
 The UI (`SearchResultsTable`) renders `chunkText` as a floating tooltip on row hover, windowed around the first matched query term and with those terms highlighted (keyword/hybrid modes only).
 
@@ -1039,27 +1045,56 @@ See [Chunking Strategy](#chunking-strategy) for detailed trade-offs. Summary:
 
 ### Embedding Cache
 
-Search scores passages from an in-memory copy of the index (`src/core/embedding-cache.ts`).
+The main store owns one cache and one pending load. All interfaces use
+`getAllCached(libraryId, modelId)` with the active model. The no-argument
+form is reserved for diagnostics that need every model. An unresolved
+library ID returns no candidates. A cold library request restricts the
+SQL query, while a warm model-wide cache can serve any library by filtering.
 
-```
-first search ──► SQLite ──► decode ──► cache ──► score
-later searches ───────────────────────► cache ──► score
-any write to the index ──► cache dropped, read again by the next search
-```
+Compatible callers share a load. An incompatible request waits, rechecks
+its scope and releases the previous cache before loading another partition.
+There is no timer. Index writes and database reattachment advance a shared
+generation. A load overtaken by a write retries once. A second invalidation
+or a failed read reports an error. The next search can load again. A
+successful empty index can be cached. The search engine also checks the
+generation around excerpt retrieval so stale scores cannot gain new text.
 
-**Contents:** one unit-length `Float32Array` per passage (3 KB at 768 dimensions), with item identity, title, chunk index, page, paragraph, text source and model. No passage text or abstracts.
+`loadForCache()` reads at most 1,024 passages per statement. Its cursor is
+`(item_pk, chunk_index, model_id)`, including when the page ends inside a
+paper. A library request scans the library's items first. The global path
+can seek directly in the chunk primary key. Both use `onRow` and request
+collection every two full pages in Gecko. The decoder writes normalized
+`Float32Array` vectors into shared blocks. Each entry holds the stable
+identity, local item ID, title, passage index, source, model and location.
+Text and abstracts stay in SQLite until needed.
 
-**Lifetime** — The main store shares one cache and one in-flight load for global searches. Library-scoped queries read only the requested library. Writes and database reattachment invalidate cached rows. A write during loading prevents the old load from filling the cache. The generation on `Zotero` also invalidates dialog results and survives a plugin reload.
+### SIMD scoring and JavaScript fallback
 
-**Loading:** `loadForCache()` reads 50 papers per query and has garbage collected every 8 queries, so rows already decoded do not pile up. `src/core/vector-decoder.ts` decodes base64 (or legacy JSON) straight into shared blocks.
+Semantic search, the vector part of hybrid search and Similar Documents
+use the embedded WebAssembly kernel for 768 and 1,024 dimensions.
+Keyword-only search bypasses vector scoring. The kernel processes at most
+512 candidates at a time and shares only compiled code across requests.
+Each request has private working memory. Large scans yield between blocks.
 
-On a Mac with Apple Silicon and a library of 2,601 papers (about 150,000 passages), compared with 1.23.1:
+The SIMD scan produces a shortlist. A conservative rounding allowance
+protects the threshold and both sides of the Kth score. A sample of up to
+16,384 candidates bounds the selection cost. It counts distinct documents
+for MaxSim and separate passages for location results. JavaScript computes
+every reported score in the original order. Signed query scores, the zero
+floor for Similar Documents, tied documents and matched passages retain
+their existing semantics.
 
-| | Before | Now |
-|---|--------|-----|
-| Loading the index | 5.3 s | 1.0 s |
-| First search after starting Zotero | 5.7 s | 1.5 s |
-| Peak memory above rest for that search, model included | 6.1 GB | 1.6 GB |
+Set the global Zotero preference `zotseek.simd.enabled` to `false` to
+force JavaScript. The default is `true`. Missing WebAssembly support,
+unsupported or inconsistent vector lengths and kernel failures route the
+entire scan through JavaScript. This preference controls search scoring
+independently of ONNX Runtime and WebGPU.
+
+The kernel and score bound derive from
+[ZotSeek Lagrange at 70e1fcd](https://github.com/teav-lagrange/ZotSeek/tree/70e1fcdb4fc70cf83d2d01f8b32e2f26e3f9b422/src/core).
+The cache design uses the model, library and generation checks discussed in
+[project 11, issue 34](https://github.com/teav-lagrange/ZotSeek-Supervision/issues/34#issuecomment-8133103660).
+These changes keep the existing SQLite schema and stored vectors.
 
 ### Embedding Reuse on Re-Index
 
@@ -1073,7 +1108,7 @@ Extract + chunk item  ──►  new chunk texts, per item
         │
         ▼
 getChunkTextEmbeddings(libraryKey, itemKey, activeModelId)
-        │   two single-column reads per item (not one query per chunk):
+        │   one streamed, two-column read per item
         │   chunk text → stored embedding, for the ACTIVE model only
         ▼
 splitReusable(candidates, stored, activeModelId)
@@ -1174,14 +1209,19 @@ When the user changes the active model (`zotseek.embeddingModel` pref), the work
    └── Results show only items indexed with the new model
 ```
 
-Items indexed with the previous model retain their embeddings. Switching back to that model restores its full result set instantly without re-indexing.
+Switching back to a previously indexed model reloads its stored partition without re-indexing.
 
 ### Model-Aware Indexing and find_similar
 
-All read paths that gate or drive indexing work are model-aware via `item_models`:
+Bulk indexing uses `getIndexedKeys()` to check up to 400 stable identities
+per statement against `item_models`. Automatic indexing checks individual
+identities with `isIndexedByIdentity()`. Both require coverage by the active
+model. Status reads add per-model counts and truncation metadata to the
+same identity lookup.
 
-- **`isIndexedByIdentity(libraryKey, itemKey, modelId)`** — used by auto-index, manual "Index Library," and the "Index remaining" button. An item counts as covered only when a row exists in `item_models` for the active `model_id`. The result is that "Index Library" backfills items not yet covered by the active model, rather than skipping everything that was ever indexed.
-- **`getItemChunksByIdentity(libraryKey, itemKey, modelId)`** and **`getChunkByPk(itemPk, chunkIndex, modelId)`** — used by `find_similar` / "Find Related Documents." They filter `chunks` by `model_id`, so the source item's embedding and all candidate embeddings come from the same model's vector space. Switching the active model changes which partition similarity is computed in.
+`getItemChunksByIdentity()` retrieves all passages for the source paper and
+active model in one ordered statement. Similar Documents scores them against
+candidates from the same model partition, including single-passage sources.
 
 Three model-aware triggers can re-index the library, all preserving embeddings from other models:
 1. The prompt shown immediately after switching to a new model.
