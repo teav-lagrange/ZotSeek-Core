@@ -12,38 +12,51 @@ export interface QueryOptions extends HybridSearchOptions {
   excludeItemId?: number;
 }
 
-/** One request may contain several input boxes. Combine the scores before
- * applying the user's threshold. Keep the beta's last passage per item/box.
- */
+/** Rank evidence within one input box. An excerpt back-filled for a literal
+ * match is descriptive only and never determines that match's eligibility. */
+function component(row: HybridSearchResult): number {
+  return row.source === 'keyword' ? row.keywordScore ?? row.rrfScore : row.semanticScore ?? 0;
+}
+
+function aggregate(values: number[], options: QueryOptions): number {
+  if (options.operator === 'or') return Math.max(...values);
+  switch (options.andFormula) {
+    case 'average': return values.reduce((a, b) => a + b, 0) / values.length;
+    case 'product': return Math.pow(values.reduce((a, b) => a * b, 1), 1 / values.length);
+    default: return Math.min(...values);
+  }
+}
+
+/** Keep the strongest eligible passage for each item in each input box.
+ * Missing boxes affect membership, never the numerical similarity cutoff. */
 function combine(groups: HybridSearchResult[][], options: QueryOptions): HybridSearchResult[] {
   const items = new Map<number, Array<HybridSearchResult | null>>();
   groups.forEach((rows, column) => {
     for (const row of rows) {
+      if (row.source !== 'keyword' && !(component(row) >= (options.minSimilarity ?? 0.3))) continue;
       if (!items.has(row.itemId)) items.set(row.itemId, Array(groups.length).fill(null));
-      items.get(row.itemId)![column] = row;
+      const slots = items.get(row.itemId)!;
+      const previous = slots[column];
+      if (!previous || component(row) > component(previous)) slots[column] = row;
     }
   });
 
   const results: HybridSearchResult[] = [];
   for (const rows of items.values()) {
-    const scores = rows.map(row => row && (row.semanticScore ?? row.rrfScore ?? 0));
-    const valid = scores.filter((score): score is number => score !== null);
-    const best = Math.max(...valid);
-    let score = best;
-    if (options.operator !== 'or') {
-      if (valid.length !== groups.length) continue;
-      switch (options.andFormula) {
-        case 'average': score = valid.reduce((a, b) => a + b, 0) / valid.length; break;
-        case 'product': score = Math.pow(valid.reduce((a, b) => a * b, 1), 1 / valid.length); break;
-        default: score = Math.min(...valid);
-      }
-    }
-    if (!(score >= (options.minSimilarity ?? 0.3))) continue;
+    const hits = rows.filter((row): row is HybridSearchResult => row !== null);
+    if (options.operator !== 'or' && hits.length !== groups.length) continue;
+    const best = hits.reduce((a, b) => component(a) >= component(b) ? a : b);
+    const semantic = hits.filter(row => row.source !== 'keyword');
+    const lexical = hits.filter(row => row.source === 'keyword' || row.source === 'both');
+    const combinedScore = aggregate(hits.map(component), options);
     results.push({
-      ...rows[scores.indexOf(best)]!,
-      semanticScore: score,
-      rrfScore: score,
-      queryScores: scores.map(s => s ?? 0),
+      ...best,
+      source: !semantic.length ? 'keyword' : lexical.length ? 'both' : 'semantic',
+      semanticScore: semantic.length ? aggregate(semantic.map(component), options) : null,
+      keywordScore: lexical.length ? aggregate(lexical.map(row => row.keywordScore ?? row.rrfScore), options) : null,
+      combinedScore,
+      rrfScore: combinedScore,
+      queryScores: rows.map(row => row ? component(row) : 0),
     });
   }
   results.sort((a, b) => b.rrfScore - a.rrfScore);
@@ -94,7 +107,11 @@ export function createSearchService(
     };
     return withSearchAccess(async () => {
       const multi = inputs.length > 1;
-      const perQuery = multi ? { ...opts, finalTopK: 100, minSimilarity: 0.15 } : opts;
+      // Combined rows represent items. MaxSim gives each item one slot even
+      // when a single paper contains hundreds of high-scoring passages.
+      const perQuery = multi
+        ? { ...opts, returnAllChunks: false, finalTopK: Math.max(100, opts.finalTopK) }
+        : opts;
       const groups = await Promise.all(inputs.map(query =>
         opts.mode === 'hybrid' && autoAdjustWeights
           ? hybrid.smartSearch(query, perQuery)

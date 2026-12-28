@@ -47,3 +47,9 @@ test('sort direction, stable ties, raw titles and enriched metadata are consiste
   }
   assert.equal(compareResults('title', true, data)(record, { ...keyword, title: 'APPLES' }), 0);
 });
+
+test('mixed queries display and sort by overall relevance while preserving component scores', () => {
+  const mixed = { ...keyword, source: 'both' as const, semanticScore: .8, combinedScore: .2, queryScores: [.8,.2] };
+  assert.equal(resultRow(mixed, data).similarity, '20% (80|20)');
+  assert.equal(compareResults('similarity', false, data)(record, mixed), -1);
+});

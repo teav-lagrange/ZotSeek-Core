@@ -60,14 +60,14 @@ function year(row: AnySearchResult, data: Metadata): number {
 }
 
 export function displayScore(row: AnySearchResult): number | null {
-  return isHybrid(row) ? row.semanticScore ?? row.keywordScore : row.similarity;
+  return isHybrid(row) ? row.combinedScore ?? row.semanticScore ?? row.keywordScore : row.similarity;
 }
 
 function formatScore(row: AnySearchResult): string {
   const score = displayScore(row);
   if (score === null) return '—';
   const main = Math.round(score * 100) + '%';
-  if (!isHybrid(row) || row.semanticScore === null || !row.queryScores || row.queryScores.length <= 1) return main;
+  if (!isHybrid(row) || !row.queryScores || row.queryScores.length <= 1) return main;
   return `${main} (${row.queryScores.map(s => Math.round(s * 100)).join('|')})`;
 }
 
@@ -89,7 +89,7 @@ export function resultRow(row: AnySearchResult | undefined, data: Metadata): Rec
 // Display text may use an enriched title or the keyword score instead.
 function keyForColumn(column: string, data: Metadata): (r: AnySearchResult) => string | number {
   switch (column) {
-    case 'similarity': return r => isHybrid(r) ? r.semanticScore ?? r.rrfScore : r.similarity;
+    case 'similarity': return r => isHybrid(r) ? r.combinedScore ?? r.semanticScore ?? r.rrfScore : r.similarity;
     case 'title': return r => r.title?.toLowerCase() || '';
     case 'year': return r => year(r, data);
     case 'authors': return r => authors(r, data).toLowerCase();

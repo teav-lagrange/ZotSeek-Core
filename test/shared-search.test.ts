@@ -36,9 +36,10 @@ test('one engine owns smart weighting, exclusion and the best passage of each it
   assert.deepEqual(passages.results, raw);
 });
 
-test('multiple queries preserve beta thresholds, ranking, AND formulas and OR', async () => {
+test('multiple queries apply the selected threshold before AND formulas and OR', async () => {
+  const thresholds: number[] = [];
   const search = async (q: string, opts: any) => {
-    assert.equal(opts.minSimilarity, .15);
+    thresholds.push(opts.minSimilarity);
     assert.equal(opts.finalTopK, 100);
     return q === 'first' ? [hit(1, .9), hit(2, 1)] : [hit(1, .4), hit(3, .1)];
   };
@@ -46,6 +47,7 @@ test('multiple queries preserve beta thresholds, ranking, AND formulas and OR', 
   const run = async (operator: 'and' | 'or', andFormula: 'min' | 'product' | 'average', minSimilarity = .3) =>
     (await searchService.searchQueries(['first','second'], { operator, andFormula, minSimilarity })).results;
   assert.deepEqual(await run('and','min',.5), []);
+  assert.deepEqual(thresholds, [.5,.5]);
   assert.equal((await run('and','min'))[0].semanticScore, .4);
   assert.equal((await run('and','average'))[0].semanticScore, .65);
   assert.ok(Math.abs((await run('and','product'))[0].semanticScore! - .6) < 1e-10);
@@ -101,4 +103,50 @@ test('dialogs and HTTP share defaults while explicit options stay authoritative'
   const updated = searchService.searchRevision();
   z.Prefs.set('zotseek.topK', 12);
   assert.notEqual(searchService.searchRevision(), updated);
+});
+
+test('OR respects a low cutoff and chooses the best passage independently of order', async () => {
+  for (const reverse of [false, true]) {
+    const search = async (q: string, opts: any) => {
+      assert.equal(opts.minSimilarity, .05);
+      assert.equal(opts.finalTopK, 125);
+      const rows = [{ ...hit(1,.8), chunkIndex: 2 }, { ...hit(1,.2), chunkIndex: 4 }, hit(2,.1)];
+      return q === 'first' ? (reverse ? rows.reverse() : rows) : [hit(2,0)];
+    };
+    const api = createSearchService({ search, smartSearch: search });
+    const { results } = await api.searchQueries(['first','second'], {
+      minSimilarity: .05, operator: 'or', finalTopK: 125, returnAllChunks: true,
+    });
+    assert.deepEqual(results.map(r => [r.itemId, r.semanticScore, r.chunkIndex]), [[1,.8,2], [2,.1,undefined]]);
+  }
+});
+
+test('literal matches survive OR independently of fusion score and back-filled cosine', async () => {
+  for (const rrfScore of [.2, .4]) {
+    for (const semanticScore of [null, .01, .99]) {
+      const search = async (q: string) => q === 'first'
+        ? [{ ...hit(1,rrfScore), semanticScore, source: 'keyword' as const }] : [];
+      const api = createSearchService({ search, smartSearch: search });
+      const { results } = await api.searchQueries(['first','second'], { operator: 'or', minSimilarity: .3 });
+      assert.deepEqual(results.map(r => [r.itemId, r.semanticScore, r.source, r.combinedScore]),
+        [[1,null,'keyword',rrfScore]]);
+    }
+  }
+});
+
+test('AND requires an eligible hit in each box and ranks mixed evidence before limiting', async () => {
+  const literal = (id: number, keywordScore: number) => ({
+    ...hit(id,.005), source: 'keyword' as const, keywordScore, semanticScore: null,
+  });
+  const search = async (q: string) => q === 'a'
+    ? [hit(1,.8),literal(2,.6),literal(3,.9),hit(4,.25),hit(5,.9)]
+    : [literal(1,.2),literal(2,.8),literal(4,1),hit(5,.7)];
+  const api = createSearchService({ search, smartSearch: search });
+  const query = async (finalTopK: number) => (await api.searchQueries(['a','b'], {
+    minSimilarity: .3, operator: 'and', finalTopK,
+  })).results;
+  assert.deepEqual((await query(10)).map(r => [r.itemId,r.source,r.combinedScore,r.semanticScore]), [
+    [5,'semantic',.7,.7], [2,'keyword',.6,null], [1,'both',.2,.8],
+  ]);
+  assert.deepEqual((await query(2)).map(r => r.itemId), [5,2]);
 });

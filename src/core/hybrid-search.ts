@@ -71,6 +71,7 @@ export interface HybridSearchResult {
   attachmentKey?: string;     // Key of that annotation's attachment, which the reader opens
 
   // Multi-query scores (for tooltip display in multi-query search)
+  combinedScore?: number;   // Overall relevance across boxes, including literal matches
   queryScores?: number[];     // Individual scores from each query
 }
 
@@ -242,6 +243,8 @@ export class HybridSearchEngine {
    */
   async search(query: string, options: HybridSearchOptions = {}): Promise<HybridSearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
+    opts.semanticTopK = Math.max(opts.semanticTopK, opts.finalTopK);
+    opts.keywordTopK = Math.max(opts.keywordTopK, opts.finalTopK);
 
     this.logger.info('Hybrid search started');
 
@@ -534,7 +537,7 @@ export class HybridSearchEngine {
         itemId: r.itemId,
         score: r.similarity,
         textSource: r.textSource,
-        chunkIndex: r.chunkIndex,
+        chunkIndex: r.chunkIndex ?? r.matchedChunkIndex,
         chunkText: r.chunkText,
         pageNumber: r.pageNumber,
         paragraphIndex: r.paragraphIndex,
