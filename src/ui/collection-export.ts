@@ -7,6 +7,7 @@
  * them into a subfolder in Zotero's sidebar afterwards.
  */
 
+import { dialogURL } from './dialog-url';
 import { Logger } from '../utils/logger';
 
 declare const Zotero: any;
@@ -73,7 +74,7 @@ export async function exportItemsToNewCollection(opts: {
   // Open the modal. The 'modal' feature blocks until the window closes.
   // Cast to any: openDialog is Firefox/Zotero-specific and not on the standard Window type.
   (window as any).openDialog(
-    'chrome://zotseek/content/collectionExportDialog.xhtml',
+    dialogURL('collectionExportDialog'),
     '',
     'chrome,dialog,modal,centerscreen,resizable=no',
     dialogArgs

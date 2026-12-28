@@ -2,6 +2,7 @@
  * Wrapper for opening the Similar Documents dialog
  */
 
+import { dialogURL } from './dialog-url';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
 import { itemTitle } from '../utils/item-metadata';
@@ -32,7 +33,7 @@ class SimilarDocumentsWrapper {
       };
 
       const win = (owner ?? Z.getMainWindow()).openDialog(
-        'chrome://zotseek/content/similarDocumentsDialog.xhtml',
+        dialogURL('similarDocumentsDialog'),
         '',
         'chrome,centerscreen,resizable,dialog=no,width=900,height=600',
         windowArgs

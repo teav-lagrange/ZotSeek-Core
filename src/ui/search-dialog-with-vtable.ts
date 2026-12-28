@@ -4,6 +4,7 @@
  */
 
 import { getString } from '../utils/locale';
+import { dialogURL } from './dialog-url';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
 
@@ -95,7 +96,7 @@ export class ZotSeekDialogWithVTable {
       // Open dialog window with VirtualizedTable version
       // Pass initialQuery and excludeItemId as window arguments
       this.window = (owner ?? Z.getMainWindow()).openDialog(
-        'chrome://zotseek/content/searchDialogVTable.xhtml',
+        dialogURL('searchDialogVTable'),
         'zotseek-dialog-vtable',
         'chrome,centerscreen,resizable,dialog=no',
         {
