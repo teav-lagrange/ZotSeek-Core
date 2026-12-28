@@ -105,3 +105,24 @@ test('overlapping scans keep independent workspaces and exact dense scores', asy
   z.prefs.set('zotseek.simd.enabled', true);
   assert.deepEqual(await Promise.all([search(41), search(43)]), expected);
 });
+
+test('a write while reading excerpts cannot return matches from an older revision', async () => {
+  const { z, vector, engine } = fixture(768);
+  z.zotseekIndexGeneration = { value: 1 };
+  (engine as any).store.getChunkTexts = async () => {
+    z.zotseekIndexGeneration.value++;
+    return new Map();
+  };
+  await assert.rejects(engine.search('q', { queryEmbedding: vector(1) }), /Index changed/);
+});
+
+test('an index failure is distinct from an empty result in semantic and hybrid mode', async () => {
+  const { engine } = fixture(768);
+  const { HybridSearchEngine } = await import('../src/core/hybrid-search');
+  const hybrid = new HybridSearchEngine(engine);
+  (engine as any).store.getAllCached = async () => { throw new Error('database locked'); };
+  (engine as any).embedQueryNormalized = async () => new Float32Array(768);
+  (hybrid as any).keywordSearchQuery = async () => [];
+  await assert.rejects(hybrid.search('q', { mode: 'semantic' }), /database locked/);
+  await assert.rejects(hybrid.search('q', { mode: 'hybrid' }), /database locked/);
+});

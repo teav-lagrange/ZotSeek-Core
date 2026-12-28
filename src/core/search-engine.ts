@@ -8,7 +8,7 @@
  */
 
 import { Logger } from '../utils/logger';
-import { PaperEmbedding, IVectorStore, getVectorStore } from './storage-factory';
+import { IVectorStore, getVectorStore } from './storage-factory';
 import { VectorStoreSQLite, TextSourceType } from './vector-store-sqlite';
 import { EmbeddingPipeline, embeddingPipeline } from './embedding-pipeline';
 import { identityFromItem } from './identity-resolver';
@@ -16,8 +16,19 @@ import { getActiveModelId } from './model-registry';
 import { bestChunkPerItem, ChunkMatch, countMatchingTerms } from './keyword-backfill';
 import { trackSearch } from './search-activity';
 import { simdShortlist } from './similarity-simd';
+import { SearchIndexError, type CachedEmbedding } from './embedding-cache';
 
 declare const Zotero: any;
+
+function indexRevision(): number {
+  return Zotero.zotseekIndexGeneration?.value ?? 0;
+}
+
+function checkRevision(revision: number): void {
+  if (revision !== indexRevision()) throw new SearchIndexError('Index changed during search. Please retry.');
+}
+
+type Candidate = CachedEmbedding & { libraryId?: number };
 
 export interface SearchResult {
   // Stable identity (always present)
@@ -175,6 +186,7 @@ export class SearchEngine {
     const queryFloat32 = opts.queryEmbedding ?? (await this.embedQueryNormalized(query));
 
     let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
+    const revision = indexRevision();
 
     // Filter out excluded items (by resolved local itemId; orphans are never excluded here)
     if (opts.excludeItemIds && opts.excludeItemIds.length > 0) {
@@ -209,7 +221,9 @@ export class SearchEngine {
     // Only the top K rows need it, so this is a small, bounded batch fetch — we
     // deliberately keep chunk_text out of the in-memory embedding cache to avoid
     // bloating RAM on large libraries.
+    checkRevision(revision);
     await this.populateChunkText(topResults);
+    checkRevision(revision);
 
     const searchTime = Date.now() - startTime;
     this.logger.info(`Found ${topResults.length} results in ${searchTime}ms`);
@@ -267,25 +281,12 @@ export class SearchEngine {
       await store.init();
     }
 
+    const revision = indexRevision();
     // Get all chunks for the source paper via identity
     const sourceChunks = await store.getItemChunksByIdentity(libraryKey, itemKey);
-    if (!sourceChunks || sourceChunks.length === 0) {
-      // Fall back to single get-by-identity
-      const sourcePaper = await store.getByIdentity(libraryKey, itemKey);
-      if (!sourcePaper) {
-        throw new Error(`Paper (${libraryKey}, ${itemKey}) not indexed`);
-      }
-      if (!sourcePaper.embedding || sourcePaper.embedding.length === 0) {
-        throw new Error(`Paper (${libraryKey}, ${itemKey}) has invalid embedding data`);
-      }
-      return this.findSimilarWithEmbedding(
-        sourcePaper.embedding,
-        libraryKey,
-        itemKey,
-        sourcePaper.itemId,
-        options
-      );
-    }
+    // The active-model SELECT includes single-chunk papers. A second lookup
+    // cannot supply another source without crossing a model or index revision.
+    if (!sourceChunks.length) throw new Error(`Paper (${libraryKey}, ${itemKey}) not indexed`);
 
     // Validate source chunks
     const validSourceChunks = sourceChunks.filter(c =>
@@ -392,156 +393,10 @@ export class SearchEngine {
     results.sort((a, b) => b.similarity - a.similarity);
     const topResults = results.slice(0, opts.topK);
 
+    checkRevision(revision);
     this.logger.info(`Found ${topResults.length} similar papers`);
 
     return topResults;
-  }
-
-  /**
-   * Find similar papers using a single embedding (legacy single-chunk path).
-   * Source identity is required so we can exclude the source row by identity,
-   * not just itemId (orphans have no itemId).
-   */
-  private async findSimilarWithEmbedding(
-    sourceEmbedding: number[],
-    sourceLibraryKey: string,
-    sourceItemKey: string,
-    sourceItemId: number | undefined,
-    options: SearchOptions
-  ): Promise<SearchResult[]> {
-    const store = this.getStore();
-    const opts = { ...DEFAULT_OPTIONS, ...options };
-    const excludeItemIds =
-      sourceItemId !== undefined && sourceItemId >= 0
-        ? [...(options.excludeItemIds || []), sourceItemId]
-        : [...(options.excludeItemIds || [])];
-
-    // Get all embeddings
-    let embeddings: PaperEmbedding[];
-    if (opts.libraryId !== undefined) {
-      embeddings = await store.getByLibrary(opts.libraryId);
-    } else {
-      embeddings = await store.getAll();
-    }
-
-    // Filter out source paper by identity, plus any excluded itemIds.
-    const excludeSet = new Set(excludeItemIds);
-    embeddings = embeddings.filter(e => {
-      if (e.libraryKey === sourceLibraryKey && e.itemKey === sourceItemKey) return false;
-      if (e.itemId !== undefined && excludeSet.has(e.itemId)) return false;
-      return true;
-    });
-
-    // Filter valid embeddings
-    const validEmbeddings = embeddings.filter(e =>
-      e.embedding && Array.isArray(e.embedding) && e.embedding.length > 0
-    );
-
-    // Use MaxSim aggregation
-    const results = this.computeMaxSimResults(sourceEmbedding, validEmbeddings, opts.minSimilarity);
-
-    // Sort and return top K
-    results.sort((a, b) => b.similarity - a.similarity);
-    return results.slice(0, opts.topK);
-  }
-
-  /**
-   * Compute MaxSim results: max similarity per item across all its chunks.
-   * Keys by itemPk so orphans (without itemId) participate correctly.
-   */
-  private computeMaxSimResults(
-    queryEmbedding: number[],
-    embeddings: PaperEmbedding[],
-    minSimilarity: number
-  ): SearchResult[] {
-    const itemResults = new Map<number, ItemSimilarity>();
-
-    for (const chunk of embeddings) {
-      if (!chunk.embedding || !Array.isArray(chunk.embedding) || chunk.embedding.length === 0) {
-        continue;
-      }
-      if (chunk.itemPk === undefined) {
-        // Defensive: cannot key without surrogate PK
-        continue;
-      }
-
-      const similarity = this.cosineSimilarity(queryEmbedding, chunk.embedding);
-
-      const existing = itemResults.get(chunk.itemPk);
-      if (!existing || similarity > existing.maxSimilarity) {
-        itemResults.set(chunk.itemPk, {
-          itemPk: chunk.itemPk,
-          libraryKey: chunk.libraryKey,
-          itemKey: chunk.itemKey,
-          itemId: chunk.itemId,
-          libraryId: chunk.libraryId,
-          title: chunk.title,
-          textSource: chunk.textSource,
-          maxSimilarity: similarity,
-          matchedChunkIndex: chunk.chunkIndex ?? 0,
-        });
-      }
-    }
-
-    const results: SearchResult[] = [];
-    for (const item of itemResults.values()) {
-      if (item.maxSimilarity >= minSimilarity) {
-        results.push({
-          itemPk: item.itemPk,
-          libraryKey: item.libraryKey,
-          itemKey: item.itemKey,
-          itemId: item.itemId,
-          libraryId: item.libraryId,
-          title: item.title,
-          similarity: item.maxSimilarity,
-          textSource: item.textSource,
-          matchedChunkIndex: item.matchedChunkIndex,
-        });
-      }
-    }
-
-    return results;
-  }
-
-  /**
-   * Compute cosine similarity between two vectors
-   */
-  private cosineSimilarity(a: number[], b: number[]): number {
-    // Defensive checks
-    if (!a || !Array.isArray(a)) {
-      this.logger.error(`cosineSimilarity: vector 'a' is invalid: ${typeof a}`);
-      return 0;
-    }
-    if (!b || !Array.isArray(b)) {
-      this.logger.error(`cosineSimilarity: vector 'b' is invalid: ${typeof b}`);
-      return 0;
-    }
-    if (a.length === 0 || b.length === 0) {
-      return 0;
-    }
-    if (a.length !== b.length) {
-      this.logger.error(`Vectors must have the same length (a=${a.length}, b=${b.length})`);
-      return 0;
-    }
-
-    let dotProduct = 0;
-    let normA = 0;
-    let normB = 0;
-
-    for (let i = 0; i < a.length; i++) {
-      dotProduct += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-
-    normA = Math.sqrt(normA);
-    normB = Math.sqrt(normB);
-
-    if (normA === 0 || normB === 0) {
-      return 0;
-    }
-
-    return dotProduct / (normA * normB);
   }
 
   /**
@@ -550,20 +405,7 @@ export class SearchEngine {
    */
   private computeMaxSimResultsFloat32(
     queryEmbedding: Float32Array,
-    embeddings: Array<{
-      itemPk: number;
-      libraryKey: string;
-      itemKey: string;
-      itemId?: number;
-      libraryId?: number;
-      chunkIndex: number;
-      title: string;
-      textSource: TextSourceType;
-      embedding: Float32Array;
-      pageNumber?: number;
-      paragraphIndex?: number;
-      noteKey?: string;
-    }>,
+    embeddings: Candidate[],
     minSimilarity: number,
     keep: Uint8Array | null,
   ): SearchResult[] {
@@ -627,20 +469,7 @@ export class SearchEngine {
    */
   private computeAllChunkResultsFloat32(
     queryEmbedding: Float32Array,
-    embeddings: Array<{
-      itemPk: number;
-      libraryKey: string;
-      itemKey: string;
-      itemId?: number;
-      libraryId?: number;
-      chunkIndex: number;
-      title: string;
-      textSource: TextSourceType;
-      embedding: Float32Array;
-      pageNumber?: number;
-      paragraphIndex?: number;
-      noteKey?: string;
-    }>,
+    embeddings: Candidate[],
     minSimilarity: number,
     keep: Uint8Array | null,
   ): SearchResult[] {
@@ -676,73 +505,20 @@ export class SearchEngine {
     return results;
   }
 
-  /**
-   * Load every chunk vector eligible for scoring, L2-normalized and restricted
-   * to the active embedding model (mixing models would compare vectors of
-   * different dimensions).
-   *
-   * Global searches read the in-memory cache; a library-scoped search reads
-   * that library's rows, which the cache does not partition.
-   */
-  private async loadCandidateEmbeddings(libraryId?: number): Promise<Array<{
-    itemPk: number;
-    libraryKey: string;
-    itemKey: string;
-    itemId?: number;
-    libraryId?: number;
-    chunkIndex: number;
-    title: string;
-    textSource: TextSourceType;
-    modelId: string;
-    embedding: Float32Array;
-    pageNumber?: number;
-    paragraphIndex?: number;
-    noteKey?: string;
-  }>> {
-    const store = this.getStore();
-    let embeddings;
-
-    if (libraryId !== undefined) {
-      // For library-specific search, we still need to use the non-cached method
-      // Convert to the cached format
-      const paperEmbeddings = await store.getByLibrary(libraryId);
-      embeddings = paperEmbeddings.map(e => {
-        const float32Embedding = new Float32Array(e.embedding);
-        let norm = 0;
-        for (let i = 0; i < float32Embedding.length; i++) {
-          norm += float32Embedding[i] * float32Embedding[i];
-        }
-        norm = Math.sqrt(norm);
-        if (norm > 0) {
-          for (let i = 0; i < float32Embedding.length; i++) {
-            float32Embedding[i] /= norm;
-          }
-        }
-        return {
-          itemPk: e.itemPk!,
-          libraryKey: e.libraryKey,
-          itemKey: e.itemKey,
-          itemId: e.itemId,
-          libraryId: e.libraryId,
-          chunkIndex: e.chunkIndex,
-          title: e.title,
-          textSource: e.textSource,
-          modelId: e.modelId,
-          embedding: float32Embedding,
-          pageNumber: e.pageNumber,
-          paragraphIndex: e.paragraphIndex,
-          noteKey: e.noteKey,
-        };
-      });
-    } else {
-      // Use cached embeddings for global search (SQLite with in-memory cache)
-      embeddings = await (store as VectorStoreSQLite).getAllCached();
+  /** All search modes use the same normalized, model-scoped candidate cache. */
+  private async loadCandidateEmbeddings(libraryId?: number): Promise<Candidate[]> {
+    const model = getActiveModelId();
+    try {
+      const rows = await this.getStore().getAllCached(libraryId, model);
+      if (model !== getActiveModelId()) throw new SearchIndexError('Model changed during search. Please retry.');
+      // Preserve the library-specific API's local ID without mutating shared rows.
+      return libraryId === undefined ? rows : rows.map(row => ({
+        ...row, libraryId, itemId: row.itemId === -1 ? undefined : row.itemId,
+      }));
+    } catch (error) {
+      if (error instanceof SearchIndexError) throw error;
+      throw new SearchIndexError(`Could not read the search index: ${error}`);
     }
-
-    // Filter candidates to only those indexed by the currently active embedding model.
-    // This prevents dimension mismatches when the user switches models.
-    const activeModelId = getActiveModelId();
-    return embeddings.filter((e: any) => e.modelId === activeModelId);
   }
 
   /**
@@ -801,10 +577,12 @@ export class SearchEngine {
 
     const wanted = new Set(itemIds);
     const embeddings = await this.loadCandidateEmbeddings(options.libraryId);
+    const revision = indexRevision();
     const candidates = embeddings.filter(e => e.itemId !== undefined && wanted.has(e.itemId));
 
     const termHits = await this.countTermHits(candidates, options.terms);
 
+    checkRevision(revision);
     return bestChunkPerItem(queryEmbedding, candidates, wanted, { termHits });
   }
 

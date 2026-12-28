@@ -14,6 +14,7 @@
 
 import { Logger } from '../utils/logger';
 import { SearchEngine, SearchResult } from './search-engine';
+import { SearchIndexError } from './embedding-cache';
 import { TextSourceType } from './vector-store-sqlite';
 import { ChunkMatch, keywordTerms } from './keyword-backfill';
 import { KeywordMatchFacts, resolveKeywordMatches } from './keyword-parents';
@@ -362,6 +363,7 @@ export class HybridSearchEngine {
         { libraryId: opts.libraryId, terms: keywordTerms(query) }
       );
     } catch (e) {
+      if (e instanceof SearchIndexError) throw e;
       // A failed back-fill must not fail the search: results simply stay as
       // they were before the fix.
       this.logger.error('Keyword back-fill failed:', e);
@@ -537,6 +539,7 @@ export class HybridSearchEngine {
         noteKey: r.noteKey,
       }));
     } catch (error) {
+      if (error instanceof SearchIndexError) throw error;
       this.logger.error('Semantic search failed:', error);
       return [];
     }

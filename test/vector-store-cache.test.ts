@@ -150,7 +150,7 @@ const plain = (row: CachedEmbedding) => Object.fromEntries(
 const inOrder = (rows: CachedEmbedding[]) => [...rows].sort((a, b) =>
   a.itemPk - b.itemPk || a.chunkIndex - b.chunkIndex || a.modelId.localeCompare(b.modelId));
 
-/** Three pages of papers, and one of every kind of row the load has to cope with. */
+/** A mix of papers, with one of every kind of row the load has to cope with. */
 async function pagedStore() {
   const opened = await openTestStore();
   const { store, db, zotero } = opened;
@@ -213,10 +213,10 @@ test('the cache load reads neither passage text nor abstract', async () => {
   assert.ok(seen.every((sql) => !/chunk_text|abstract/.test(sql)));
 });
 
-test('an index that cannot be read gives nothing now and is read again next time', async () => {
+test('a read failure propagates and is retried on the next search', async () => {
   const { store, zotero } = await filledStore();
   const restore = failQueries(zotero, 'no such table: zotseek.items');
-  assert.deepEqual(await store.getAllCached(), []);
+  await assert.rejects(store.getAllCached(), /no such table/);
   restore();
   assert.ok((await store.getAllCached()).length > 0);
 });
@@ -224,17 +224,18 @@ test('an index that cannot be read gives nothing now and is read again next time
 // Rows already read stay in memory until the collector runs, several times the size of the cache.
 test('a long load has the garbage collected between pages', async () => {
   const { store } = await openTestStore();
-  await store.putBatch(Array.from({ length: 801 }, (_, n) => paper(`G${String(n).padStart(7, '0')}`)));
+  await store.putBatch(Array.from({ length: 4097 }, (_, chunkIndex) => paper('G0000001', { chunkIndex })));
   let collections = 0;
   (globalThis as any).Components = {
     utils: { schedulePreciseGC: (done: () => void) => { collections++; setImmediate(done); } },
   };
   try {
-    assert.equal((await store.getAllCached()).length, 801);
+    const rows = await store.getAllCached();
+    assert.deepEqual(rows.map(row => row.chunkIndex), Array.from({ length: 4097 }, (_, i) => i));
   } finally {
     delete (globalThis as any).Components;
   }
-  assert.equal(collections, 2); // 17 pages, one collection every 8
+  assert.equal(collections, 2); // 5 pages of a single paper, one collection every 2
 });
 
 test('put invalidates even when the chunk insert fails', async () => {
@@ -250,17 +251,21 @@ test('put invalidates even when the chunk insert fails', async () => {
   assert.ok((await store.getAllCached()).some((r) => r.title === 'Renamed'));
 });
 
-test('putBatch invalidates even when its closing count fails', async () => {
+test('a failed second INSERT rolls back the full replacement and invalidates the cache', async () => {
   const { store, zotero } = await filledStore();
-  await store.getAllCached();
+  const before = await store.getAllCached();
+  let inserts = 0;
   const query = zotero.DB.queryAsync;
   zotero.DB.queryAsync = async (sql: string, ...rest: any[]) => {
-    if (/COUNT\(\*\) as count/.test(sql)) throw new Error('locked');
+    if (/INTO zotseek\.chunks/.test(sql) && ++inserts === 2) throw new Error('locked');
     return query(sql, ...rest);
   };
-  await store.putBatch([paper('BBBB2222')]).catch(() => {});
+  const batch = Array.from({ length: 41 }, (_, chunkIndex) => paper('AAAA1111', { chunkIndex }));
+  await assert.rejects(store.putBatch(batch, { replaceItems: true }), /locked/);
   zotero.DB.queryAsync = query;
-  assert.ok((await store.getAllCached()).some((r) => r.itemKey === 'BBBB2222'));
+  const after = await store.getAllCached();
+  assert.notEqual(after, before);
+  assert.deepEqual(after, before);
 });
 
 test('a paper that appears in the library gets its local id without a reload', async () => {
@@ -348,4 +353,132 @@ test('passage text comes from the active model, or from the one asked for', asyn
     assert.equal(await text(), expected);
     assert.equal(await text(other), otherText);
   }
+});
+
+test('cold cache applies the library and model in SQL and never widens an unknown scope', async () => {
+  const { store, zotero } = await openTestStore();
+  zotero.Libraries.get = (id: number) => id === 1 ? { libraryType: 'user' }
+    : id === 2 ? { libraryType: 'group', groupID: 42 } : null;
+  await store.putBatch([
+    paper('SAME0001', { modelId: NOMIC }),
+    paper('SAME0001', { modelId: NOMIC, libraryKey: 'group:42' }),
+    paper('SAME0001', { modelId: BGE, libraryKey: 'group:42' }),
+    paper('SAME0002', { modelId: BGE, libraryKey: 'orphan' }),
+  ]);
+  const sql = recordQueries(zotero);
+  assert.deepEqual(await store.getAllCached(9999, NOMIC), []);
+  assert.equal(sql.length, 0);
+  const group = await store.getAllCached(2, NOMIC);
+  assert.deepEqual(group.map(r => [r.libraryKey, r.modelId]), [['group:42', NOMIC]]);
+  assert.match(sql[0], /c\.model_id = \? AND i\.library_key = \?/);
+  assert.equal((await store.getAllCached(undefined, NOMIC)).length, 2);
+  assert.equal((await store.getAllCached(1, NOMIC)).length, 1);
+  assert.equal(sql.length, 2);
+  assert.equal((await store.getAllCached(undefined, BGE)).length, 1);
+  assert.equal((await store.getAllCached()).length, 3);
+  assert.equal(sql.length, 4);
+});
+
+test('the cache cursor can split two models of the same passage across pages', async () => {
+  const { store, zotero } = await openTestStore();
+  const key = 'SPLIT001';
+  const sql = recordQueries(zotero);
+  await store.putBatch([
+    ...Array.from({ length: 1024 }, (_, chunkIndex) => paper(key, { chunkIndex, modelId: BGE })),
+    paper(key, { chunkIndex: 1023, modelId: NOMIC }),
+  ]);
+  assert.equal(sql.filter(q => /INTO zotseek\.chunks/.test(q)).length, 26);
+  assert.equal(sql.filter(q => /COUNT\(\*\).*FROM zotseek\.chunks/.test(q)).length, 0);
+  sql.length = 0;
+  const rows = await store.getAllCached();
+  assert.equal(rows.length, 1025);
+  assert.deepEqual(rows.slice(-2).map(r => [r.chunkIndex, r.modelId]), [[1023, BGE], [1023, NOMIC]]);
+  assert.equal(sql.length, 2);
+  assert.ok(sql.every(s => !s.includes('OFFSET')));
+});
+
+test('source retrieval, reuse, exact pairs and literal term matching keep columns aligned', async () => {
+  const { store, zotero } = await openTestStore();
+  const key = 'SAMPLE01';
+  await store.putBatch([
+    paper(key, { chunkIndex: 1, modelId: NOMIC, chunkText: '50%_off', embedding: [1, 2, 0] }),
+    paper(key, { chunkIndex: 2, modelId: NOMIC, chunkText: '500 off', noteKey: 'NOTE0002', textSource: 'note' }),
+    paper(key, { chunkIndex: 0, modelId: BGE, chunkText: 'unrelated' }),
+    paper('SAMPLE02', { chunkIndex: 1, modelId: NOMIC, chunkText: 'other' }),
+  ]);
+  const [{ itemPk }] = await store.getAllCached(undefined, NOMIC);
+  const queries = recordQueries(zotero);
+  const source = await store.getItemChunksByIdentity('user', key);
+  assert.deepEqual(source.map(c => c.chunkIndex), [1, 2]);
+  assert.equal(source[1].noteKey, 'NOTE0002');
+  assert.equal(queries.length, 1);
+  assert.equal((await store.getByIdentity('user', key))?.chunkIndex, 1);
+  const reuse = await store.getChunkTextEmbeddings('user', key, NOMIC);
+  assert.deepEqual(reuse.get('50%_off'), [1, 2, 0]);
+  assert.equal(queries.length, 3);
+  const terms = await store.getChunkTextsContaining([itemPk], ['%_']);
+  assert.deepEqual([...terms.values()], ['50%_off']);
+  assert.equal(queries.length, 4);
+  const pairs = Array.from({ length: 401 }, (_, n) => ({ itemPk: itemPk + n, chunkIndex: n === 0 ? 1 : 2 }));
+  const texts = await store.getChunkTexts([...pairs, ...pairs]);
+  assert.deepEqual([...texts.entries()], [[itemPk + ':1', '50%_off']]);
+  assert.equal(queries.length, 6);
+});
+
+test('bulk coverage and statuses use bounded queries and distinguish missing model coverage', async () => {
+  const { store, zotero } = await openTestStore();
+  const ids = Array.from({ length: 805 }, (_, i) => ({ libraryKey: 'user', itemKey: 'K' + String(i).padStart(7, '0') }));
+  await store.putBatch([
+    paper(ids[0].itemKey, { modelId: BGE }),
+    paper(ids[400].itemKey, { modelId: NOMIC, wasTruncated: true, pagesIndexed: 2, pagesTotal: 7 }),
+    paper(ids[400].itemKey, { modelId: NOMIC, chunkIndex: 2 }),
+    paper(ids[400].itemKey, { modelId: BGE, chunkIndex: 1 }),
+    paper(ids[804].itemKey, { modelId: NOMIC }),
+  ]);
+  const sql = recordQueries(zotero);
+  const covered = await store.getIndexedKeys(ids);
+  assert.deepEqual([...covered].sort(), [400, 804].map(i => 'user|' + ids[i].itemKey));
+  assert.equal(sql.length, 3);
+  assert.ok(sql.every(q => !q.includes('chunks')));
+  const statuses = await store.getIndexStatusByIdentity(ids);
+  assert.equal(sql.length, 6);
+  assert.deepEqual([...statuses.keys()].sort(), [...covered].sort());
+  const status = statuses.get('user|' + ids[400].itemKey)!;
+  assert.equal(status.chunkCount, 2);
+  assert.equal(status.wasTruncated, true);
+  assert.equal(status.pagesIndexed, 2);
+  assert.equal(status.pagesTotal, 7);
+});
+
+test('scoped keyset pages cross a large paper without repeating or skipping rows', async () => {
+  const { store, zotero } = await openTestStore();
+  zotero.Libraries.get = () => ({ libraryType: 'group', groupID: 42 });
+  const selected = (chunkIndex: number) => paper('SPLIT002', { libraryKey: 'group:42', chunkIndex });
+  await store.putBatch([
+    paper('SPLIT002'),
+    ...Array.from({ length: 2050 }, (_, i) => selected(i)),
+    paper('SPLIT003', { libraryKey: 'group:42' }),
+  ]);
+  const sql = recordQueries(zotero);
+  const rows = await store.getAllCached(2, 'model-a');
+  assert.equal(sql.length, 3);
+  assert.equal(rows.length, 2051);
+  assert.ok(rows.every(r => r.libraryKey === 'group:42'));
+  assert.ok(rows.slice(0, -1).every((r, i) => r.itemKey === 'SPLIT002' && r.chunkIndex === i));
+  assert.equal(rows.at(-1)?.itemKey, 'SPLIT003');
+});
+
+test('coverage and per-model statistics distinguish partial items and missing chunks', async () => {
+  const { store, zotero } = await openTestStore();
+  await store.putBatch([
+    paper('FULL0001'), paper('FULL0001', { chunkIndex: 1 }),
+    paper('PART0001'), paper('FULL0002', { modelId: 'model-b' }),
+  ], { skipItemModelsFor: new Set(['user|PART0001']) });
+  const sql = recordQueries(zotero);
+  assert.deepEqual(await store.getCoverage('model-a'), { covered: 1, total: 3 });
+  assert.deepEqual(await store.getPerModelStats(), [
+    { modelId: 'model-a', items: 2, chunks: 3, storageBytes: 48 },
+    { modelId: 'model-b', items: 1, chunks: 1, storageBytes: 16 },
+  ]);
+  assert.equal(sql.length, 2);
 });

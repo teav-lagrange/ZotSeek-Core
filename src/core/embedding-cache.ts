@@ -33,59 +33,76 @@ export interface IndexGeneration {
   value: number;
 }
 
+/** Prevent a stale or unreadable index from looking like a valid empty result. */
+export class SearchIndexError extends Error {}
+
+/** No model means an explicit, all-model diagnostic read. */
+export interface CacheScope {
+  modelId?: string;
+  libraryKey?: string;
+}
+
+interface Load {
+  scope: CacheScope;
+  generation: number;
+  promise: Promise<CachedEmbedding[]>;
+}
+
+function covers(have: CacheScope, want: CacheScope): boolean {
+  return have.modelId === want.modelId &&
+    (have.libraryKey === undefined || have.libraryKey === want.libraryKey);
+}
+
 export class EmbeddingCache {
-  /** The generation `rows` and `pending` belong to. */
-  private loadedAt = 0;
-  private rows: CachedEmbedding[] | null = null;
-  private pending: Promise<CachedEmbedding[]> | null = null;
+  private cached?: { scope: CacheScope; generation: number; rows: CachedEmbedding[] };
+  private pending?: Load;
 
   constructor(
-    private load: () => Promise<CachedEmbedding[]>,
+    private load: (scope: CacheScope) => Promise<CachedEmbedding[]>,
     private resolveIds: (rows: CachedEmbedding[]) => void,
     private generation: IndexGeneration = { value: 0 },
   ) {}
 
-  async get(): Promise<CachedEmbedding[]> {
-    // Written to through another cache: let go of the old rows before reading
-    // the new ones, rather than hold on to both. A load that was overtaken
-    // while still running stays in memory until it finishes.
-    if (this.loadedAt !== this.generation.value) this.drop();
-    const rows = this.rows ?? await (this.pending ?? this.startLoad());
-    // A paper with no local item when it was read (not synced yet, group not
-    // joined) can gain one without any write to the index.
-    const unresolved = rows.filter((r) => r.itemId === undefined || r.itemId < 0);
-    if (unresolved.length > 0) this.resolveIds(unresolved);
-    return rows;
+  async get(scope: CacheScope = {}): Promise<CachedEmbedding[]> {
+    let retries = 0;
+    for (;;) {
+      const current = this.generation.value;
+      if (this.cached?.generation === current && covers(this.cached.scope, scope)) {
+        return this.resolve(this.cached.rows, this.cached.scope, scope);
+      }
+      // Never start a second large allocation while another load is running.
+      // An incompatible waiter must recheck its own scope, even after failure.
+      if (this.pending && (this.pending.generation !== current || !covers(this.pending.scope, scope))) {
+        await this.pending.promise.catch(() => {});
+        continue;
+      }
+      this.cached = undefined;
+      const load = this.pending ??= { scope, generation: current, promise: this.load(scope) };
+      let rows: CachedEmbedding[];
+      try {
+        rows = await load.promise;
+      } finally {
+        if (this.pending === load) this.pending = undefined;
+      }
+      if (load.generation !== this.generation.value) {
+        if (retries++ === 0) continue;
+        throw new SearchIndexError('Index changed twice while loading search candidates');
+      }
+      this.cached = { scope: load.scope, generation: current, rows };
+      return this.resolve(rows, load.scope, scope);
+    }
   }
 
   invalidate(): void {
     this.generation.value++;
-    this.drop();
+    this.cached = undefined;
   }
 
-  private drop(): void {
-    this.rows = null;
-    this.pending = null;
-  }
-
-  private startLoad(): Promise<CachedEmbedding[]> {
-    const generation = this.generation.value;
-    this.loadedAt = generation;
-    const pending = this.load().then(
-      (rows) => {
-        // Overtaken by a write: good enough for those already waiting, not to keep.
-        if (generation === this.generation.value) {
-          this.rows = rows;
-          this.pending = null;
-        }
-        return rows;
-      },
-      (error) => {
-        if (generation === this.generation.value) this.pending = null;
-        throw error;
-      },
-    );
-    this.pending = pending;
-    return pending;
+  private resolve(rows: CachedEmbedding[], have: CacheScope, want: CacheScope): CachedEmbedding[] {
+    const selected = have.libraryKey === want.libraryKey ? rows : rows.filter(r => r.libraryKey === want.libraryKey);
+    // A group can finish syncing without a write to the index.
+    const unresolved = selected.filter(r => r.itemId === undefined || r.itemId < 0);
+    if (unresolved.length > 0) this.resolveIds(unresolved);
+    return selected;
   }
 }

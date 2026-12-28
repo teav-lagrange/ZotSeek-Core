@@ -108,6 +108,7 @@ export class IndexingEngine {
 
   async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model') {
     const targets: any[] = [];
+    const identities: Array<{ libraryKey: string; itemKey: string }> = [];
     const seen = new Set<number>();
     let excluded = 0;
     for (const item of items) {
@@ -115,9 +116,13 @@ export class IndexingEngine {
       const identity = identityFromItem(item);
       if (!identity || seen.has(item.id)) continue;
       seen.add(item.id);
-      if (kind !== 'bulk' || !await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey)) {
-        targets.push(item);
-      }
+      targets.push(item);
+      if (kind === 'bulk') identities.push(identity);
+    }
+    if (identities.length) {
+      const indexed = await store.getIndexedKeys(identities);
+      const pending = targets.filter((_, i) => !indexed.has(`${identities[i].libraryKey}|${identities[i].itemKey}`));
+      return { targets: pending, excluded };
     }
     return { targets, excluded };
   }

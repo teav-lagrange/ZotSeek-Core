@@ -35,6 +35,7 @@ export interface IVectorStore {
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;
   needsReindexByIdentity(libraryKey: string, itemKey: string, contentHash: string, modelId?: string): Promise<boolean>;
   getChunkCountByIdentity(libraryKey: string, itemKey: string): Promise<number>;
+  getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>>;
   getIndexStatusByIdentity(identities: Array<{libraryKey: string; itemKey: string}>): Promise<Map<string, import('./vector-store-sqlite').ItemIndexStatus>>;
   getByLibraryKey(libraryKey: string): Promise<import('./vector-store-sqlite').PaperEmbedding[]>;
 
@@ -49,6 +50,7 @@ export interface IVectorStore {
   getByLibrary(libraryId: number): Promise<import('./vector-store-sqlite').PaperEmbedding[]>;
 
   // Model-scoped helpers
+  getAllCached(libraryId?: number, modelId?: string): Promise<import('./embedding-cache').CachedEmbedding[]>;
   getItemsMissingModel(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
   deleteModelEmbeddings(modelId: string): Promise<number>;
   getCoverage(modelId: string): Promise<{ covered: number; total: number }>;

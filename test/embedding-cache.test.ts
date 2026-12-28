@@ -42,7 +42,7 @@ test('two callers share one load', async () => {
   assert.equal(loads, 1);
 });
 
-test('a load overtaken by a write answers its caller once and is not kept', async () => {
+test('a load overtaken by a write retries and shares the new generation', async () => {
   const ds = [deferred<CachedEmbedding[]>(), deferred<CachedEmbedding[]>()];
   let loads = 0;
   const cache = new EmbeddingCache(() => ds[loads++].promise, () => {});
@@ -51,7 +51,7 @@ test('a load overtaken by a write answers its caller once and is not kept', asyn
   const late = cache.get();                       // must not join the overtaken load
   ds[0].resolve([row(1)]);
   ds[1].resolve([row(1), row(2)]);
-  assert.equal((await early).length, 1);
+  assert.equal((await early).length, 2);
   assert.equal((await late).length, 2);
   assert.equal((await cache.get()).length, 2);
   assert.equal(loads, 2);
@@ -103,8 +103,50 @@ test('a load is overtaken by a write through another cache on the same holder', 
   const late = reader.get();
   ds[0].resolve([row(1)]);
   ds[1].resolve([row(1), row(2)]);
-  assert.equal((await early).length, 1);
+  assert.equal((await early).length, 2);
   assert.equal((await late).length, 2);
   assert.equal((await reader.get()).length, 2);
   assert.equal(loads, 2);
+});
+
+test('a concurrent library request joins the model-wide load and filters its rows', async () => {
+  let loads = 0;
+  const d = deferred<CachedEmbedding[]>();
+  const cache = new EmbeddingCache(() => { loads++; return d.promise; }, () => {});
+  const all = cache.get({ modelId: 'model' });
+  const group = cache.get({ modelId: 'model', libraryKey: 'group:42' });
+  d.resolve([row(1), { ...row(2), libraryKey: 'group:42' }]);
+  assert.equal((await all).length, 2);
+  assert.deepEqual((await group).map(r => r.itemPk), [2]);
+  assert.deepEqual((await cache.get({ modelId: 'model', libraryKey: 'user' })).map(r => r.itemPk), [1]);
+  assert.equal(loads, 1);
+});
+
+test('different models wait, then share a new load even when the previous model failed', async () => {
+  const calls: string[] = [];
+  const cache = new EmbeddingCache(async ({ modelId }) => {
+    calls.push(modelId!);
+    if (modelId === 'A') throw new Error('locked');
+    return [];
+  }, () => {});
+  const a = cache.get({ modelId: 'A' });
+  const b = cache.get({ modelId: 'B' });
+  const b2 = cache.get({ modelId: 'B' });
+  assert.deepEqual(calls, ['A']);
+  await assert.rejects(a, /locked/);
+  assert.deepEqual(await Promise.all([b, b2]), [[], []]);
+  assert.deepEqual(await cache.get({ modelId: 'B' }), []);
+  assert.deepEqual(calls, ['A', 'B']);
+});
+
+test('two invalidations abort the read, without poisoning the next one', async () => {
+  const generation = { value: 0 };
+  let loads = 0;
+  const cache = new EmbeddingCache(async () => {
+    if (++loads <= 2) generation.value++;
+    return [row(loads)];
+  }, () => {}, generation);
+  await assert.rejects(cache.get(), /changed twice/);
+  assert.equal(loads, 2);
+  assert.equal((await cache.get())[0].itemPk, 3);
 });

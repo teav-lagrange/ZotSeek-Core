@@ -22,6 +22,7 @@ function fixture(t: TestContext, n = 1) {
   const invalidated: number[][] = [];
   const store = {
     async isIndexedByIdentity() { return false; },
+    async getIndexedKeys() { return new Set(); },
     async needsReindexByIdentity() { return true; },
     async getChunkTextEmbeddings() { return new Map(); },
     async putBatch(rows: PaperEmbedding[], opts: any) {
@@ -59,7 +60,10 @@ test('bulk and model coverage write bounded checkpoints and release the writer',
 test('selection deduplicates items and only ordinary bulk skips existing coverage', async t => {
   const { engine, items, store } = fixture(t, 3);
   items[2].deleted = true;
-  store.isIndexedByIdentity = async (_, key) => key === items[0].key;
+  store.getIndexedKeys = async identities => {
+    assert.deepEqual(identities.map(id => id.itemKey), items.slice(0, 2).map(item => item.key));
+    return new Set(['user|' + items[0].key]);
+  };
   const inputs = [...items, items[1]];
   assert.deepEqual((await engine.select(store, inputs, 'bulk')).targets, [items[1]]);
   assert.deepEqual((await engine.select(store, inputs, 'backfill')).targets, items.slice(0, 2));
