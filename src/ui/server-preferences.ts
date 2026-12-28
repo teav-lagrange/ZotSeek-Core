@@ -1,4 +1,5 @@
 /** Probe state belongs to this pane. Only a successful, current probe can be added. */
+import { getString } from '../utils/locale';
 import { sanitizeServerModelId, inferServerPrefixes, addServerModel } from '../core/model-registry';
 import { ServerEmbeddingClient, type ServerClientConfig } from '../core/server-embedding-client';
 import { assertLoopbackUrl } from '../core/loopback-url';
@@ -72,11 +73,11 @@ async function testServerConnection(doc: Document, state: ProbeState, connect: C
   state.testing = true;
   try {
     const client = connect({ ...connection(els), serverModelName: '' });
-    setServerStatus(doc, 'Connecting...');
+    setServerStatus(doc, getString('server-connecting'));
     const models = await client.listModels();
     if (gen !== state.generation || !docAlive(doc)) return;
     if (models.length === 0) {
-      setServerStatus(doc, 'Connected, but the server lists no models. Load a model in the server first.');
+      setServerStatus(doc, getString('server-empty'));
       return;
     }
     const popup = els.modelMenu?.querySelector('menupopup');
@@ -87,7 +88,7 @@ async function testServerConnection(doc: Document, state: ProbeState, connect: C
       // probeServerModel returns early when the selected value is falsy.
       const placeholder = doc.createElementNS(XUL, 'menuitem');
       placeholder.setAttribute('value', '');
-      placeholder.setAttribute('label', 'Choose a model...');
+      placeholder.setAttribute('label', getString('server-choose'));
       popup.appendChild(placeholder);
       for (const name of models) {
         const mi = doc.createElementNS(XUL, 'menuitem');
@@ -100,13 +101,13 @@ async function testServerConnection(doc: Document, state: ProbeState, connect: C
     state.connected = true;
     if (els.modelRow) els.modelRow.style.display = 'flex';
     if (els.advanced) els.advanced.style.display = 'block';
-    setServerStatus(doc, `Connected. ${models.length} model(s) available: pick one to test it.`);
+    setServerStatus(doc, getString('server-available', { count: models.length }));
   } catch (e: any) {
     if (gen !== state.generation || !docAlive(doc)) return;
     if (e?.status === 401 || e?.status === 403) {
-      setServerStatus(doc, `HTTP ${e.status}. Check the API key and test the connection again.`);
+      setServerStatus(doc, getString('server-auth', { status: e.status }));
     } else {
-      setServerStatus(doc, `Failed: ${e?.message || e}`);
+      setServerStatus(doc, getString('server-failed') + ' — ' + (e?.message || String(e)));
     }
   } finally {
     if (gen === state.generation) state.testing = false;
@@ -128,21 +129,21 @@ async function probeServerModel(doc: Document, state: ProbeState, connect: Conne
   if (els.docPrefix) els.docPrefix.value = inferred.docPrefix;
   try {
     const { baseUrl, apiKey } = connection(els);
-    setServerStatus(doc, `Testing ${name}...`);
+    setServerStatus(doc, getString('server-testing', { name }));
     const dims = await connect({ baseUrl, serverModelName: name, apiKey }).probe();
     if (gen !== state.generation) return; // superseded by a newer probe or URL/key edit
     if (!docAlive(doc)) return;
-    if (dims <= 0) { setServerStatus(doc, `Failed: ${name} returned no embedding.`); return; }
+    if (dims <= 0) { setServerStatus(doc, getString('server-noVector', { name })); return; }
     state.probe = { baseUrl, modelName: name, dims, apiKey };
     if (els.add) els.add.disabled = false;
-    let statusMsg = `${name}: ${dims} dimensions. Review the prefixes below, then Add model.`;
+    let statusMsg = getString('server-tested', { name, dims });
     if (!looksLikeEmbeddingModel(name)) {
-      statusMsg += ' Note: this looks like a chat model, not an embedding model; search quality will likely be poor.';
+      statusMsg += ' ' + getString('server-chat');
     }
     setServerStatus(doc, statusMsg);
   } catch (e: any) {
     if (gen !== state.generation) return; // superseded; don't overwrite newer status
-    if (docAlive(doc)) setServerStatus(doc, `Failed: ${e?.message || e}`);
+    if (docAlive(doc)) setServerStatus(doc, getString('server-failed') + ' — ' + (e?.message || String(e)));
   }
 }
 
@@ -159,7 +160,7 @@ async function addProbedServerModel(doc: any, state: ProbeState): Promise<void> 
     docPrefix: els.docPrefix?.value ?? '',
     apiKey: state.probe.apiKey,
   });
-  setServerStatus(doc, 'Added. Select it in the Embedding Model menu above to start using it.');
+  setServerStatus(doc, getString('server-added'));
   if (docAlive(doc)) {
     await populateModelMenu(doc);
     await renderManageModels(doc);

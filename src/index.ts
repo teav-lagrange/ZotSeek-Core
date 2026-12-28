@@ -426,8 +426,8 @@ class ZotSeekPlugin {
       }
     } catch (error: any) {
       this.logger.error(`Failed to clear index: ${error}`);
-      progressWindow.error(`Failed to clear index: ${error.message || error}`, true);
-      this.showAlert(`Failed to clear index: ${error.message || error}`);
+      progressWindow.error(getString('indexing-clearFailed', { error: error.message || String(error) }), true);
+      this.showAlert(getString('indexing-clearFailed', { error: error.message || String(error) }));
     }
   }
 
@@ -489,7 +489,7 @@ class ZotSeekPlugin {
     const beforeMB = (result.beforeBytes / (1024 * 1024)).toFixed(1);
     const afterMB = (result.afterBytes / (1024 * 1024)).toFixed(1);
     const savedMB = ((result.beforeBytes - result.afterBytes) / (1024 * 1024)).toFixed(1);
-    return `Compacted: ${beforeMB} MB -> ${afterMB} MB (saved ${savedMB} MB)`;
+    return getString('indexing-compacted', { before: Number(beforeMB), after: Number(afterMB), saved: Number(savedMB) });
   }
 
   /**
@@ -897,7 +897,7 @@ class ZotSeekPlugin {
     if (!Z) return;
 
     if (selectedItems.length === 0) {
-      this.showAlert('Please select an item first.');
+      this.showAlert(getString('indexing-noItemsSelected'));
       return;
     }
 
@@ -917,8 +917,8 @@ class ZotSeekPlugin {
       if (!isIndexed) {
         const indexNow = Services.prompt.confirm(
           Z.getMainWindow(),
-          'ZotSeek - Item Not Indexed',
-          `"${title}" is not indexed yet.\n\nWould you like to index it now?`
+          getString('indexing-missing'),
+          getString('indexing-offer', { title })
         );
 
         if (indexNow) {
@@ -934,7 +934,7 @@ class ZotSeekPlugin {
 
     } catch (error) {
       this.logger.error(`Find similar failed: ${error}`);
-      this.showAlert(`Search failed: ${error}`);
+      this.showAlert(getString('search-failed', { error: String(error) }));
     }
   }
 
@@ -1024,7 +1024,7 @@ class ZotSeekPlugin {
       title: getString('indexing-progressTitle'),
       cancelCallback: () => this.logger.info('Model coverage cancelled'),
     });
-    progressWin.updateProgress('Looking up items...');
+    progressWin.updateProgress(getString('model-lookup'));
 
     try {
       await this.ensureStoreReady();
@@ -1035,19 +1035,19 @@ class ZotSeekPlugin {
       const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId);
       if (missing === 0) {
 
-        progressWin.complete('This model covers every item in the ZotSeek index.');
+        progressWin.complete(getString('model-covered'));
 
         return;
       }
 
       if (zoteroItems.length === 0) {
 
-        progressWin.complete('No eligible items to index.');
+        progressWin.complete(getString('indexing-allExcluded'));
 
         return;
       }
 
-      progressWin.updateProgress(`Loading model for ${zoteroItems.length} items...`);
+      progressWin.updateProgress(getString('indexing-loadingModel'));
       const { recorded: totalItemsIndexed, chunks: totalChunksIndexed, failed: totalFailedChunks } =
         await indexingEngine.process(this.vectorStore!, this.logger, zoteroItems, activeModelId, {
           kind: 'model', mode: getIndexingMode(Z),
@@ -1055,23 +1055,23 @@ class ZotSeekPlugin {
             await progressWin.waitIfPaused();
             if (progressWin.isCancelled()) throw new Error('Model coverage cancelled');
           },
-          onStart: batch => progressWin.updateProgress(`Extracting batch ${batch.number}/${batch.total}...`),
-          onEmbedding: (batch, count) => progressWin.updateProgress(`Embedding batch ${batch.number}/${batch.total} (${count} chunks)...`),
-          onSaving: batch => progressWin.updateProgress(`Saving batch ${batch.number}/${batch.total}...`),
+          onStart: batch => progressWin.updateProgress(getString('indexing-batchExtracting', { current: batch.number, total: batch.total })),
+          onEmbedding: batch => progressWin.updateProgress(getString('indexing-batchEmbedding', { current: batch.number, total: batch.total })),
+          onSaving: batch => progressWin.updateProgress(getString('indexing-batchSaving', { current: batch.number, total: batch.total })),
         }, invalidateItems);
       this.logger.info(`reindexForActiveModel: indexed ${totalItemsIndexed} items (${totalChunksIndexed} chunks, ${totalFailedChunks} failed) for model ${activeModelId}`);
       if (startedEmpty && totalFailedChunks === 0 && totalItemsIndexed === missing) recordRepairDone(activeModelId, true);
 
       progressWin.complete(totalFailedChunks > 0
-        ? `${totalChunksIndexed} chunks indexed (${totalFailedChunks} failed)`
-        : `${totalChunksIndexed} chunks indexed`);
+        ? getString('indexing-chunksIndexedWithFailed', { count: totalChunksIndexed, failed: totalFailedChunks })
+        : getString('indexing-chunksIndexed', { count: totalChunksIndexed }));
 
 
     } catch (error: any) {
       if (progressWin.isCancelled()) return;
       this.logger.error(`reindexForActiveModel failed: ${error?.message || error}`);
 
-      progressWin.error(`Error: ${error?.message || 'unknown'}`, true);
+      progressWin.error(getString('action-error', { error: error?.message || String(error) }), true);
 
     }
   }

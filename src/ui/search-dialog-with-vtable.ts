@@ -3,6 +3,7 @@
  * Provides a UI for semantic search queries using native Zotero table
  */
 
+import { getString } from '../utils/locale';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
 
@@ -106,7 +107,7 @@ export class ZotSeekDialogWithVTable {
       this.logger.info(`Search dialog opened${initialQuery ? ' with initial query' : ''}${excludeItemId ? ` (excluding item ${excludeItemId})` : ''}`);
     } catch (error) {
       this.logger.error('Failed to open search dialog:', error);
-      this.showError('Failed to open search dialog');
+      this.showError(getString('search-dialogFailed'));
     }
   }
 
@@ -129,7 +130,7 @@ export class ZotSeekDialogWithVTable {
     
     ps.alert(
       Z.getMainWindow(),
-      'ZotSeek Error',
+      'ZotSeek',
       message
     );
   }

@@ -33,6 +33,10 @@ The production plugin is in `build/`. Only `build-dev/` includes the self-test r
 
 After a production build, `npm run package:xpi` packages the current version at the repository root. See the [release procedure](../CONTRIBUTING.md#releases-and-urgent-fixes) before changing any version numbers.
 
+## Localization
+
+The Fluent resources under `locale/` provide menu labels and UI messages for `en-US`, `fr-FR` and `zh-CN`. Use Zotero’s own terminology in translations. Run `npm test -- localization` to check message IDs, attributes and variables. Packaging checks that all six files are present.
+
 ## Bundled model
 
 When replacing the bundled ONNX model, update the path, size and SHA-256 in `scripts/bundled-model.js` from the reviewed Git LFS pointer. Both builds check the source and copied file. The release script checks the source before changing versions and the build output before packaging.

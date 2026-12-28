@@ -44,10 +44,10 @@ function showModeWarning(doc: Document, indexed: string | null, count: number, m
   warning.style.display = 'none';
   if (!indexed || !modeMismatch(indexed, count, mode)) return;
   warning.style.display = 'block';
-  const from = doc.getElementById('zotseek-warning-indexed-mode');
-  const to = doc.getElementById('zotseek-warning-current-mode');
-  if (from) from.textContent = displayMode(indexed);
-  if (to) to.textContent = current;
+  const description = doc.getElementById('zotseek-warning-description');
+  if (description) description.textContent = getString('pref-indexModeMismatchDesc', {
+    indexedMode: displayMode(indexed), currentMode: current,
+  });
 }
 
 export class MaintenancePreferences {
@@ -78,7 +78,7 @@ export class MaintenancePreferences {
       if (label) {
         label.setAttribute('data-l10n-args', JSON.stringify({ count }));
         // Fallback text for environments where Fluent doesn't translate immediately.
-        label.textContent = `Unresolved embeddings: ${count}`;
+        label.textContent = getString('pref-healthOrphans', { count });
       }
       this.logger.debug(`Health stats loaded: ${count} orphans`);
     } catch (e: any) {
@@ -97,7 +97,7 @@ export class MaintenancePreferences {
       const confirmed = Services.prompt.confirm(
         this.window,
         'ZotSeek',
-        'This will permanently delete embeddings for items not found in your current Zotero library. Continue?'
+        getString('pref-healthPurgeConfirmMsg')
       );
       if (!confirmed) return;
 
@@ -109,14 +109,14 @@ export class MaintenancePreferences {
       await this.loadStatsAndCheckMismatch();
 
       const pw = new Z.ProgressWindow({ closeOnClick: true });
-      pw.changeHeadline('Orphans Purged');
-      pw.addDescription(`Removed ${before} unresolved entries.`);
+      pw.changeHeadline(getString('pref-healthPurgeDoneTitle'));
+      pw.addDescription(getString('pref-healthPurgeDoneMsg', { count: before }));
       pw.show();
       pw.startCloseTimer(4000);
     } catch (e: any) {
       this.logger.error(`purgeOrphans failed: ${e?.message || e}`);
       const pw = new Z.ProgressWindow({ closeOnClick: true });
-      pw.changeHeadline('Purge Failed');
+      pw.changeHeadline(getString('pref-healthPurgeFailedTitle'));
       pw.addDescription(e?.message || String(e));
       pw.show();
       pw.startCloseTimer(4000);

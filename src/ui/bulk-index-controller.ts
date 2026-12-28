@@ -34,7 +34,7 @@ function progressOptions(
         return;
       }
       progressWindow.updateProgressWithETA(
-        `Batch ${batch.number}/${batch.total}: ${progress.currentTitle}`,
+        getString('indexing-batchItem', { current: batch.number, total: batch.total, title: progress.currentTitle }),
         batch.start + progress.current, count
       );
     },
@@ -155,7 +155,7 @@ async function processBulk(
   const store = await ctx.ready();
   const mode = getIndexingMode(getZotero());
   logger.info(`Indexing mode: ${mode}`);
-  progressWindow.addLine(getString('indexing-mode', { mode }));
+  progressWindow.addLine(getString('indexing-mode', { mode: getString(mode === 'full' ? 'pref-fullPaper' : 'pref-abstractOnly') }));
   const { itemsToIndex, unchanged, updates } = await selectItems(
     engine, store, items, rebuild ? 'rebuild' : kind, progressWindow, logger, checkpoint,
   );

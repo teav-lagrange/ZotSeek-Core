@@ -13,18 +13,16 @@ declare const Zotero: any;
 let modelSwitchInProgress = false;
 
 function confirmDownload(model: ModelConfig): boolean {
-  return Services.prompt.confirm(null, 'Download model',
-    `Selecting ${model.label} downloads about ${model.approxSizeMB} MB once from huggingface.co `
-    + `to your computer. None of your library is sent anywhere. Continue?`);
+  return Services.prompt.confirm(null, getString('model-download'),
+    getString('model-downloadPrompt', { model: model.label, size: model.approxSizeMB ?? 0 }));
 }
 
 async function maybePromptReindex(doc: any, modelId: string): Promise<void> {
   const { covered, total } = await getVectorStore().getCoverage(modelId);
   if (total === 0 || covered >= total) return;
   const missing = total - covered;
-  const yes = Services.prompt.confirm(null, 'Index remaining items',
-    `This model covers ${covered} of ${total} items in the ZotSeek index. Try to index the remaining ${missing} `
-    + `in the background now? You can keep using Zotero while it runs.`);
+  const yes = Services.prompt.confirm(null, getString('model-fill'),
+    getString('model-fillPrompt', { covered, total, missing }));
   if (yes) {
     const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
     if (zs && zs.api && typeof zs.api.reindexForActiveModel === 'function') {
@@ -34,7 +32,7 @@ async function maybePromptReindex(doc: any, modelId: string): Promise<void> {
     } else {
       if (docAlive(doc)) {
         const statusEl = doc.getElementById('zotseek-embeddingModel-status');
-        if (statusEl) statusEl.textContent = 'Could not start indexing; try reopening preferences.';
+        if (statusEl) statusEl.textContent = getString('model-startFailed');
       }
     }
   }
@@ -49,11 +47,11 @@ export async function populateModelMenu(doc: any): Promise<void> {
   for (const m of getAllModels()) {
     const onDisk = m.runtime === 'server' ? true : (m.bundled || await isModelOnDisk(m));
     const status = m.runtime === 'server'
-      ? `via ${m.baseUrl}`
-      : (m.bundled ? 'Bundled' : (onDisk ? 'Downloaded' : `Download · ${m.approxSizeMB} MB`));
+      ? getString('model-server', { url: m.baseUrl ?? '' })
+      : (m.bundled ? getString('model-bundled') : (onDisk ? getString('model-downloaded') : getString('model-downloadSize', { size: m.approxSizeMB ?? 0 })));
     const mi = doc.createXULElement('menuitem');
     mi.setAttribute('value', m.id);
-    mi.setAttribute('label', `${m.label} · ${m.dimensions}d${m.multilingual ? ' · multilingual' : ''} · ${status}`);
+    mi.setAttribute('label', `${m.label} · ${m.dimensions}d${m.multilingual ? ' · ' + getString('model-multilingual') : ''} · ${status}`);
     popup.appendChild(mi);
   }
   const active = getActiveModelId();
@@ -71,8 +69,8 @@ async function renderCoverage(doc: any): Promise<void> {
   el.replaceChildren();
   const text = doc.createElement('span');
   text.textContent = total === 0
-    ? 'No items indexed yet.'
-    : `${covered} of ${total} items in the ZotSeek index covered by the active model.`;
+    ? getString('model-empty')
+    : getString('model-coverage', { covered, total });
   el.appendChild(text);
   // When the active model has incomplete index coverage, offer a button
   // to index the missing items (without having to switch models to get the prompt).
@@ -81,12 +79,12 @@ async function renderCoverage(doc: any): Promise<void> {
     const busy = !!(zs && zs.indexing);
     const btn = doc.createElement('button') as any;
     btn.style.cssText = 'margin-left:8px;';
-    btn.textContent = busy ? 'Indexing in the background...' : `Index remaining ${total - covered}`;
+    btn.textContent = busy ? getString('model-busy') : getString('model-left', { count: total - covered });
     btn.disabled = busy;
     if (!busy) {
       btn.addEventListener('click', async () => {
         btn.disabled = true;
-        btn.textContent = 'Indexing in the background...';
+        btn.textContent = getString('model-busy');
         try {
           if (zs && zs.api && typeof zs.api.reindexForActiveModel === 'function') {
             await zs.api.reindexForActiveModel();
@@ -114,7 +112,7 @@ export async function renderManageModels(doc: any): Promise<void> {
     }
     const label = doc.createElement('span');
     const labelText = m.runtime === 'server'
-      ? `${m.label} · ${m.dimensions}d · via server (${m.baseUrl})`
+      ? `${m.label} · ${m.dimensions}d · ${getString('model-server', { url: m.baseUrl ?? '' })}`
       : `${m.label} · ${m.dimensions}d`;
     label.textContent = labelText;
     label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
@@ -125,24 +123,24 @@ export async function renderManageModels(doc: any): Promise<void> {
     statsEl.style.cssText = 'font-size:11px;opacity:.6;white-space:nowrap;';
     if (st && st.chunks > 0) {
       const mb = st.storageBytes / 1024 / 1024;
-      statsEl.textContent = `${st.items} items · ${st.chunks} chunks · ${mb >= 1 ? mb.toFixed(0) + ' MB' : '<1 MB'}`;
+      statsEl.textContent = getString('model-stats', { items: st.items, chunks: st.chunks, mb: mb >= 1 ? Math.round(mb) : '<1' });
     } else {
-      statsEl.textContent = 'not indexed';
+      statsEl.textContent = getString('indexing-missing');
     }
     const btn = doc.createElement('button') as any;
     const removable = !m.bundled && m.id !== active;
-    btn.textContent = 'Remove';
+    btn.textContent = getString('model-remove');
     btn.disabled = !removable;
     if (!removable) {
       btn.title = m.bundled
-        ? 'Built-in model, included with ZotSeek and cannot be removed'
-        : 'Active model, switch to another model first to remove this one';
+        ? getString('model-keepBuiltIn')
+        : getString('model-keepActive');
     }
     btn.addEventListener('click', async () => {
-      const yes = Services.prompt.confirm(null, 'Remove model',
+      const yes = Services.prompt.confirm(null, getString('model-removeTitle'),
         m.runtime === 'server'
-          ? `Remove ${m.label} from ZotSeek and delete its embeddings from your library? The server itself is not touched.`
-          : `Remove ${m.label} files and its embeddings from your library?`);
+          ? getString('model-removeServer', { model: m.label })
+          : getString('model-removeLocal', { model: m.label }));
       if (!yes) return;
       if (indexingEngine.busy) {
         Services.prompt.alert(null, 'ZotSeek', getString('indexing-alreadyInProgress'));
@@ -161,7 +159,7 @@ export async function renderManageModels(doc: any): Promise<void> {
     host.append(label, statsEl, reason, btn);
   }
   const note = doc.createElement('div');
-  note.textContent = 'Remove deletes a downloaded model and its embeddings. The built-in model and the active model cannot be removed.';
+  note.textContent = getString('model-removeHint');
   note.style.cssText = 'font-size:11px;opacity:.6;margin-top:8px;grid-column: 1 / -1;';
   host.appendChild(note);
 }
@@ -175,9 +173,9 @@ export async function refreshModelPreferences(doc: Document): Promise<void> {
 async function prepareModel(model: ModelConfig, status: (text: string) => void): Promise<boolean> {
   if (model.runtime === 'server' || model.bundled || await isModelOnDisk(model)) return true;
   if (!confirmDownload(model)) return false;
-  status(`Downloading ${model.label}...`);
+  status(getString('model-downloadStart', { model: model.label }));
   await ensureModelDownloaded(model, (done, total) => {
-    status(`Downloading ${model.label}: file ${done} of ${total}`);
+    status(getString('model-downloadFile', { model: model.label, done, total }));
   });
   return true;
 }
@@ -204,7 +202,7 @@ async function selectModel(doc: Document, model: ModelConfig): Promise<void> {
     if (docAlive(doc)) await refreshModelPreferences(doc);
     await maybePromptReindex(doc, model.id);
   } catch (e: any) {
-    status(`Failed: ${e?.message || e}`);
+    status(getString('action-error', { error: e?.message || String(e) }));
   } finally {
     modelSwitchInProgress = false;
   }
