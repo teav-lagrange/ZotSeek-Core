@@ -73,8 +73,42 @@ async function fixture(docs: Doc[]) {
       return { embedding: q === 'empty' ? [0,0,1] : [1,0,0], processingTimeMs: 0, modelId: getActiveModelId() };
     },
   }, store);
-  return { store, api: createSearchService(new HybridSearchEngine(engine), engine), z, scopes, queries };
+  return { store, engine, api: createSearchService(new HybridSearchEngine(engine), engine), z, scopes, queries };
 }
+
+test('search reuses a normalized vector and applies topK to eligible passages', async () => {
+  const { api, engine, queries } = await fixture([
+    { title: 'atlas', scores: [.9, .8, .7] },
+    { title: 'river', scores: [1], group: true },
+  ]);
+  const options = { returnAllChunks: true, topK: 2, candidateFilter: (p: {libraryKey: string}) => p.libraryKey === 'user' };
+  const expected = await api.search('atlas', options);
+  assert.deepEqual(expected.map(r => [r.itemKey, r.chunkIndex, r.chunkText]), [
+    ['DOC00001', 0, 'atlas 0'], ['DOC00001', 1, 'atlas 1'],
+  ]);
+  const queryEmbedding = await engine.embedQueryNormalized('atlas');
+  const actual = await api.search('offline', { ...options, queryEmbedding });
+  assert.deepEqual(actual, expected);
+  assert.deepEqual(queries, ['atlas', 'atlas']);
+});
+
+test('both similar-document methods rank papers by stored vectors and omit excerpts', async () => {
+  const { api, queries } = await fixture([
+    { title: 'source', scores: [1] }, { title: 'river', scores: [.75, .8], group: true },
+    { title: 'below threshold', scores: [.2] }, { title: 'excluded', scores: [.95] },
+  ]);
+  const rows = await api.findSimilar(1, {
+    excludeItemIds: [4], returnAllChunks: true, queryEmbedding: new Float32Array([0, 0, 1]),
+    candidateFilter: () => assert.fail('findSimilar must not invoke a passage filter'),
+  });
+  assert.deepEqual(rows, await api.findSimilarByIdentity('user', 'DOC00001', { excludeItemIds: [4] }));
+  assert.deepEqual(rows.map(r => [r.libraryKey, r.itemKey, r.matchedChunkIndex]), [['group:34', 'DOC00002', 1]]);
+  assert.equal(rows[0].chunkIndex, undefined);
+  assert.equal(rows[0].chunkText, undefined);
+  assert.equal(rows[0].pageNumber, undefined);
+  assert.deepEqual(await api.findSimilar(1, { libraryId: 4, minSimilarity: .9 }), []);
+  assert.deepEqual(queries, []);
+});
 
 test('the requested window fits 60 eligible records ranked behind 50 books', async () => {
   const { api, z } = await fixture(Array.from({ length: 110 }, (_, i) =>
@@ -141,6 +175,10 @@ test('passage fusion credits both branches once and leaves room for a keyword-on
   });
   assert.deepEqual(results.map(row => [row.itemId,row.chunkIndex,row.source,row.chunkText]), [
     [1,0,'both','atlas 0'], [1,1,'both','atlas 1'], [2,0,'keyword','atlas 0'], [3,undefined,'keyword',undefined],
+  ]);
+  const { results: wire } = await runSearchTool({ query: 'atlas', mode: 'hybrid' }, api);
+  assert.deepEqual(wire.filter(r => r.source === 'keyword').map(r => [r.itemKey, r.semanticScore]), [
+    ['DOC00002', .01], ['DOC00003', null],
   ]);
   const combined = await api.searchQueries(['atlas','empty'], { mode:'hybrid', operator:'or' });
   assert.deepEqual(combined.results.map(r => r.itemId).sort(), [1,2,3]);

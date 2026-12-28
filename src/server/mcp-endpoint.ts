@@ -34,14 +34,14 @@ const TOOL_DEFINITIONS = [
   {
     name: 'search',
     description:
-      "Semantic search over the user's Zotero library using ZotSeek's local " +
-      'embeddings. Returns papers ranked by relevance, with matched text ' +
+      'Search Zotero by meaning, keywords or both. Returns ranked results with text ' +
       'excerpts and page numbers where available. Use links.select for the item. ' +
       'Only use links.openPdf when supplied for a specific PDF page or annotation. ' +
       'A page flagged pageIsEstimate is approximate. If your client does not render zotero:// ' +
       'URIs as clickable links, use links.selectHttp / links.openPdfHttp ' +
       'instead (same action via a local HTTP launcher). Results can contain full passages. ' +
-      'Hybrid-mode scores are RRF values (small numbers, ~0.005-0.03) meaningful only for ranking within one result set; semantic-mode scores are 0-1 cosine similarities.',
+      'Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. ' +
+      'Read source to see which engines found the item. A keyword hit can receive a semanticScore later.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,32 +52,30 @@ const TOOL_DEFINITIONS = [
           enum: ['hybrid', 'semantic', 'keyword'],
           default: 'hybrid',
           description:
-            'hybrid = semantic + keyword fused with RRF, honoring the user\'s ' +
-            'ZotSeek preferences including automatic weight adjustment (same ' +
-            'results as the ZotSeek dialog); semantic = embeddings only; ' +
-            'keyword = Zotero keyword search only',
+            'hybrid combines semantic and keyword ranks using ZotSeek preferences. ' +
+            'semantic uses embeddings only. keyword uses Zotero keyword search only.',
         },
         min_similarity: {
           type: 'number',
           minimum: 0,
           maximum: 1,
           description:
-            'Minimum semantic similarity (0-1). Defaults to the user\'s ' +
-            'ZotSeek preference (typically 0.3).',
+            'Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. ' +
+            'Keyword hits can still appear below this threshold.',
         },
         granularity: {
           type: 'string',
           enum: ['papers', 'passages'],
           default: 'papers',
           description:
-            'papers = one result per paper (best-matching chunk); ' +
-            'passages = every matching chunk as its own result',
+            'papers ranks items. passages can return multiple passages per item up to max_results.',
         },
         library_key: {
           type: 'string',
           description:
             "'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. " +
-            'Omit to search all indexed libraries.',
+            'By default semantic search uses the active model. Keyword search covers My Library ' +
+            'and accessible groups with index data under any model.',
         },
       },
       required: ['query'],
@@ -87,7 +85,7 @@ const TOOL_DEFINITIONS = [
     name: 'find_similar',
     description:
       'Find papers similar to a known library item, using its stored ' +
-      'embeddings. Identify the item by its 8-character Zotero item key. ' +
+      'embeddings. Returns one row per paper with cosine at least 0.3 and no excerpt. ' +
       'Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.',
     inputSchema: {
       type: 'object',
@@ -99,7 +97,7 @@ const TOOL_DEFINITIONS = [
         library_key: {
           type: 'string',
           default: 'user',
-          description: "'user' for the personal library, or 'group:<groupID>'",
+          description: "Source library ('user' or 'group:<groupID>'). Results can come from other libraries.",
         },
         max_results: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
       },

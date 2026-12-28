@@ -1,11 +1,9 @@
 /**
  * Back-fill for keyword-only hybrid hits.
  *
- * Zotero's quick search matches at item level, so the keyword leg of hybrid
- * search returns items with no chunk and no similarity, which left those results
- * with nothing citable and nothing to display (issue #44). The item is already
- * indexed and the query is already embedded, so recovering both is a cosine over
- * that item's own chunks — no second search and no second inference.
+ * For keyword-only hits with indexed passages, prefer the passage covering
+ * the most distinct query terms. Use the existing query vector to break ties.
+ * SearchEngine supplies the term counts from SQLite.
  *
  * The recovered score is reported, never used to reject: hybrid search applies
  * `minSimilarity` inside the semantic leg, where a similarity is the right test,

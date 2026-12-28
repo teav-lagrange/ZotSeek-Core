@@ -50,10 +50,11 @@ export interface ToolResultItem {
   authors?: string[] | string;
   year?: number;
   score: number;
-  /** Cosine similarity 0-1, or null when the semantic leg did not find the item. Hybrid results only. */
+  /** Cosine when available, including a passage scored after keyword retrieval. */
   semanticScore?: number | null;
-  /** Normalised keyword relevance, or null when the keyword leg did not find the item. Hybrid results only. */
+  /** Normalized keyword relevance when available. */
   keywordScore?: number | null;
+  /** Engines that found the result before any passage scoring. */
   source?: 'both' | 'semantic' | 'keyword';
   matchedChunk: MatchedChunk | null;
   links?: ResultLinks;
@@ -66,7 +67,11 @@ export interface SearchToolArgs {
   granularity?: 'papers' | 'passages';
   /** 0-1; defaults to the user's minSimilarityPercent preference */
   min_similarity?: number;
-  /** 'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. Omit to search all indexed libraries. */
+  /**
+   * 'user' or 'group:<groupID>' restricts both engines to one library.
+   * By default semantic search uses the active model. Keyword search covers
+   * My Library and accessible groups with index data under any model.
+   */
   library_key?: string;
 }
 
@@ -95,13 +100,8 @@ function round3(n: number): number {
 }
 
 /**
- * The two scores behind a fused hybrid result, rounded like `score` itself.
- *
- * The RRF value a consumer sees is only comparable inside one result set, so a
- * client that runs several queries and pools the results has nothing to rank on
- * (issue #45). These are: the cosine (0-1) and the normalised keyword
- * relevance. `null` means that leg did not find the item — which is not the
- * same fact as a score of zero, so zero is preserved.
+ * Round available search scores and preserve zero. A missing score is null.
+ * Read `source` to see which engines found the item.
  */
 export function componentScores(r: {
   semanticScore: number | null;

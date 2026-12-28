@@ -64,7 +64,9 @@ of the vector cache.
 | Search window and reader text selection | `searchService.searchQueries` | Select semantic, keyword or hybrid mode, apply weights, combine queries, exclude the source and group passages |
 | Similar Documents window | `searchService.findSimilar` | Resolve a local ID and score the indexed source against other items |
 | REST and MCP | `http-tools.ts` → `searchQueries` or `findSimilarByIdentity` | Validate input, resolve scope, map scores and links to the existing wire format |
-| JavaScript | `api.search`, `api.findSimilar`, `api.searchQueries` | Preserve semantic search options, including `candidateFilter`, and expose the same query combinations as the dialog |
+| JavaScript | `api.search` | Embed text or reuse `queryEmbedding`. Apply `candidateFilter` to eligible passages before scoring and ranking papers or passages. |
+| JavaScript | `api.findSimilar`, `api.findSimilarByIdentity` | Compare stored vectors, excluding the source and `excludeItemIds`. Always rank papers. Neither method invokes `candidateFilter`. |
+| JavaScript | `api.searchQueries` | Use the dialog’s modes, preferences and multi-query combinations. |
 | Selection, collection, library, reader prompt, JavaScript and resume | `indexingEngine` with `bulk` or `backfill` | Select eligible items and report progress, pause and cancellation |
 | Notifications, missing model coverage and repair | `indexingEngine` with `auto`, `model` or `repair` | Use the same checkpoints and write rules with operation-specific selection and extraction |
 
@@ -73,6 +75,16 @@ semantic `SearchEngine` that scores similar documents. Keyword-only queries
 can start without loading a model. A dialog can reuse its last displayed
 results only while its query, settings, model and index generation still match.
 HTTP callers retain their own result limit and response schema.
+
+The dialog invalidates the previous request as soon as the active inputs change.
+It waits 500 ms after typing. Explicit searches and reader selections skip the
+delay. While the service is busy, the dialog keeps only the newest replacement.
+It checks the request again after the search and after table rendering before
+updating history, status or collection actions.
+
+Use the pair `(libraryKey, itemKey)` across profiles. `itemPk` belongs to one
+index. Numeric Zotero IDs belong to one profile. See the [JavaScript API](API.md)
+for option defaults and the fields returned by each method.
 
 `src/core/search-scope.ts` resolves a collection to its library before either
 branch runs. An incompatible library filter yields no results. Unscoped native
@@ -315,7 +327,7 @@ RRF is a technique for combining ranked lists from different search systems with
 |------|---------|----------------|
 | 🔗 | Found by BOTH | High confidence - matches semantically AND by keywords |
 | 🧠 | Semantic only | Conceptually related but may use different terminology |
-| 🔤 | Keyword only | Exact match but not indexed for semantic search |
+| 🔤 | Keyword only | Retrieved by Zotero search. An indexed passage can still supply an excerpt and a score. |
 
 ### The Similarity Threshold
 
@@ -347,7 +359,7 @@ It is deliberately **not** applied to the fused result set, which means a keywor
 
 Measured on a 15,000-item library with the threshold at the user's 70%: `RCIS 2025` in hybrid mode returned **0 results**, while the same query at 0.3 returned 10, including the article whose note contains the string. Ordinary semantic queries were unaffected either way.
 
-The back-fill introduced in 1.21.0 (issue #44) is still there, and keyword-only hits still arrive with a score and a citable chunk. What changed in 1.22.0 is that the score is **reported, not enforced**: it tells the reader how semantically related the hit also happens to be, and nothing is filtered on it.
+For a keyword-only hybrid hit, `scoreItems` can add a passage and its cosine using the active model’s stored vectors. This leaves `source` and the ranking unchanged. Without a usable vector, `semanticScore` stays `null`.
 
 ### Which Chunk Represents a Keyword Hit
 
@@ -618,10 +630,10 @@ This ensures that if *any* part of a paper matches your query, the paper ranks h
 
 The scoring loop deliberately works on vectors only: the in-memory embedding cache (`getAllCached()`) holds vectors plus light metadata (item identity, chunk index, page/paragraph, section), **not** chunk text. Keeping `chunk_text` out of the cache avoids hundreds of MB of RAM on large libraries.
 
-The matched passage is fetched lazily, only for the rows the user will actually see:
+Text search fetches excerpts after ranking. Similar-document searches report the winning passage index and skip this text lookup.
 
 ```
-    1. Score all chunks → MaxSim per item → sort by similarity
+    1. Score eligible passages → optional MaxSim per item → sort by similarity
     2. slice(0, topK)                ← typically 20-50 rows
     3. populateChunkText(topResults) ← batch-fetch chunk_text for the
                                         matchedChunkIndex of each visible row
@@ -686,8 +698,8 @@ ZotSeek implements a **parent-child retrieval pattern** that supports two granul
 
 #### By Location Mode
 
-- **Aggregation**: None - returns every matching chunk
-- **Results**: Multiple results per paper (one per matching paragraph)
+- A single query ranks matching passages individually up to the result limit. Several can belong to one paper.
+- Multiple queries combine matches by paper.
 - Each row uses its own page and paragraph when available. The ≈ symbol marks an estimate or an older page without a PDF key.
 - **Use case**: Finding specific passages, evidence linking
 
