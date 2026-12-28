@@ -6,7 +6,7 @@ Use English for changes and pull requests. See the [engineering rules](AGENTS.md
 
 Start a short branch from the latest `develop`. Use `fix/`, `feature/`, `refactor/`, `perf/` or `docs/` with a descriptive name. Keep related code, tests and documentation together.
 
-Open a pull request to `develop`. Describe the change and why it matters in one or two sentences. Link an issue when useful. Mention manual checks or gaps only when they add information beyond CI.
+Open a pull request to `develop`. Follow the [short PR guidelines](AGENTS.md#git-flow). Mention any manual checks or gaps that matter for review.
 
 Both `develop` and `main` require a pull request and a merge commit. After merging, delete a temporary branch only when its tip is included in the target and no open PR still needs it. Keep all `release/*` branches and published tags.
 
