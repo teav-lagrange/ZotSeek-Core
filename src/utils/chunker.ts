@@ -28,7 +28,8 @@ export interface Chunk {
   noteKey?: string;
 
   // Passage-level location (Phase 2: evidence linking)
-  pageNumber?: number;        // 1-based estimated page number
+  attachmentKey?: string;     // Only for pages read directly from this PDF
+  pageNumber?: number;        // 1-based, estimated without an attachment key
   paragraphIndex?: number;    // 0-based paragraph index within the chunk's source
   startChar?: number;         // Character offset in source fulltext
   endChar?: number;           // End character offset in source fulltext
@@ -660,8 +661,6 @@ export function chunkDocumentEx(
     type: 'summary',
     tokenCount: estimateTokens(summaryText),
     // Summary has no fulltext location (comes from item metadata, not PDF)
-    pageNumber: 1,  // Abstracts are typically on page 1
-    paragraphIndex: 0,
     startChar: undefined,  // No fulltext offset for metadata-sourced chunks
     endChar: undefined,
   });
@@ -1053,8 +1052,6 @@ export function chunkDocumentWithPagesEx(
     text: summaryText,
     type: 'summary',
     tokenCount: estimateTokens(summaryText),
-    pageNumber: 1,  // Abstracts are typically on page 1
-    paragraphIndex: 0,
   });
 
   // For abstract mode, we're done
@@ -1232,7 +1229,7 @@ export function chunkDocumentWithPagesEx(
   // Enforce character limit as safety net (token estimates can undercount for dense text)
   const enforced = enforceCharLimitEx(chunks, opts.maxChars, opts.maxChunks);
 
-  // pagesIndexed: count distinct pages reflected in surviving chunks (excluding summary on p.1)
+  // pagesIndexed: count distinct pages reflected in surviving chunks
   const distinctPages = new Set<number>();
   for (const c of enforced.chunks) {
     if (c.type !== 'summary' && c.pageNumber != null) distinctPages.add(c.pageNumber);

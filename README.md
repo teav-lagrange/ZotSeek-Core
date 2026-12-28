@@ -40,7 +40,7 @@ Find similar papers by **meaning**, not just keywords. Search offline with the b
 - ⚡ **Fast Once Loaded** - The index stays in memory, so only the first search after starting Zotero has to read it ([measured figures](#performance))
 - 📑 **Section-Aware** - See where each match came from (Abstract, Methods, Results, or one of your notes)
 - 📄 **Matched-Passage Preview** - Hover a result to read the exact passage that matched, with query terms highlighted
-- 📍 **Passage-Level Location** - Jump to exact page & paragraph in Full Document mode
+- 📍 **Passage locations** — Open a matched PDF page when its source is known.
 - ✅ **Multi-Select in Results** - Select multiple search results, right-click to add to collections
 - 📁 **Save Results as Collection** - One click saves the full result set into a new Zotero collection so you can revisit the list later without re-running the search
 - 🧩 **Selectable Embedding Models** - Choose from 4 curated local models, including multilingual options; non-bundled models download once from Hugging Face to your machine
@@ -53,7 +53,7 @@ Find similar papers by **meaning**, not just keywords. Search offline with the b
 - ⏸️ **Pause & Cancel** - Pause or cancel long-running indexing operations at any time
 - 💾 **Crash-Resilient** - Checkpoint saving every 10 items, **auto-resume on next startup** if a bulk run was interrupted, worker recovery on sleep/wake, skips problematic chunks automatically
 - 🔌 **Plugin API** - Other Zotero plugins can [call ZotSeek's search programmatically](docs/API.md)
-- 🌐 **REST API** - Other plugins and scripts can also call ZotSeek over HTTP on Zotero's local server (`/zotseek/search`, `/zotseek/similar`, `/zotseek/stats`): hybrid search with passage text, page numbers and links that open the PDF at the matched page, without depending on ZotSeek's internals ([docs](docs/MCP.md#rest-api))
+- 🌐 **REST API** — Search, find similar papers and check index status on Zotero’s local server. Results can include passages and [source links](docs/MCP.md).
 - ⚙️ **Configurable** - Customize via Zotero Settings → ZotSeek (also accessible from search dialog)
 - 🌐 **Localized** - UI available in English and Chinese (zh-CN)
 
@@ -135,7 +135,7 @@ When you use "Index Current Collection" or "Update Entire Library":
 For each paper:
   1. Extract title + abstract (Abstract mode)
      — OR —
-     Extract PDF text page-by-page with exact page numbers (Full Document mode)
+     Read PDF pages when available, otherwise use cached text (Full Document mode)
   2. Split into paragraphs, skip reference-list entries
   3. Send to local AI model (nomic-embed-text-v1.5)
   4. Model outputs 768 numbers per chunk (the "embedding")
@@ -199,12 +199,11 @@ The **Source** column shows where the match came from:
 | Content | Generic (sections not detected) |
 | Note | A note attached to the item, when note indexing is on |
 
-A note has no page, so a Note result leaves the Location column empty and opens the note
-itself rather than jumping into the PDF.
+Notes have no page. Activating a note selects it if its key still identifies a child of the paper. Otherwise ZotSeek selects the paper.
 
 ### Matched-Passage Preview
 
-Hover any result row to see a tooltip with the exact passage that matched your query, along with its location (page & paragraph), section type, and match score. This lets you judge whether a result is relevant without opening the paper. In **Keyword** and **Hybrid** searches the query terms are highlighted inside the passage, and the preview is centered on the first match so the relevant text is always in view. (Pure semantic search has no literal terms to highlight, so the passage is shown without highlighting.)
+Hover any result row to see a tooltip with the exact passage that matched your query, along with its section, score and location when available. This lets you judge whether a result is relevant without opening the paper. In **Keyword** and **Hybrid** searches the query terms are highlighted inside the passage, and the preview is centered on the first match so the relevant text is always in view. (Pure semantic search has no literal terms to highlight, so the passage is shown without highlighting.)
 
 ### Result Granularity (Full Document Mode)
 
@@ -213,9 +212,9 @@ When using **Full Document** indexing mode, you can toggle between two result vi
 | Mode | Results | Best For |
 |------|---------|----------|
 | **By Section** (default) | 1 result per paper, best matching section, with the location of that match | Overview of matching papers |
-| **By Location** | Every matching paragraph with exact page & paragraph | Finding specific passages |
+| **By Location** | Individual matching passages with available locations | Finding specific passages |
 
-**By Section** - Aggregates all chunks per paper and shows the highest-scoring match. The **Location** column shows where that best match was found (page & paragraph), so you get one diverse result per paper without losing the exact location:
+**By Section** shows the best match for each paper and its location when available.
 
 ![By Section Mode](docs/images/search-dialog-by-section-hover.png)
 
@@ -223,7 +222,9 @@ When using **Full Document** indexing mode, you can toggle between two result vi
 
 ![By Location Mode](docs/images/search-dialog-by-location.png)
 
-In **By Location** mode, clicking a result opens the PDF to the exact page where the match was found.
+**Double-click a result or press Enter** in either view. A passage read from a PDF opens on the recorded page of that file, even if the paper has several PDFs. An annotation opens in its own attachment.
+
+A location marked **≈** is an estimate or a page from an older index without a recorded PDF key. Estimates, summaries and missing sources take you to the paper. To restore page links for older Full Document entries, run **Verify and Repair Index** with the files available locally.
 
 ### Multi-Query Search
 
@@ -285,13 +286,9 @@ This scope controls **Update Index** and background indexing. Semantic search us
 
 ### How Full Document Mode Works
 
-For papers with PDFs, the chunker:
-1. Extracts text page-by-page with exact page numbers
-2. Splits each page into paragraphs
-3. Prepends title to each chunk for context
-4. **Automatically filters out References/Bibliography sections**
+ZotSeek uses the first PDF with readable page text. It records the file’s key and physical page numbers, splits the text into passages, adds the paper’s title for context and filters out reference lists.
 
-When searching, if *any* chunk matches your query, the paper ranks highly (MaxSim aggregation in "By Section" mode).
+If individual pages are unavailable, ZotSeek uses cached text and estimates locations for that item. It never uses an estimate to open a PDF. In **By Section** mode the highest-scoring passage determines the paper’s semantic score.
 
 ### References Filtering
 
@@ -364,6 +361,7 @@ Enable **"Also index child notes"** in Settings to make the text of notes attach
 
 | What it repairs | Where it came from |
 |-----------------|--------------------|
+| Missing PDF links for older passages | Earlier indexes stored page numbers without the source PDF key |
 | Passages missing from an item | A passage that failed to embed was skipped, but the item was still recorded as fully indexed, so no later run tried it again (#53) |
 | Note results that open the parent item instead of the note | Notes indexed before 1.22.0 carry no link to the note they came from (#52) |
 | Body text skipped, reference lists kept | Full Document indexing before 1.23.0 (#68, see [References Filtering](#references-filtering)) |
@@ -580,11 +578,11 @@ Where:
 
 ## Use with AI Agents (MCP)
 
-ZotSeek can let **Claude Code** and other MCP clients search your library semantically, so an agent can find relevant papers and cite them with links that open straight to the right page in Zotero. Each result carries `zotero://` deep links: one opens the item, one opens its PDF at the exact page that matched your query.
+MCP clients such as **Claude Code** can search the library and link to a paper in Zotero. When the source is known, results can also link to a specific PDF page or annotation. See [result links](docs/MCP.md).
 
 **What this enables** — real workflows from a thesis-writing session:
 
-- *"Find me a citable definition of human-AI collaboration"* → the agent searches the library, proposes three candidate papers with the matched passages, and links each one so it opens in Zotero at the relevant page.
+- *"Find me a citable definition of human-AI collaboration"* → the agent proposes three papers with matching passages and offers the available source links.
 - Mark claims in a draft with `[citation needed]` → the agent hunts your library for sources that actually support each claim and flags the ones nothing supports.
 - *"A reviewer says these statements are too strong — what evidence do I have?"* → the agent cross-checks the argument against what you have actually collected, paper by paper.
 

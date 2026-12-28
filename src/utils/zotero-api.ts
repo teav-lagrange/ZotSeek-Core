@@ -5,6 +5,7 @@
  * Reference: https://windingwind.github.io/doc-for-zotero-plugin-dev/main/item-operations.html
  */
 
+import { DOCUMENT_TEXT_SOURCES } from '../core/index-integrity';
 import type { TextSourceType } from '../core/text-source-type';
 import { waitForLibraryItems } from './library-items';
 import { itemDate, itemTitle } from './item-metadata';
@@ -20,7 +21,6 @@ export interface ZoteroItem {
   setField(field: string, value: string): void;
   getCreators(): ZoteroCreator[];
   getCreatorJSON(index: number): { firstName: string; lastName: string; creatorType: string };
-  getBestAttachment(): Promise<ZoteroAttachment | null>;
   getAttachments(): number[];  // Returns attachment IDs
   getNotes(): number[];        // Returns note IDs
   isRegularItem(): boolean;
@@ -57,6 +57,54 @@ export interface ZoteroCollection {
 
 import { Logger } from './logger';
 const logger = new Logger('ZoteroAPI');
+
+interface ResultLocation {
+  itemKey: string;
+  textSource?: TextSourceType;
+  pageNumber?: number;
+  attachmentKey?: string;
+  annotationKey?: string;
+  noteKey?: string;
+}
+
+type ResultTarget =
+  | { kind: 'note'; id: number }
+  | { kind: 'pdf'; id: number; attachmentKey: string; pageNumber: number }
+  | { kind: 'annotation'; id: number; attachmentKey: string; pageNumber?: number; annotationKey: string };
+
+/** Shared by the reader and both HTTP transports. Never guess a source from
+ * the parent's preferred attachment or from a page estimate. */
+export function resolveResultTarget(itemId: number, result: ResultLocation): ResultTarget | null {
+  try {
+    const parent = Zotero.Items.get(itemId);
+    if (!parent || parent.deleted || parent.key !== result.itemKey) return null;
+    const child = (key: string | undefined, parentId: number) => {
+      if (!key || !/^[A-Z0-9]{8}$/.test(key)) return null;
+      const item = Zotero.Items.getByLibraryAndKey(parent.libraryID, key);
+      return item && !item.deleted && item.libraryID === parent.libraryID && item.parentID === parentId
+        ? item : null;
+    };
+    if (result.textSource === 'note') {
+      const note = child(result.noteKey, itemId);
+      return note?.isNote() ? { kind: 'note', id: note.id } : null;
+    }
+    const attachment = child(result.attachmentKey, itemId);
+    if (!attachment) return null;
+    const { pageNumber } = result;
+    if (result.textSource === 'annotation') {
+      const annotation = child(result.annotationKey, attachment.id);
+      if (!annotation?.isAnnotation()) return null;
+      return { kind: 'annotation', id: attachment.id, attachmentKey: attachment.key,
+        annotationKey: annotation.key, pageNumber };
+    }
+    if (!DOCUMENT_TEXT_SOURCES.has(result.textSource ?? '') || !attachment.isPDFAttachment() ||
+        !pageNumber || !Number.isSafeInteger(pageNumber) || pageNumber < 1) return null;
+    return { kind: 'pdf', id: attachment.id, attachmentKey: attachment.key, pageNumber };
+  } catch (error) {
+    logger.debug('Cannot resolve passage location', error);
+    return null;
+  }
+}
 
 /**
  * Wrapper for Zotero API access
@@ -188,57 +236,60 @@ export class ZoteroAPI {
     }
   }
 
-  /**
-   * Get full text content for an item using attachment.attachmentText
-   * Reference: https://windingwind.github.io/doc-for-zotero-plugin-dev/main/item-operations.html
-   */
-  async getFullText(itemId: number): Promise<string | null> {
+  private attachmentIds(itemId: number): number[] {
     try {
       const item = this.getItem(itemId);
-      if (!item || !item.isRegularItem()) return null;
-
-      const attachmentIDs = item.getAttachments();
-      const fulltext: string[] = [];
-
-      for (const id of attachmentIDs) {
-        const attachment = Zotero.Items.get(id) as ZoteroAttachment;
-        if (attachment.isPDFAttachment() || attachment.isSnapshotAttachment()) {
-          try {
-            const text = await attachment.attachmentText;
-            if (text) fulltext.push(text);
-          } catch (e) {
-            // Some attachments may not have text
-          }
-        }
-      }
-
-      return fulltext.join('\n\n') || null;
+      return item?.isRegularItem() ? item.getAttachments() : [];
     } catch (error) {
-      logger.debug(`Failed to get full text for item ${itemId}: ${error}`);
-      return null;
+      logger.debug('Cannot list attachments for item ' + itemId, error);
+      return [];
     }
   }
 
-  /**
-   * Get full text content page by page using PDFWorker
-   * Returns array of {pageNumber, text} for each page
-   */
-  async getFullTextByPage(itemId: number): Promise<Array<{ pageNumber: number; text: string }> | null> {
+  /** Cached text can combine several files. Only a single PDF can supply
+   * a page count for estimation. None of these offsets is a reader target. */
+  async getFullText(itemId: number): Promise<{ text: string; singlePdfId?: number } | null> {
+    const parts: string[] = [];
+    let singlePdfId: number | undefined;
+    for (const id of this.attachmentIds(itemId)) {
+      try {
+        const attachment = Zotero.Items.get(id) as ZoteroAttachment;
+        const pdf = attachment?.isPDFAttachment();
+        if (!pdf && !attachment?.isSnapshotAttachment()) continue;
+        const text = await attachment.attachmentText;
+        if (!text?.trim()) continue;
+        singlePdfId = !parts.length && pdf ? id : undefined;
+        parts.push(text);
+      } catch (error) {
+        logger.debug('Cannot read cached text for attachment ' + id, error);
+      }
+    }
+    return parts.length ? { text: parts.join('\n\n'), singlePdfId } : null;
+  }
+
+  async getPageCount(attachmentId: number): Promise<number | undefined> {
     try {
-      const item = this.getItem(itemId);
-      if (!item || !item.isRegularItem()) return null;
+      const total = (await Zotero.Fulltext.getPages(attachmentId))?.total;
+      return Number.isSafeInteger(total) && total > 0 ? total : undefined;
+    } catch (error) {
+      logger.debug('Cannot read page count for attachment ' + attachmentId, error);
+      return undefined;
+    }
+  }
 
-      const attachmentIDs = item.getAttachments();
-
-      for (const id of attachmentIDs) {
+  /** Return the first PDF with readable text, preserving physical page numbers. */
+  async getFullTextByPage(itemId: number): Promise<{
+    attachmentKey: string;
+    totalPages: number;
+    pages: Array<{ pageNumber: number; text: string }>;
+  } | null> {
+    for (const id of this.attachmentIds(itemId)) {
+      try {
         const attachment = Zotero.Items.get(id);
         if (!attachment || !attachment.isPDFAttachment()) continue;
 
-        // Get total pages first
-        const pageInfo = await Zotero.Fulltext.getPages(id);
-        if (!pageInfo || pageInfo.total <= 0) continue;
-
-        const totalPages = pageInfo.total;
+        const totalPages = await this.getPageCount(id);
+        if (!totalPages) continue;
         const pages: Array<{ pageNumber: number; text: string }> = [];
 
         logger.debug(`Extracting ${totalPages} pages for item ${itemId}`);
@@ -248,7 +299,7 @@ export class ZoteroAPI {
         for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
           try {
             const pageResult = await Zotero.PDFWorker.getFullText(id, [pageIndex], false, null);
-            if (pageResult && pageResult.text) {
+            if (pageResult?.text?.trim()) {
               pages.push({
                 pageNumber: pageIndex + 1,  // 1-based page number
                 text: pageResult.text
@@ -262,15 +313,13 @@ export class ZoteroAPI {
 
         if (pages.length > 0) {
           logger.debug(`Extracted ${pages.length} pages for item ${itemId}`);
-          return pages;
+          return { attachmentKey: attachment.key, totalPages, pages };
         }
+      } catch (error) {
+        logger.debug('Cannot read PDF attachment ' + id, error);
       }
-
-      return null;
-    } catch (error) {
-      logger.debug(`Failed to get page-by-page text for item ${itemId}: ${error}`);
-      return null;
     }
+    return null;
   }
 
   /**
@@ -289,7 +338,7 @@ export class ZoteroAPI {
     }
 
     // Try full text from attachments
-    const fullText = await this.getFullText(item.id);
+    const fullText = (await this.getFullText(item.id))?.text;
     if (fullText && fullText.length > 100) {
       // Use first 500 words of full text
       const words = fullText.split(/\s+/).slice(0, 500);
@@ -372,135 +421,15 @@ export class ZoteroAPI {
     }
   }
 
-  /**
-   * Get total page count for an item's PDF attachment
-   * Uses Zotero.Fulltext.getPages() for accurate page counts
-   */
-  async getPageCount(itemId: number): Promise<number | null> {
-    try {
-      const item = this.getItem(itemId);
-      if (!item || !item.isRegularItem()) return null;
-
-      const attachmentIDs = item.getAttachments();
-      for (const id of attachmentIDs) {
-        const attachment = Zotero.Items.get(id);
-        if (attachment && attachment.isPDFAttachment()) {
-          // Use Zotero's Fulltext API to get page count
-          const pages = await Zotero.Fulltext.getPages(id);
-          if (pages && pages.total > 0) {
-            logger.debug(`Item ${itemId}: ${pages.total} pages (${pages.indexedPages} indexed)`);
-            return pages.total;
-          }
-        }
-      }
-      return null;
-    } catch (error) {
-      logger.debug(`Failed to get page count for item ${itemId}: ${error}`);
-      return null;
-    }
-  }
-
-  /**
-   * Find exact page number for a text snippet using PDFWorker
-   * Searches each page until the snippet is found
-   *
-   * @param itemId - The parent item ID
-   * @param snippet - Text snippet to search for (first ~100 chars of chunk)
-   * @returns The 1-based page number, or null if not found
-   */
-  async findExactPage(itemId: number, snippet: string): Promise<number | null> {
-    try {
-      const item = this.getItem(itemId);
-      if (!item || !item.isRegularItem()) return null;
-
-      const attachmentIDs = item.getAttachments();
-      for (const id of attachmentIDs) {
-        const attachment = Zotero.Items.get(id);
-        if (!attachment || !attachment.isPDFAttachment()) continue;
-
-        // Get total pages first
-        const pageInfo = await Zotero.Fulltext.getPages(id);
-        if (!pageInfo || pageInfo.total <= 0) continue;
-
-        const totalPages = pageInfo.total;
-
-        // Normalize snippet for matching (remove extra whitespace, lowercase)
-        const normalizedSnippet = snippet
-          .toLowerCase()
-          .replace(/\s+/g, ' ')
-          .trim()
-          .substring(0, 100); // Use first 100 chars for matching
-
-        logger.debug(`Searching for snippet in ${totalPages} pages: "${normalizedSnippet.substring(0, 50)}..."`);
-
-        // Search each page using PDFWorker with specific page indices
-        for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
-          try {
-            // Get text for this specific page (0-indexed array)
-            const pageResult = await Zotero.PDFWorker.getFullText(id, [pageIndex], false, null);
-
-            if (pageResult && pageResult.text) {
-              const normalizedPageText = pageResult.text
-                .toLowerCase()
-                .replace(/\s+/g, ' ');
-
-              if (normalizedPageText.includes(normalizedSnippet)) {
-                logger.debug(`Found snippet on page ${pageIndex + 1}`);
-                return pageIndex + 1; // Return 1-based page number
-              }
-            }
-          } catch (pageError) {
-            logger.debug(`Error extracting page ${pageIndex}: ${pageError}`);
-          }
-        }
-
-        logger.debug(`Snippet not found in any page`);
-        return null;
-      }
-      return null;
-    } catch (error) {
-      logger.debug(`Failed to find exact page for item ${itemId}: ${error}`);
-      return null;
-    }
-  }
-
-  /**
-   * Open PDF attachment for an item
-   */
-  async openPDF(itemId: number): Promise<void> {
-    try {
-      const item = this.getItem(itemId);
-      if (!item) return;
-
-      const attachment = await item.getBestAttachment();
-      if (!attachment) return;
-
-      await Zotero.Reader.open(attachment.id);
-    } catch (error) {
-      logger.debug(`Failed to open PDF for item ${itemId}: ${error}`);
-    }
-  }
-
-  /**
-   * Open PDF to a specific page
-   * @param itemId - The parent item ID
-   * @param pageNumber - 1-based page number to navigate to
-   */
-  async openPDFToPage(itemId: number, pageNumber: number): Promise<void> {
-    try {
-      const item = this.getItem(itemId);
-      if (!item) return;
-
-      const attachment = await item.getBestAttachment();
-      if (!attachment) return;
-
-      // Convert 1-based page to 0-based pageIndex
-      const location = { pageIndex: pageNumber - 1 };
-
-      logger.debug(`Opening PDF for item ${itemId} to page ${pageNumber}`);
-      await Zotero.Reader.open(attachment.id, location);
-    } catch (error) {
-      logger.debug(`Failed to open PDF to page for item ${itemId}: ${error}`);
+  /** Select the library row first, then open only the verified passage. */
+  async openResult(itemId: number, result: ResultLocation): Promise<void> {
+    const target = resolveResultTarget(itemId, result);
+    await this.selectItem(target?.kind === 'note' ? target.id : itemId);
+    if (target && target.kind !== 'note') {
+      const location = target.kind === 'annotation'
+        ? { annotationID: target.annotationKey }
+        : { pageIndex: target.pageNumber - 1 };
+      await Zotero.Reader.open(target.id, location);
     }
   }
 

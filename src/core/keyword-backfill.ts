@@ -27,6 +27,7 @@ export interface ScorableChunk {
   pageNumber?: number;
   paragraphIndex?: number;
   noteKey?: string;
+  attachmentKey?: string;
 }
 
 /** The winning chunk for one item, with everything needed to cite it. */
@@ -44,6 +45,7 @@ export interface ChunkMatch {
   pageNumber?: number;
   paragraphIndex?: number;
   noteKey?: string;
+  attachmentKey?: string;
 }
 
 export interface ChunkChoiceOptions {
@@ -117,6 +119,7 @@ export function bestChunkPerItem(
     if (chunk.pageNumber !== undefined) match.pageNumber = chunk.pageNumber;
     if (chunk.paragraphIndex !== undefined) match.paragraphIndex = chunk.paragraphIndex;
     if (chunk.noteKey !== undefined) match.noteKey = chunk.noteKey;
+    if (chunk.attachmentKey !== undefined) match.attachmentKey = chunk.attachmentKey;
     best.set(itemId, match);
   }
 

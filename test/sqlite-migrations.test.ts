@@ -73,7 +73,7 @@ function checkBackup(file: string) {
   }
 }
 
-test('an empty index starts at v10 without reading or changing obsolete tables in the host database', async t => {
+test('an empty index starts at v11 without reading or changing obsolete tables in the host database', async t => {
   const { db, store, reopen, file } = fixture(t, sql => {
     assert.doesNotMatch(sql, /zs_embeddings|zs_metadata|main\.sqlite_master/i);
   });
@@ -84,7 +84,7 @@ test('an empty index starts at v10 without reading or changing obsolete tables i
   await store.init();
   for (const firstOpen of [true, false]) {
     const current = firstOpen ? store : await reopen();
-    assert.equal(await current.getMetadata('schema_version'), 10);
+    assert.equal(await current.getMetadata('schema_version'), 11);
     assert.deepEqual(await current.getAll(), []);
     assert.deepEqual(indexes(db), expectedIndexes);
   }
@@ -113,7 +113,7 @@ for (const version of [5, 6]) {
   });
 }
 
-test('v7 passages, locations and item status survive migration to v10 and a restart', async t => {
+test('v7 passages, locations and item status survive migration to v11 and a restart', async t => {
   const { db, file, store, reopen } = fixture(t);
   seedV7(db);
   await store.init();
@@ -136,7 +136,7 @@ test('v7 passages, locations and item status survive migration to v10 and a rest
     assert.deepEqual(Object.values(db.prepare(
       'SELECT was_truncated, pages_indexed, pages_total FROM zotseek.item_models').all()[0]), [1, 4, 6]);
     assert.equal(await current.getMetadata('indexingMode'), 'full');
-    assert.equal(await current.getMetadata('schema_version'), 10);
+    assert.equal(await current.getMetadata('schema_version'), 11);
     assert.deepEqual(indexes(db), expectedIndexes);
   }
 });
@@ -163,7 +163,7 @@ test('v7 identity migration survives an FTS5 merge after each insert', async t =
 });
 
 for (const marker of ['8', '10']) {
-  test('direct v8 startup backs up the real schema and restores both indexes before v10 (marker ' + marker + ')', async t => {
+  test('direct v8 startup backs up the real schema and restores both indexes before v11 (marker ' + marker + ')', async t => {
     let v9Indexes: string[][] = [];
     const { db, file, store, reopen } = fixture(t, (sql, conn) => {
       if (/VALUES \('schema_version', '9'\)/.test(sql)) v9Indexes = indexes(conn);
@@ -186,7 +186,7 @@ for (const marker of ['8', '10']) {
     checkBackup(file);
     assert.deepEqual(v9Indexes, expectedIndexes);
     assert.deepEqual(indexes(db), expectedIndexes);
-    assert.equal(await store.getMetadata('schema_version'), 10);
+    assert.equal(await store.getMetadata('schema_version'), 11);
     assert.equal((await store.getAll())[0].chunkText, 'Passage');
     const again = await reopen();
     assert.deepEqual(indexes(db), expectedIndexes);
@@ -210,7 +210,7 @@ test('a failed backup leaves the source usable for the next migration attempt', 
   const next = await reopen();
   checkBackup(file);
   assert.equal((await next.getAll())[0].chunkText, 'Text');
-  assert.equal(await next.getMetadata('schema_version'), 10);
+  assert.equal(await next.getMetadata('schema_version'), 11);
 });
 
 test('a failed index creation rolls the migration back to v8 and can be retried', async t => {
@@ -230,7 +230,7 @@ test('a failed index creation rolls the migration back to v8 and can be retried'
   assert.equal(db.prepare('SELECT chunk_text FROM zotseek.chunks').all()[0].chunk_text, 'Text');
   assert.deepEqual(indexes(db), expectedIndexes);
   const next = await reopen();
-  assert.equal(await next.getMetadata('schema_version'), 10);
+  assert.equal(await next.getMetadata('schema_version'), 11);
   assert.deepEqual(indexes(db), expectedIndexes);
 });
 
@@ -249,5 +249,36 @@ test('restart resumes from v9 when the final schema upgrade fails', async t => {
   assert.deepEqual(indexes(db), expectedIndexes);
   const next = await reopen();
   assert.equal((await next.getAll())[0].chunkText, 'Text');
-  assert.equal(await next.getMetadata('schema_version'), 10);
+  assert.equal(await next.getMetadata('schema_version'), 11);
+});
+
+test('v10 retains unknown PDF locations and upgrades atomically on restart', async t => {
+  let interrupt = false;
+  const { db, file, store, reopen } = fixture(t, sql => {
+    if (interrupt && /ADD COLUMN attachment_key/.test(sql)) {
+      interrupt = false;
+      throw new Error('provenance migration interrupted');
+    }
+  });
+  seedV7(db);
+  await store.init();
+  db.exec(`ALTER TABLE zotseek.chunks DROP COLUMN attachment_key;
+    UPDATE zotseek.metadata SET value='10' WHERE key='schema_version'`);
+  interrupt = true;
+  await assert.rejects(reopen(), /provenance migration interrupted/);
+  const old = new sqlite.DatabaseSync(file);
+  try {
+    assert.equal(old.prepare("SELECT value FROM metadata WHERE key='schema_version'").all()[0].value, '10');
+    assert.ok(!old.prepare('PRAGMA table_info(chunks)').all().some(c => c.name === 'attachment_key'));
+  } finally {
+    old.close();
+  }
+  const upgraded = await reopen();
+  const [legacy] = await upgraded.getAll();
+  assert.equal(await upgraded.getMetadata('schema_version'), 11);
+  assert.deepEqual([legacy.chunkText, legacy.pageNumber, legacy.attachmentKey], ['Text', 4, undefined]);
+  await upgraded.put({ ...legacy, attachmentKey: 'BBBB3333' });
+  const restarted = await reopen();
+  assert.equal((await restarted.getAll())[0].attachmentKey, 'BBBB3333');
+  assert.equal((await restarted.getAllCached(undefined, 'm'))[0].attachmentKey, 'BBBB3333');
 });

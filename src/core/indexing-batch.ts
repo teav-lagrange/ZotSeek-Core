@@ -273,6 +273,7 @@ async function buildBatchWrite(
         pageNumber: chunk.pageNumber,
         paragraphIndex: chunk.paragraphIndex,
         noteKey: chunk.noteKey,
+        attachmentKey: chunk.attachmentKey,
         startChar: chunk.startChar,
         endChar: chunk.endChar,
         wasTruncated: e.wasTruncated,

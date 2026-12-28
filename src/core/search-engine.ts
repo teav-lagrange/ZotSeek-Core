@@ -79,6 +79,7 @@ export interface SearchResult {
   pageNumber?: number;         // 1-based page number of matched chunk
   paragraphIndex?: number;     // 0-based paragraph index within page
   noteKey?: string;            // Key of the child note the matched chunk came from
+  attachmentKey?: string;
 }
 
 /** Decides whether a passage competes in a search. */
@@ -132,6 +133,7 @@ interface ItemSimilarity {
   pageNumber?: number;
   paragraphIndex?: number;
   noteKey?: string;
+  attachmentKey?: string;
 }
 
 export class SearchEngine {
@@ -470,6 +472,7 @@ export class SearchEngine {
           pageNumber: chunk.pageNumber,
           paragraphIndex: chunk.paragraphIndex,
           noteKey: chunk.noteKey,
+          attachmentKey: chunk.attachmentKey,
         });
       }
     }
@@ -490,6 +493,7 @@ export class SearchEngine {
           pageNumber: item.pageNumber,
           paragraphIndex: item.paragraphIndex,
           noteKey: item.noteKey,
+          attachmentKey: item.attachmentKey,
         });
       }
     }
@@ -533,6 +537,7 @@ export class SearchEngine {
           pageNumber: chunk.pageNumber,
           paragraphIndex: chunk.paragraphIndex,
           noteKey: chunk.noteKey,
+          attachmentKey: chunk.attachmentKey,
         });
       }
     }

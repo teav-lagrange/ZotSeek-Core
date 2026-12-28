@@ -42,6 +42,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
     - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
     - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
     - [Note Identity (Schema v10)](#note-identity-schema-v10)
+    - [PDF Sources (Schema v11)](#pdf-sources-schema-v11)
 11. [Query Analysis](#query-analysis)
     - [Resolving Keyword Matches to Papers](#resolving-keyword-matches-to-papers)
     - [Keyword Scoring](#keyword-scoring)
@@ -93,8 +94,8 @@ changes received while busy, resolves the latest items by ID and drops deleted
 items before replay. `process()` handles batches of up to ten items. Each
 batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or
 generate vectors, check the active model and item identities, and commit
-through a single `putBatch()` call. Each insert binds up to 40 passages
-(480 parameters). All inserts and any replacements share one transaction.
+through a single `putBatch()` call. Each insert binds up to 36 passages
+(13 parameters each, within the 480-parameter budget). All inserts and any replacements share one transaction.
 Only a completed transaction advances
 the recorded item count. Repair reads the original extraction policy in
 `src/core/index-repair.ts`.
@@ -106,7 +107,7 @@ New summary and note chunks use free slots. A collision rolls back the batch.
 The store resolves each inserted item by its unique library and item keys so
 an unrelated full-text write on the same connection cannot change its identity.
 
-The index starts at schema v10 for an empty file. Upgrades start at v7 and
+The index starts at schema v11 for an empty file. Upgrades start at v7 and
 use the actual columns to determine the version. The v7 and v8 backups carry
 the source version. The v9 migration recreates both passage indexes in the
 same transaction as the table replacement. Earlier files require a new index.
@@ -648,7 +649,7 @@ ZotSeek implements a **parent-child retrieval pattern** that supports two granul
 │  INDEXING: Paragraph-level (child chunks)                           │
 │  ┌─────────────────────────────────────────────────────────────┐   │
 │  │ Paper A                                                      │   │
-│  │ ├── Chunk 0: Abstract (page 1, para 0)                      │   │
+│  │ ├── Chunk 0: Abstract (metadata only)                       │   │
 │  │ ├── Chunk 1: Intro paragraph 1 (page 2, para 0)             │   │
 │  │ ├── Chunk 2: Intro paragraph 2 (page 2, para 1)             │   │
 │  │ ├── Chunk 3: Methods paragraph 1 (page 3, para 0)           │   │
@@ -680,14 +681,14 @@ ZotSeek implements a **parent-child retrieval pattern** that supports two granul
 
 - **Aggregation**: MaxSim - returns highest similarity across all chunks
 - **Results**: 1 result per paper
-- **Display**: Shows which section matched (Abstract, Methods, Results) **and the location of that best-matching chunk** (page & paragraph). The MaxSim result already carries the best chunk's `pageNumber`/`paragraphIndex`, so the Location column is populated here too — one diverse result per paper without losing the exact location. Falls back to "—" for keyword-only matches or abstract-only indexing.
+- The Location column uses the best passage’s location. A dash means no page is available.
 - **Use case**: Overview of matching papers
 
 #### By Location Mode
 
 - **Aggregation**: None - returns every matching chunk
 - **Results**: Multiple results per paper (one per matching paragraph)
-- **Display**: Shows exact page & paragraph number
+- Each row uses its own page and paragraph when available. The ≈ symbol marks an estimate or an older page without a PDF key.
 - **Use case**: Finding specific passages, evidence linking
 
 #### Technical Implementation
@@ -827,7 +828,7 @@ The notes share a separate per-item budget. `chunkNotesEx()` splits each passage
 
 Note chunks carry **no location data**. `pageNumber`, `paragraphIndex`, `startChar` and `endChar` are cleared by `chunkNoteText()`: the shared splitter estimates a page number from character offset, which is meaningful for PDF text and fiction for a note (it would climb one "page" per ~3000 characters of note text). Those fields are persisted and consumed — the Location column in the results table, opening a hit at a page in the PDF reader, and the MCP payload — so a note hit shows an empty Location and never opens the PDF at a page.
 
-What a note chunk carries instead is `noteKey`, the child note's stable 8-char Zotero key, stored in `chunks.note_key` (schema v10). Activating a note result resolves that key against the parent item's library and selects the **note**, which Zotero shows in the right-hand pane, instead of leaving the user to work out which note matched. A key that no longer resolves — the note was deleted or merged since indexing — falls back to selecting the parent item.
+A note chunk can carry the child note’s stable eight-character `noteKey`. Activating the row selects that note only while it belongs to the indexed paper in the same library. If the key is absent or stale, ZotSeek selects the paper.
 
 `noteHtmlToText()` strips `<script>`/`<style>` blocks and `<img>` tags entirely — every embedding model ZotSeek ships is text-only, so an image contributes nothing, but the text around it is preserved. Entities (`&amp;`, `&lt;`, ...) are unescaped only after tags are stripped, so an escaped `&lt;p&gt;` in a note's body is never mistaken for real markup.
 
@@ -890,7 +891,11 @@ The last row means a failed re-index never leaves an item worse than it was befo
 
 ### Index Repair (Verify and Repair Index)
 
-Three problems shared one cause, that an indexed item is never looked at again unless its text changes: partial writes from before the rule above (#53), note chunks written before schema v10 with `note_key IS NULL` (#52), and items chunked before the references fix (#68). One pass covers all three, because the content hash is computed from the chunk texts and embedding reuse matches stored chunk text exactly: re-extracting an item and comparing it with what is stored finds every case, and rewriting it re-embeds only chunk text that is new.
+The repair pass checks for partial writes (#53), missing note links (#52),
+outdated reference filtering (#68) and missing or changed PDF locations.
+The item hash includes the text, PDF key and physical page when known.
+Embedding reuse compares text alone, so restoring a source link can reuse
+the existing vector.
 
 ```
 runIndexRepair(context, invalidate)          (src/core/index-repair.ts)
@@ -1341,7 +1346,7 @@ For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If a
 ZotSeek stores embeddings in a separate SQLite database (`zotseek.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
 
 - **`items`** — one row per indexed paper, keyed by an internal autoincrement `item_pk`, with its stable identity (`library_key`, `item_key`) and metadata (title, abstract).
-- **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and, for note chunks, the key of the note the chunk came from (`note_key`).
+- **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and optional source keys (`note_key` or `attachment_key`).
 - **`item_models`** — one row per (item, model), holding that pairing's indexing status: timestamp, content hash, and truncation/coverage fields (`was_truncated`, `pages_indexed`, `pages_total`).
 
 The indexing status lives on `item_models` rather than `items` because it is inherently per-model; see [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9) below.
@@ -1379,7 +1384,26 @@ The **key** is stored rather than the note's local `Zotero.Item.id`, for the sam
 
 An existing column was deliberately not reused. `bbox` is TEXT and unused for note chunks, but it is documented as PDF bounding-box coordinates, and overloading it would mislead the next reader.
 
-**Migration v9 → v10:** `ALTER TABLE chunks ADD COLUMN note_key TEXT`, and nothing else. No backup file and no back-fill: appending a nullable column rewrites no rows, so there is nothing to lose, and existing rows keeping `NULL` is correct — they are either not note chunks at all, or note chunks written before the column existed, which open their parent item until the item is re-indexed. Like every other migration here, it detects its own done-ness with `PRAGMA table_info(chunks)` rather than by reading the stored `schema_version`, which `createTables()` bumps unconditionally.
+### PDF Sources (Schema v11)
+
+`chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
+Full Document extraction uses the first PDF with readable page text. Empty pages
+keep their place in the numbering. A summary has no page. When page extraction
+fails, the fallback estimates positions from text offsets and the current item’s
+page count, if known. Its passages have no PDF key.
+
+The writer, cache and search results keep each page with its source. A change of
+PDF key or physical page changes the item hash. Unchanged text can reuse its
+embedding. Abstract-mode updates preserve the stored document and its locations.
+
+The dialog, REST and MCP resolve the attachment in the paper’s library and check
+the parent before offering a reader target. A missing or stale key leaves the
+paper as the target. An annotation uses its own attachment and annotation keys.
+
+Migration appends any missing `note_key` and `attachment_key` columns and records
+the version in one transaction. Existing rows keep null for unknown sources.
+**Verify and Repair Index** can recover PDF keys by reading local pages again
+for the active model.
 
 ---
 
