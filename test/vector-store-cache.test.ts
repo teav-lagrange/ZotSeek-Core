@@ -349,22 +349,3 @@ test('passage text comes from the active model, or from the one asked for', asyn
     assert.equal(await text(other), otherText);
   }
 });
-
-test('there are paper passages only once the model has one that is neither a note nor an orphan', async () => {
-  const { store, zotero } = await openTestStore();
-  zotero.Prefs.set('zotseek.embeddingModel', NOMIC);
-  assert.equal(await store.hasPaperPassages(), false);
-
-  await store.put(paper('NOTES001', { modelId: NOMIC, textSource: 'note', noteKey: 'NOTE0001' }));
-  assert.equal(await store.hasPaperPassages(), false);
-
-  await store.put(paper('ORPHAN01', { modelId: NOMIC, libraryKey: 'orphan', textSource: 'content' }));
-  assert.equal(await store.hasPaperPassages(), false);
-
-  await store.put(paper('AAAA1111', { modelId: NOMIC, textSource: 'content' }));
-  assert.equal(await store.hasPaperPassages(), true);
-  assert.equal(await store.hasPaperPassages(BGE), false);
-  zotero.Prefs.set('zotseek.embeddingModel', BGE);
-  assert.equal(await store.hasPaperPassages(), false);
-  assert.equal(await store.hasPaperPassages(NOMIC), true);
-});

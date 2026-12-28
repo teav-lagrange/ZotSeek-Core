@@ -2613,21 +2613,6 @@ export class VectorStoreSQLite {
   }
 
   /**
-   * Whether the model (the active one by default) has any passage of a paper to
-   * search: notes and orphaned items do not count. Asks the database, so it
-   * never waits for the cache to load.
-   */
-  async hasPaperPassages(modelId?: string): Promise<boolean> {
-    await this.ensureInit();
-    const found = await Zotero.DB.valueQueryAsync(
-      `SELECT 1 FROM ${DB_NAME}.chunks c JOIN ${DB_NAME}.items i ON i.item_pk = c.item_pk
-        WHERE c.model_id = ? AND c.text_source != 'note' AND i.library_key != 'orphan' LIMIT 1`,
-      [modelId || getActiveModelId()]
-    );
-    return Boolean(found);
-  }
-
-  /**
    * Get all embeddings from memory, reading them from the database when the
    * index has changed since they were last read. An index that cannot be read
    * gives none, and is read again on the next call.
