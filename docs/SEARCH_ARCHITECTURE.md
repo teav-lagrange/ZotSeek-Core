@@ -84,6 +84,19 @@ Only a completed transaction advances
 the recorded item count. Repair reads the original extraction policy in
 `src/core/index-repair.ts`.
 
+The bulk and automatic controllers in `src/ui/` translate engine events into
+progress messages. `src/core/indexing-resume.ts` validates the saved scope and
+resolves it against the current library before prompting. Resumed rebuilds
+select missing items without clearing the index again. A notes backfill uses
+the original library IDs. Repair markers apply only to the active model.
+
+`src/core/index-cleanup-observer.ts` captures the identity of a deleted or
+trashed item before the host can forget it. The engine drains deferred
+deletions before replaying automatic changes, including when a writer fails.
+Leaving a group invalidates local IDs and preserves its embeddings. An
+explicit orphan purge removes chunks, model coverage and item rows in one
+transaction for the reserved `orphan` library key.
+
 Normal indexing and searches share the existing embedding pipeline and
 SQLite store. Maintenance operations, including switching models and
 compacting the database, wait for active queries to finish before admitting

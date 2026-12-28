@@ -12,7 +12,7 @@ declare const Zotero: any;
 
 type Logger = { info(...args: any[]): void; warn(...args: any[]): void };
 type Batch = { number: number; total: number; start: number; items: any[] };
-type Options = {
+export type IndexingOptions = {
   onStart?(batch: Batch): void;
   onExtract?(batch: Batch, progress: ExtractionProgress): void;
   onEmbedding?(batch: Batch, total: number): void;
@@ -182,7 +182,7 @@ export class IndexingEngine {
    */
   async process(
     store: IVectorStore, logger: Logger, items: any[], modelId: string,
-    options: Options, invalidate: (ids: number[]) => void,
+    options: IndexingOptions, invalidate: (ids: number[]) => void,
   ) {
     if (!this.active) throw new Error('Indexing requires an active writer');
     const checkpoint = async () => {

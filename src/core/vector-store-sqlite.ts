@@ -2876,16 +2876,16 @@ export class VectorStoreSQLite {
   async getMetadata(key: string): Promise<any> {
     await this.ensureInit();
 
-    const rows = await Zotero.DB.queryAsync(`
+    // Read the single scalar directly. On Zotero 11, rows[0].value can be
+    // undefined even when the metadata row contains a non-empty string.
+    const value = await Zotero.DB.valueQueryAsync(`
       SELECT value FROM ${DB_NAME}.metadata WHERE key = ?
     `, [key]);
-
-    if (!rows || rows.length === 0) return undefined;
-
+    if (value === false || value == null) return undefined;
     try {
-      return JSON.parse(rows[0].value);
+      return JSON.parse(value);
     } catch {
-      return rows[0].value;
+      return value;
     }
   }
 

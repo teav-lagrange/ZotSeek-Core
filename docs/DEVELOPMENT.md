@@ -305,7 +305,8 @@ The bootstrap lifecycle hooks (from [Plugin Lifecycle docs](https://windingwind.
 ```
 zotseek/
 ├── src/                      # TypeScript source code
-│   ├── index.ts              # Main entry point
+│   ├── index.ts              # Plugin hooks, public API and service wiring
+│   ├── plugin-lifecycle.ts   # Startup, idle hook and shutdown
 │   ├── core/                 # Core functionality
 │   │   ├── embedding-pipeline.ts
 │   │   ├── search-service.ts     # Shared search entry points
@@ -314,9 +315,20 @@ zotseek/
 │   │   ├── indexing-batch.ts     # Embedding and atomic replacement
 │   │   ├── indexing-targets.ts   # Eligibility and overwrite guards
 │   │   ├── index-repair.ts       # Repair-specific extraction
+│   │   ├── indexing-resume.ts    # Validate and resolve pending scopes
+│   │   ├── index-cleanup-observer.ts
+│   │   ├── index-statistics.ts    # Statistics shown in preferences
+│   │   ├── storage-types.ts
+│   │   ├── text-source-type.ts
 │   │   ├── storage-factory.ts
 │   │   ├── text-extractor.ts
 │   │   └── vector-store-sqlite.ts
+│   ├── ui/
+│   │   ├── preferences.ts          # Pane coordinator
+│   │   ├── bulk-index-controller.ts
+│   │   ├── auto-index-controller.ts
+│   │   ├── result-rows.ts          # Formatting and sorting
+│   │   └── results-table.ts        # Shared virtualized table
 │   ├── server/               # Local MCP + REST endpoints (opt-in)
 │   │   ├── http-tools.ts     # Shared read-only tool layer
 │   │   ├── mcp-endpoint.ts   # MCP (JSON-RPC 2.0) endpoint
@@ -363,115 +375,37 @@ Index commands and notifications ─────→ indexingEngine ┘
 
 ### 1. Entry Point (`src/index.ts`)
 
-The main file that:
-- Gets the Zotero object via helper function
-- Attaches plugin to `Zotero` global
-- Provides hooks for bootstrap.js
+The plugin attaches `Zotero.ZotSeek` and exposes hooks to `bootstrap.js`.
+`src/index.ts` wires the host API, store, window handlers and commands together.
+`src/plugin-lifecycle.ts` sequences startup and shutdown. It starts the
+automatic indexer before offering to resume interrupted work. The one-time
+repair offer follows that check and skips models with a pending run.
 
-```typescript
-// Declare globals from bootstrap context
-declare const _globalThis: any;
-declare const Zotero: any;
-declare const ChromeUtils: any;
+- Keep window-specific registration in `PerWindowUI`. The two search windows
+  share `results-table.ts` and the pure formatting and sorting rules in
+  `result-rows.ts`.
+- Use `getStats()` on the plugin for the formatted preferences summary.
+  `api.getStats()` provides the raw store counters. These two interfaces
+  serve different callers.
+- Use `npm test -- indexing-resume` for scope validation, model changes,
+  backfill, deduplication and interrupted startup. The statistics tests
+  exercise metadata reads against an in-memory SQLite database.
 
-// Helper to get Zotero object (handles IIFE scope issues)
-function getZotero(): any {
-  if (typeof _globalThis !== 'undefined' && _globalThis.Zotero) {
-    return _globalThis.Zotero;
-  }
-  if (typeof Zotero !== 'undefined') {
-    return Zotero;
-  }
-  // Zotero 8 fallback
-  try {
-    const { Zotero: Z } = ChromeUtils.importESModule(
-      'chrome://zotero/content/zotero.mjs'
-    );
-    return Z;
-  } catch (e) {
-    return null;
-  }
-}
+### 2. Vector store (`src/core/vector-store-sqlite.ts`)
 
-class ZotSeekPlugin {
-  // Hooks for bootstrap.js to call
-  public hooks = {
-    onStartup: () => this.onStartup(),
-    onShutdown: () => this.onShutdown(),
-    onMainWindowLoad: (win: Window) => this.onMainWindowLoad(win),
-    onMainWindowUnload: (win: Window) => this.onMainWindowUnload(win),
-  };
+Use `getVectorStore()` and `IVectorStore` from `storage-factory.ts`.
+Only the factory imports the concrete store in production. Import shared
+records from `storage-types.ts` and source labels from `text-source-type.ts`
+with `import type`. This keeps extraction, cache and search modules independent
+of the SQLite implementation.
 
-  async onStartup() {
-    const Z = getZotero();
-    await Z.uiReadyPromise;
-    // Register UI here (window is already open)
-    const win = Z.getMainWindow();
-    if (win) this.registerContextMenu(win);
-  }
-
-  onShutdown() { /* cleanup */ }
-  onMainWindowLoad(win: Window) { /* optional */ }
-  onMainWindowUnload(win: Window) { /* cleanup UI */ }
-}
-
-// Create instance and attach to Zotero global
-const addon = new ZotSeekPlugin();
-const Z = getZotero();
-if (Z) Z.ZotSeek = addon;
-```
-
-### 2. Vector Store (`src/core/vector-store-sqlite.ts`)
-
-Manages persistent storage of embeddings using **SQLite** (IndexedDB is not available in Zotero's privileged context):
-
-```typescript
-interface PaperEmbedding {
-  itemId: number;           // Zotero item ID
-  chunkIndex: number;       // 0 = summary, 1+ = fulltext chunks
-  itemKey: string;          // Zotero item key
-  libraryId: number;
-  title: string;
-  embedding: number[];      // 768-dimensional vector (nomic-embed-v1.5)
-  modelId: string;          // Which model generated this
-  contentHash: string;      // Detect content changes
-}
-```
-
-**SQLite Benefits:**
-- **O(1) lookups** - Indexed by itemId, instant retrieval
-- **Lower memory** - Loads on demand with smart caching
-- **Atomic updates** - Single row INSERT/UPDATE
-- **In-memory caching** - Pre-normalized Float32Arrays for 4-5x faster searches
-- **Uses Zotero's main database** - Tables with `ss_` prefix, no separate files
-
-**Implementation details:**
-```typescript
-// Tables are created directly in Zotero's main database with ss_ prefix
-await Zotero.DB.queryAsync(`
-  CREATE TABLE IF NOT EXISTS ss_embeddings (
-    item_id INTEGER NOT NULL,
-    chunk_index INTEGER NOT NULL DEFAULT 0,
-    item_key TEXT NOT NULL,
-    library_id INTEGER NOT NULL,
-    title TEXT NOT NULL,
-    abstract TEXT,
-    text_source TEXT NOT NULL,
-    embedding TEXT NOT NULL,  -- JSON string of 384 floats
-    model_id TEXT NOT NULL,
-    indexed_at TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    PRIMARY KEY (item_id, chunk_index)
-  )
-`);
-
-// Indexed for fast lookups
-await Zotero.DB.queryAsync(`
-  CREATE INDEX IF NOT EXISTS ss_idx_library_id ON ss_embeddings(library_id)
-`);
-```
-
-**Note:** We store embeddings as JSON strings (`TEXT`) instead of binary blobs because Zotero's SQLite bindings don't handle ArrayBuffer well.
+The store attaches `zotseek.sqlite` to Zotero's database connection. Resolve
+local item IDs to stable library and item keys before persisting a reference.
+A single item can have passages and coverage for several models. Maintenance
+must keep `items`, `item_models` and `chunks` consistent. Use the indexing
+engine for disruptive operations and the store for transactions. See
+[Shared search and indexing](SEARCH_ARCHITECTURE.md#shared-search-and-indexing)
+for the write and cache rules.
 
 ### 3. Embedding Pipeline (`src/core/embedding-pipeline.ts`)
 
@@ -3291,28 +3225,26 @@ Use `VirtualizedTableHelper` from zotero-plugin-toolkit for native tables with v
 
 See `src/ui/search-dialog-vtable.ts` for complete implementation.
 
-### 20. Preference Panes: Clean Architecture
+### 20. Preference panes
 
-Use hooks pattern instead of inline JavaScript in XHTML:
+`content/preferences-pane.js` listens for load and unload events on the
+document in the capture phase. It forwards events for the ZotSeek pane to
+`hooks.onPrefsEvent`. Keep inline scripts and event attributes out of XHTML.
 
-```
-preferences.xhtml → onload event → index.ts hooks → preferences.ts (logic)
-```
+`src/ui/preferences.ts` initializes the pane and releases its listeners on
+unload. Keep preference keys stable and use the pane's `PreferenceEvents`
+for controls and the host search field.
 
-```xml
-<vbox onload="Zotero.MyPlugin?.hooks.onPrefsEvent('load', {window})"
-      onunload="Zotero.MyPlugin?.hooks.onPrefsEvent('unload', {window})">
-  <!-- Declarative UI only, no inline JS -->
-</vbox>
-```
+| File under `src/ui/` | Responsibility |
+| --- | --- |
+| `preferences-events.ts` | Listener cleanup and settings search |
+| `index-preferences.ts` | Indexing mode, search settings, delays and availability of controls |
+| `model-preferences.ts` | Model downloads, selection, coverage and removal |
+| `server-preferences.ts` | Local server discovery and validation before adding a model |
+| `maintenance-preferences.ts` | Statistics, mode mismatch and maintenance commands |
 
-**Key principles:**
-1. Keep XHTML purely declarative
-2. Route events through plugin hooks
-3. Handle all logic in TypeScript modules
-4. Use `Zotero.Prefs.get/set('key', true)` (second param avoids prefix doubling)
-
-See `src/ui/preferences.ts` for complete implementation.
+Run `npm test -- preferences` to check preference keys, repeated pane loads,
+the mismatch warning and stale server responses.
 
 🔗 [Zotero 7 Preferences docs](https://www.zotero.org/support/dev/zotero_7_for_developers#preferences)
 

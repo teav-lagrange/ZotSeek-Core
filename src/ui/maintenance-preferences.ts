@@ -19,11 +19,21 @@ function showStat(doc: Document, id: string, value: string | null): void {
   }
 }
 
+// Preserve the English labels in getStats() and localize both sides of the comparison here.
+function displayMode(mode: string): string {
+  switch (mode) {
+    case 'Abstract Only':
+    case 'abstract': return getString('pref-abstractOnly');
+    case 'Full Paper':
+    case 'full': return getString('pref-fullPaper');
+    default: return mode;
+  }
+}
+
 function showModeWarning(doc: Document, indexed: string | null, count: number, mode: string): void {
   const warning = doc.getElementById('zotseek-indexmode-warning');
   if (!warning) return;
-  const current = mode === 'abstract' ? getString('pref-abstractOnly')
-    : mode === 'full' ? getString('pref-fullPaper') : mode;
+  const current = displayMode(mode);
   warning.style.display = 'none';
   if (!indexed || count <= 0 || indexed === current) return;
   warning.style.display = 'block';
@@ -134,8 +144,9 @@ export class MaintenancePreferences {
       setText('zotseek-stat-lastindexed-line', getString('pref-lastIndexedLine', { date: stats.lastIndexed }));
 
       showStat(doc, 'zotseek-stat-duration', stats.lastIndexDuration);
-      showStat(doc, 'zotseek-stat-indexedmode', stats.indexedWithMode);
-      showModeWarning(doc, stats.indexedWithMode, stats.indexedPapers,
+      const indexedMode = stats.indexedWithMode ? displayMode(stats.indexedWithMode) : null;
+      showStat(doc, 'zotseek-stat-indexedmode', indexedMode);
+      showModeWarning(doc, indexedMode, stats.indexedPapers,
         Z.Prefs.get('zotseek.indexingMode', true) || 'abstract');
 
       this.logger.debug('Stats loaded successfully');

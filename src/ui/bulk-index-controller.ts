@@ -1,0 +1,212 @@
+import { indexingEngine, type IndexingOptions } from '../core/indexing-engine';
+import { rememberScope, clearPendingScope, type BulkScope } from '../core/indexing-resume';
+import { formatDuration } from '../core/index-statistics';
+import { getActiveModelId } from '../core/model-registry';
+import type { IVectorStore } from '../core/storage-factory';
+import { getIndexingMode, type IndexingMode } from '../utils/chunker';
+import { getString } from '../utils/locale';
+import { StableProgressWindow, showQuickNotification } from '../utils/stable-progress';
+import { getZotero } from '../utils/zotero-helper';
+import type { IndexingContext, IndexingResult } from './indexing-context';
+
+interface BulkContext extends IndexingContext {
+  alert(message: string): void;
+}
+
+const tick = 'chrome://zotero/skin/tick.png';
+
+function progressOptions(
+  progressWindow: StableProgressWindow, count: number, kind: 'bulk' | 'backfill',
+  mode: IndexingMode, checkpoint: () => Promise<void>,
+): IndexingOptions {
+  return {
+    kind, mode, checkpoint,
+    onStart: batch => progressWindow.setHeadline(getString('indexing-batchExtracting', {
+      current: batch.number, total: batch.total,
+    })),
+    onExtract: (batch, progress) => {
+      if (progressWindow.isCancelled()) throw new Error('Cancelled by user');
+      if (progress.status === 'error') {
+        progressWindow.addLine(getString('indexing-extractionFailed', { count: 1, items: progress.currentTitle }));
+        return;
+      }
+      progressWindow.updateProgressWithETA(
+        `Batch ${batch.number}/${batch.total}: ${progress.currentTitle}`,
+        batch.start + progress.current, count
+      );
+    },
+    onEmbedding: batch => progressWindow.setHeadline(getString('indexing-batchEmbedding', {
+      current: batch.number, total: batch.total,
+    })),
+    onProgress: (batch, processed, total) => progressWindow.updateProgressWithETA(
+      getString('indexing-batchEmbeddingChunks', { current: batch.number, total: batch.total }),
+      batch.start + Math.floor((processed / Math.max(total, 1)) * batch.items.length),
+      count
+    ),
+    onSaving: (batch, embedded) => {
+      if (embedded.failedChunks) {
+        progressWindow.addLine(getString('indexing-chunksFailed', {
+          count: embedded.failedChunks, items: [...embedded.failedItems].join(', '),
+        }));
+      }
+      progressWindow.setHeadline(getString('indexing-batchSaving', { current: batch.number, total: batch.total }));
+    },
+    onCommit: (batch, write) => progressWindow.addCheckpointLine(getString('indexing-checkpoint', {
+      current: batch.number, total: batch.total, items: write.recordedItemIds.length, chunks: write.embeddings.length,
+    })),
+  };
+}
+
+function showSummary(
+  progressWindow: StableProgressWindow, logger: BulkContext['logger'], result: IndexingResult,
+  indexingMode: IndexingMode, skippedAlreadyIndexed: number, indexDurationMs: number,
+): void {
+  const {
+    recorded: totalItemsIndexed, chunks: totalChunksIndexed, skipped: totalItemsSkipped,
+    guarded: totalItemsGuarded, truncated: truncatedTitles, failedTitles,
+  } = result;
+  const totalItemsFailed = failedTitles.length;
+  const totalItemsTruncated = truncatedTitles.length;
+  // Calculate stats for display
+  const avgChunksPerItem = totalItemsIndexed > 0
+    ? Math.round((totalChunksIndexed / totalItemsIndexed) * 10) / 10
+    : 0;
+
+  // Format duration for display
+  const durationFormatted = formatDuration(indexDurationMs);
+
+  // Show completion
+  progressWindow.setHeadline(getString('indexing-complete'));
+  progressWindow.addLine(getString('indexing-completeMode', { mode: indexingMode }), tick);
+  if (skippedAlreadyIndexed > 0) {
+    progressWindow.addLine(getString('indexing-completePrevious', { count: skippedAlreadyIndexed }), tick);
+  }
+  progressWindow.addLine(getString('indexing-completeNew', { count: totalItemsIndexed }), tick);
+  progressWindow.addLine(getString('indexing-completeChunks', { count: totalChunksIndexed }), tick);
+  progressWindow.addLine(getString('indexing-completeAvg', { avg: avgChunksPerItem }), tick);
+  progressWindow.addLine(getString('indexing-completeDuration', { duration: durationFormatted }), tick);
+
+  if (totalItemsSkipped > 0) {
+    progressWindow.addLine(getString('indexing-completeNoContent', { count: totalItemsSkipped }));
+  }
+
+  if (totalItemsGuarded > 0) {
+    progressWindow.addLine(getString('indexing-completeUnchanged', { count: totalItemsGuarded }));
+  }
+
+  if (totalItemsFailed > 0) {
+    progressWindow.addLine(
+      getString('indexing-completeFailed', { count: totalItemsFailed }),
+      'chrome://zotero/skin/cross.png'
+    );
+    // Repeat to the debug log so the list survives the auto-close
+    logger.warn(
+      `Indexing summary: ${totalItemsFailed} items could not be extracted. ` +
+      `Affected (first 5): ${failedTitles.slice(0, 5).join(' | ')}`
+    );
+  }
+
+  if (totalItemsTruncated > 0) {
+    // Show a prominent warning so users notice partial indexing
+    progressWindow.addLine(
+      getString('indexing-completeTruncated', { count: totalItemsTruncated }),
+      'chrome://zotero/skin/cross.png'
+    );
+    // Repeat to debug log so the warning survives the auto-close
+    logger.warn(
+      `Indexing summary: ${totalItemsTruncated} of ${totalItemsIndexed} items hit the Max Chunks per Paper limit. ` +
+      `Affected (first 5): ${truncatedTitles.slice(0, 5).join(' | ')}`
+    );
+  }
+
+  progressWindow.complete(getString('indexing-completeSuccess'), true);
+}
+
+async function selectItems(
+  store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild',
+  progressWindow: StableProgressWindow, logger: BulkContext['logger'],
+) {
+  progressWindow.setHeadline(getString('indexing-checking'));
+  const { targets: itemsToIndex, excluded: skippedExcluded } = await indexingEngine.select(store, items, kind);
+  if (skippedExcluded > 0) {
+    logger.info(`Skipped ${skippedExcluded} items with exclusion tag`);
+    progressWindow.addLine(getString('indexing-skippedExcluded', { count: skippedExcluded }), tick);
+  }
+  const skippedAlreadyIndexed = items.length - itemsToIndex.length - skippedExcluded;
+  if (skippedAlreadyIndexed > 0) {
+    logger.info(`Skipped ${skippedAlreadyIndexed} already-indexed items`);
+    progressWindow.addLine(getString('indexing-skippedIndexed', { count: skippedAlreadyIndexed }), tick);
+  }
+  return { itemsToIndex, skippedAlreadyIndexed };
+}
+
+async function processBulk(
+  ctx: BulkContext, progressWindow: StableProgressWindow, items: any[],
+  modelId: string, kind: 'bulk' | 'backfill', rebuild: boolean, start: number,
+): Promise<void> {
+  const { logger } = ctx;
+  const checkpoint = async () => {
+    await progressWindow.waitIfPaused();
+    if (progressWindow.isCancelled()) throw new Error('Cancelled by user');
+  };
+  progressWindow.updateProgress(getString('indexing-initStorage'), null);
+  const store = await ctx.ready();
+  const mode = getIndexingMode(getZotero());
+  logger.info(`Indexing mode: ${mode}`);
+  progressWindow.addLine(getString('indexing-mode', { mode }));
+  const { itemsToIndex, skippedAlreadyIndexed } = await selectItems(
+    store, items, rebuild ? 'rebuild' : kind, progressWindow, logger,
+  );
+  if (itemsToIndex.length === 0) {
+    progressWindow.setHeadline(getString('indexing-allIndexed'));
+    progressWindow.addLine(getString('indexing-allInIndex', { count: items.length }), tick);
+    progressWindow.complete(getString('indexing-nothingToIndex'), true);
+    return;
+  }
+
+  progressWindow.updateProgress(getString('indexing-loadingModel'), null);
+  await indexingEngine.prepareBulk(store, modelId, checkpoint, rebuild);
+  if (rebuild) {
+    progressWindow.addLine(getString('indexing-existingCleared'), tick);
+  }
+  progressWindow.addLine(getString('indexing-modelLoaded'), tick);
+
+  const options = progressOptions(progressWindow, itemsToIndex.length, kind, mode, checkpoint);
+  const result = await indexingEngine.process(store, logger, itemsToIndex, modelId, options, ctx.invalidate);
+  await store.setMetadata('indexingMode', mode);
+  const elapsed = Date.now() - start;
+  await store.setMetadata('lastIndexDurationMs', String(elapsed));
+  logger.info(`Indexing completed in ${elapsed}ms`);
+  showSummary(progressWindow, logger, result, mode, skippedAlreadyIndexed, elapsed);
+}
+
+/** Run under the engine's writer lock. Only interrupted jobs retain a resume marker. */
+export async function runBulkIndex(
+  ctx: BulkContext, items: any[], scope: BulkScope | undefined, rebuild: boolean,
+): Promise<void> {
+  const { logger } = ctx;
+  const modelId = getActiveModelId();
+  const kind = scope?.type === 'notes-backfill' ? 'backfill' : 'bulk';
+  rememberScope(scope, items.length, logger);
+  const start = Date.now();
+  const progressWindow = new StableProgressWindow({
+    title: getString('indexing-title'),
+    cancelCallback: () => logger.info('Indexing cancelled by user'),
+  });
+  try {
+    await processBulk(ctx, progressWindow, items, modelId, kind, rebuild, start);
+    if (scope) clearPendingScope();
+  } catch (error: any) {
+    if (progressWindow.isCancelled()) {
+      logger.info('Indexing cancelled by user');
+      showQuickNotification(getString('indexing-cancelled'), 'default', 3000);
+      if (scope) clearPendingScope();
+      return;
+    }
+    logger.error(`Indexing failed: ${error}`);
+    const message = getString('indexing-failed', { error: error?.message || String(error) });
+    progressWindow.error(message, false);
+    setTimeout(() => progressWindow.close(), 10000);
+    ctx.alert(message);
+  }
+}

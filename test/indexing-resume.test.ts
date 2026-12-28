@@ -1,0 +1,120 @@
+import { installZoteroStub } from './helpers/zotero-stub';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkAndOfferResume, rememberScope, type BulkScope } from '../src/core/indexing-resume';
+import { PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from '../src/core/indexing-engine';
+import { getActiveModelId } from '../src/core/model-registry';
+import type { IVectorStore } from '../src/core/storage-factory';
+
+function fixture() {
+  const z = installZoteroStub();
+  z.Libraries = { userLibraryID: 1, get: () => ({ libraryType: 'user' }) };
+  z.Collections = { getAsync: async () => ({ name: 'Selected' }) };
+  const indexed = new Set<string>();
+  const calls: string[] = [];
+  const item = {
+    id: 8, key: 'ABCD1234', libraryID: 1, isRegularItem: () => true,
+    getNotes: () => [14], getTags: () => [], isAttachment: () => false, isNote: () => false,
+  };
+  const list = (name: string): any[] => {
+    calls.push(name);
+    return [item, item, { isRegularItem: () => false }];
+  };
+  const ctx: Parameters<typeof checkAndOfferResume>[0] = {
+    ready: async () => {
+      calls.push('ready');
+      return { getIndexedKeys: async () => indexed, countIndexedItems: async () => 1 } as unknown as IVectorStore;
+    },
+    api: {
+      getLibraryItems: async id => list('library' + id),
+      getAllLibraryItems: async () => list('all'),
+      getCollectionItems: async (id, library) => list(`collection${library}/${id}`),
+    },
+    backfill: () => ({
+      hasExcludeTag: () => false,
+      identityOf: () => ({ libraryKey: 'user', itemKey: item.key }),
+      isIndexed: async () => true,
+      getNote: async () => ({ deleted: false }),
+    }),
+    confirm() { calls.push('prompt'); return true; },
+    repair: async model => { calls.push('repair:' + model); },
+    index: async (items, scope) => {
+      assert.deepEqual(items, [item]);
+      assert.deepEqual(scope, JSON.parse(z.prefs.get(PENDING_INDEX_SCOPE) as string));
+      calls.push('index');
+    },
+    logger: { info() {}, debug() {} },
+  };
+  const resume = async (value: string | BulkScope) => {
+    z.prefs.set(PENDING_INDEX_SCOPE, typeof value === 'string' ? value : JSON.stringify(value));
+    await checkAndOfferResume(ctx);
+  };
+  return { ctx, calls, indexed, resume, pending: () => z.prefs.get(PENDING_INDEX_SCOPE) };
+}
+
+test('invalid markers and a repair for a different model never open storage or prompt', async () => {
+  const f = fixture();
+  for (const raw of ['{', 'null', '[]', '{}', '{"type":"other"}', '{"type":"library","libraryId":-1}',
+    '{"type":"collection"}', '{"type":"collections","collections":[null]}',
+    '{"type":"notes-backfill","libraryIds":["1"]}', '{"type":"repair","modelId":"old"}']) {
+    await f.resume(raw);
+    assert.equal(f.pending(), undefined);
+  }
+  assert.deepEqual(f.calls, []);
+});
+
+test('each resumed scope retains its original identities and only passes unique pending items', async () => {
+  const one = { libraryId: 1, collectionId: 4 };
+  const scopes: Array<[BulkScope, string[]]> = [
+    [{ type: 'library', libraryId: 1 }, ['library1']],
+    [{ type: 'all-libraries' }, ['all']],
+    [{ type: 'collection', ...one }, ['collection1/4']],
+    [{ type: 'collections', collections: [one, { libraryId: 9, collectionId: 5 }] },
+      ['collection1/4', 'collection9/5']],
+    [{ type: 'notes-backfill', libraryIds: [1, 9] }, ['library1', 'library9']],
+  ];
+  for (const [scope, reads] of scopes) {
+    const f = fixture();
+    if (scope.type === 'notes-backfill') f.indexed.add('user|ABCD1234');
+    await f.resume(scope);
+    assert.deepEqual(f.calls, ['ready', ...reads, 'prompt', 'index']);
+  }
+});
+
+test('completed work and a declined prompt clear their marker without indexing', async () => {
+  const f = fixture();
+  f.indexed.add('user|ABCD1234');
+  await f.resume({ type: 'all-libraries' });
+  assert.deepEqual(f.calls, ['ready', 'all']);
+  assert.equal(f.pending(), undefined);
+  f.indexed.clear();
+  f.ctx.confirm = () => false;
+  await f.resume({ type: 'all-libraries' });
+  assert.equal(f.pending(), undefined);
+  assert.ok(!f.calls.includes('index'));
+});
+
+test('repair resumes only for its active model', async () => {
+  const f = fixture();
+  const modelId = getActiveModelId();
+  await f.resume({ type: 'repair', modelId });
+  assert.deepEqual(f.calls, ['ready', 'prompt', 'repair:' + modelId]);
+});
+
+test('an unavailable store preserves the scope for a later startup', async () => {
+  const f = fixture();
+  f.ctx.ready = async () => { throw new Error('unavailable'); };
+  await assert.rejects(() => f.resume({ type: 'all-libraries' }), /unavailable/);
+  assert.ok(f.pending());
+  assert.deepEqual(f.calls, []);
+});
+
+test('only large scoped runs persist a marker', () => {
+  const f = fixture();
+  const scope: BulkScope = { type: 'all-libraries' };
+  rememberScope(undefined, RESUME_THRESHOLD, f.ctx.logger);
+  rememberScope(scope, RESUME_THRESHOLD - 1, f.ctx.logger);
+  assert.equal(f.pending(), undefined);
+  rememberScope(scope, RESUME_THRESHOLD, f.ctx.logger);
+  assert.equal(f.pending(), JSON.stringify(scope));
+});

@@ -65,6 +65,10 @@ test('mismatch warning requires an indexed item and a different mode', async () 
   await maintenance.loadStatsAndCheckMismatch();
   assert.equal(elements['indexmode-warning'].style.display, 'block');
   assert.equal(elements['warning-current-mode'].textContent, getString('pref-fullPaper'));
+  stats.indexedWithMode = 'Full Paper';
+  await maintenance.loadStatsAndCheckMismatch();
+  assert.equal(elements['indexmode-warning'].style.display, 'none');
+  stats.indexedWithMode = 'Abstract Only';
   stats.indexedPapers = 0;
   await maintenance.loadStatsAndCheckMismatch();
   assert.equal(elements['indexmode-warning'].style.display, 'none');
