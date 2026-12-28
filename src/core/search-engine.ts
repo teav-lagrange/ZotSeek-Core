@@ -15,6 +15,7 @@ import { identityFromItem } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
 import { bestChunkPerItem, ChunkMatch, countMatchingTerms } from './keyword-backfill';
 import { trackSearch } from './search-activity';
+import { simdShortlist } from './similarity-simd';
 
 declare const Zotero: any;
 
@@ -151,6 +152,20 @@ export class SearchEngine {
     return trackSearch(() => this.searchInternal(query, options));
   }
 
+  private async shortlist(
+    sources: Float32Array[],
+    candidates: ReadonlyArray<{ itemPk: number; embedding: Float32Array }>,
+    options: typeof DEFAULT_OPTIONS,
+    similar = false,
+  ): Promise<Uint8Array | null> {
+    const enabled = Zotero.Prefs.get('zotseek.simd.enabled', true) !== false;
+    const keep = enabled ? await simdShortlist(sources, candidates, options, similar, async () => {
+      await Zotero.Promise.delay(0);
+    }) : null;
+    this.logger.debug(`Scoring ${similar ? 'similar' : 'query'}: ${keep ? 'SIMD + JS' : 'JS'} (${candidates.length} passages)`);
+    return keep;
+  }
+
   private async searchInternal(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
 
@@ -173,14 +188,17 @@ export class SearchEngine {
       embeddings = embeddings.filter(opts.candidateFilter);
     }
 
+    // The accelerator only rules out rows. Scores, ties and excerpts always
+    // use the same JavaScript calculation, including at the threshold.
+    const keep = await this.shortlist([queryFloat32], embeddings, opts);
     // Compute results: either all chunks or MaxSim aggregation
     let results: SearchResult[];
     if (opts.returnAllChunks) {
       // Return all matching chunks (for location/paragraph-level results)
-      results = this.computeAllChunkResultsFloat32(queryFloat32, embeddings, opts.minSimilarity);
+      results = this.computeAllChunkResultsFloat32(queryFloat32, embeddings, opts.minSimilarity, keep);
     } else {
       // Use MaxSim aggregation (one result per document with best chunk)
-      results = this.computeMaxSimResultsFloat32(queryFloat32, embeddings, opts.minSimilarity);
+      results = this.computeMaxSimResultsFloat32(queryFloat32, embeddings, opts.minSimilarity, keep);
     }
 
     // Sort by similarity (descending) and take top K
@@ -325,12 +343,16 @@ export class SearchEngine {
     // (which have no itemId) participate correctly.
     const itemResults = new Map<number, ItemSimilarity>();
 
-    for (const targetChunk of validEmbeddings) {
-      let maxSim = 0;
-      for (const sourceFloat32 of sourceFloat32Chunks) {
-        const sim = this.dotProductFloat32(sourceFloat32, targetChunk.embedding);
-        if (sim > maxSim) {
-          maxSim = sim;
+    const keep = await this.shortlist(sourceFloat32Chunks, validEmbeddings,
+      { ...opts, returnAllChunks: false }, true);
+    for (const [index, targetChunk] of validEmbeddings.entries()) {
+      // Retain first-seen document order even if its first chunk was pruned.
+      let maxSim = -Infinity;
+      if (!keep || keep[index]) {
+        maxSim = 0;
+        for (const sourceFloat32 of sourceFloat32Chunks) {
+          const sim = this.dotProductFloat32(sourceFloat32, targetChunk.embedding);
+          if (sim > maxSim) maxSim = sim;
         }
       }
 
@@ -542,17 +564,18 @@ export class SearchEngine {
       paragraphIndex?: number;
       noteKey?: string;
     }>,
-    minSimilarity: number
+    minSimilarity: number,
+    keep: Uint8Array | null,
   ): SearchResult[] {
     const itemResults = new Map<number, ItemSimilarity>();
 
-    for (const chunk of embeddings) {
+    for (const [index, chunk] of embeddings.entries()) {
       if (!chunk.embedding || chunk.embedding.length === 0) {
         continue;
       }
 
-      // Since both vectors are normalized, dot product = cosine similarity
-      const similarity = this.dotProductFloat32(queryEmbedding, chunk.embedding);
+      // Keep the first occurrence of each item in the map for stable ties.
+      const similarity = keep && !keep[index] ? -Infinity : this.dotProductFloat32(queryEmbedding, chunk.embedding);
 
       // MaxSim: keep only the highest similarity per item (keyed by itemPk)
       const existing = itemResults.get(chunk.itemPk);
@@ -618,16 +641,17 @@ export class SearchEngine {
       paragraphIndex?: number;
       noteKey?: string;
     }>,
-    minSimilarity: number
+    minSimilarity: number,
+    keep: Uint8Array | null,
   ): SearchResult[] {
     const results: SearchResult[] = [];
 
-    for (const chunk of embeddings) {
+    for (const [index, chunk] of embeddings.entries()) {
       if (!chunk.embedding || chunk.embedding.length === 0) {
         continue;
       }
 
-      // Since both vectors are normalized, dot product = cosine similarity
+      if (keep && !keep[index]) continue;
       const similarity = this.dotProductFloat32(queryEmbedding, chunk.embedding);
 
       if (similarity >= minSimilarity) {

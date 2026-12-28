@@ -322,6 +322,7 @@ class ZotSeekPlugin {
       // The GPU path also needs fp16 weights (onnx/model_fp16.onnx), which
       // are not bundled.
       'zotseek.webgpu.enabled': false,
+      'zotseek.simd.enabled': true, // Search scoring only. Unsupported runtimes use JavaScript.
     };
 
     for (const [key, defaultValue] of Object.entries(defaults)) {
