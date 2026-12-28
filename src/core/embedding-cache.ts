@@ -5,10 +5,9 @@
  * until something writes to the index. Nothing expires it: every write path has
  * to call invalidate(), or searches stay wrong until Zotero restarts.
  *
- * Several bundles read the index: the plugin, and each search dialog, which is
- * built on its own. Each has its own store and keeps its own rows, while the
- * writes happen in the plugin's. So the count of writes is a holder that all of
- * them share, and a copy is good only while that count has not moved.
+ * The main plugin owns the cache. Dialogs use its API. Concurrent requests
+ * share a pending load. The generation also invalidates cached dialog results
+ * and protects against overlapping plugin lifetimes during a reload.
  */
 
 import type { TextSourceType } from './vector-store-sqlite';

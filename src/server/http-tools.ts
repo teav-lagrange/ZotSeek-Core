@@ -88,26 +88,6 @@ function clampFloat(value: any, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, n));
 }
 
-/** The user's minimum-similarity preference, as the UI reads it. */
-function prefMinSimilarity(): number {
-  try {
-    const pct = Zotero.Prefs.get('zotseek.minSimilarityPercent', true);
-    if (typeof pct === 'number' && pct >= 0 && pct <= 100) return pct / 100;
-  } catch {
-    // fall through to default
-  }
-  return 0.3;
-}
-
-/** The auto-adjust-weights preference, as the UI reads it (default true). */
-function prefAutoAdjustWeights(): boolean {
-  try {
-    return Zotero.Prefs.get('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights', true) !== false;
-  } catch {
-    return true;
-  }
-}
-
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
@@ -271,14 +251,12 @@ export async function runSearchTool(args: SearchToolArgs): Promise<{ results: To
   const finalTopK = clampInt(args.max_results, 1, 100, 10);
   const mode: SearchMode = args.mode && VALID_MODES.includes(args.mode) ? args.mode : 'hybrid';
   const returnAllChunks = args.granularity === 'passages';
-  const minSimilarity =
-    args.min_similarity !== undefined
-      ? clampFloat(args.min_similarity, 0, 1, prefMinSimilarity())
-      : prefMinSimilarity();
+  const minSimilarity = args.min_similarity === undefined ? undefined
+    : clampFloat(args.min_similarity, 0, 1, searchService.searchPreferences().minSimilarity);
   const libraryId = resolveLibraryId(args.library_key);
   const { raw: results } = await searchService.searchQueries([args.query.trim()], {
-    mode, finalTopK, returnAllChunks, minSimilarity, libraryId,
-    autoAdjustWeights: prefAutoAdjustWeights(),
+    mode, finalTopK, returnAllChunks, libraryId,
+    ...(minSimilarity === undefined ? {} : { minSimilarity }),
   });
   return { results: await Promise.all(results.map(mapHybridResult)) };
 }

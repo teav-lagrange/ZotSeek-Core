@@ -180,11 +180,6 @@ export class ZotSeekDialogVTable {
   // Hybrid search
   private lastRevision = '';
   private searchMode: SearchMode = 'hybrid';
-  private autoAdjustWeights: boolean = true;
-
-  // User-configurable result limits (read from prefs on dialog open)
-  private userTopK: number = 20;
-  private userMinSimilarity: number = 0.3;
 
   // Results granularity: 'section' shows aggregated by section, 'location' shows exact page/paragraph
   private granularity: 'section' | 'location' = 'section';
@@ -220,19 +215,6 @@ export class ZotSeekDialogVTable {
         if (mode === 'hybrid' || mode === 'semantic' || mode === 'keyword') {
           this.searchMode = mode;
         }
-
-        this.autoAdjustWeights = Z.Prefs.get('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights', true) !== false;
-
-        // Load result-limit preferences set from the preferences pane
-        const topKPref = Z.Prefs.get('zotseek.topK', true);
-        if (typeof topKPref === 'number' && topKPref > 0) {
-          this.userTopK = Math.floor(topKPref);
-        }
-        const minSimPref = Z.Prefs.get('zotseek.minSimilarityPercent', true);
-        if (typeof minSimPref === 'number' && minSimPref >= 0 && minSimPref <= 100) {
-          this.userMinSimilarity = minSimPref / 100;
-        }
-        this.logger.info(`Result limits: topK=${this.userTopK}, minSimilarity=${this.userMinSimilarity}`);
 
         // Load indexing mode to determine if granularity toggle should be shown
         const indexMode = Z.Prefs.get('extensions.zotero.zotseek.indexingMode', true);
@@ -537,7 +519,7 @@ export class ZotSeekDialogVTable {
     // Build cache key and skip if same as last search
     const queryCacheKey = this.buildQueryCacheKey();
     if (queryCacheKey === this.lastQuery && this.rawResults.length > 0 &&
-        this.lastRevision === getZotero()?.ZotSeek?.api?.searchRevision()) {
+        this.lastRevision === this.searchRevision()) {
       return;
     }
 
@@ -564,15 +546,12 @@ export class ZotSeekDialogVTable {
                         this.searchMode === 'semantic' ? getString('search-semantic') : getString('search-keyword');
 
       const api: SearchAPI = getZotero().ZotSeek.api;
-      const revision = api.searchRevision();
+      const revision = this.searchRevision();
       this.setStatus(activeQueries.length === 1
         ? getString('search-finding', { mode: modeLabel })
         : getString('search-findingMulti', { mode: modeLabel, op: this.combineOperator.toUpperCase() }));
       const { raw, results } = await api.searchQueries(activeQueries, {
         mode: this.searchMode,
-        finalTopK: this.userTopK,
-        minSimilarity: this.userMinSimilarity,
-        autoAdjustWeights: this.autoAdjustWeights,
         returnAllChunks: this.granularity === 'location',
         operator: this.combineOperator,
         andFormula: this.andFormula,
@@ -769,7 +748,7 @@ export class ZotSeekDialogVTable {
     // Build a cache key from all queries to check if we need to re-search
     const queryCacheKey = this.buildQueryCacheKey();
     if (queryCacheKey === this.lastQuery && this.rawResults.length > 0 &&
-        this.lastRevision === getZotero()?.ZotSeek?.api?.searchRevision()) {
+        this.lastRevision === this.searchRevision()) {
       return;
     }
 
@@ -780,6 +759,13 @@ export class ZotSeekDialogVTable {
     this.searchTimeout = win.setTimeout(() => {
       this.performSearch();
     }, this.autoSearchDelay);
+  }
+
+  private searchRevision(): string {
+    return JSON.stringify([
+      getZotero()?.ZotSeek?.api?.searchRevision(), this.searchMode, this.granularity,
+      this.andFormula, this.excludeItemId,
+    ]);
   }
 
   /**

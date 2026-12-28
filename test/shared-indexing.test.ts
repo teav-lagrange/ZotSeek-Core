@@ -133,3 +133,13 @@ test('failed initialization leaves the old index in place on rebuild', async t =
   await assert.rejects(engine.run(() => engine.prepareBulk(store, model, async () => {}, true)), /not ready/);
   assert.equal(cleared, false);
 });
+
+test('a failed store transaction reports no checkpoint or invalidation', async t => {
+  const { engine, store, process, invalidated } = fixture(t);
+  store.putBatch = async () => { throw Error('database busy'); };
+  let committed = false;
+  await assert.rejects(process({ onCommit: () => { committed = true; } }), /database busy/);
+  assert.equal(engine.busy, false);
+  assert.equal(committed, false);
+  assert.deepEqual(invalidated, []);
+});

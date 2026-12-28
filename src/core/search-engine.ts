@@ -289,64 +289,7 @@ export class SearchEngine {
         : [...(options.excludeItemIds || [])];
     const opts = { ...DEFAULT_OPTIONS, ...options, excludeItemIds };
 
-    // Get cached embeddings for fast similarity computation
-    let embeddings: Array<{
-      itemPk: number;
-      libraryKey: string;
-      itemKey: string;
-      itemId?: number;
-      libraryId?: number;
-      chunkIndex: number;
-      title: string;
-      textSource: TextSourceType;
-      modelId: string;
-      embedding: Float32Array;
-      pageNumber?: number;
-      paragraphIndex?: number;
-      noteKey?: string;
-    }>;
-
-    if (opts.libraryId !== undefined) {
-      // For library-specific search, convert to cached format
-      const paperEmbeddings = await store.getByLibrary(opts.libraryId);
-      embeddings = paperEmbeddings.map(e => {
-        const float32Embedding = new Float32Array(e.embedding);
-        let norm = 0;
-        for (let i = 0; i < float32Embedding.length; i++) {
-          norm += float32Embedding[i] * float32Embedding[i];
-        }
-        norm = Math.sqrt(norm);
-        if (norm > 0) {
-          for (let i = 0; i < float32Embedding.length; i++) {
-            float32Embedding[i] /= norm;
-          }
-        }
-        return {
-          itemPk: e.itemPk!,
-          libraryKey: e.libraryKey,
-          itemKey: e.itemKey,
-          itemId: e.itemId,
-          libraryId: e.libraryId,
-          chunkIndex: e.chunkIndex,
-          title: e.title,
-          textSource: e.textSource,
-          modelId: e.modelId,
-          embedding: float32Embedding,
-          pageNumber: e.pageNumber,
-          paragraphIndex: e.paragraphIndex,
-          noteKey: e.noteKey,
-        };
-      });
-    } else {
-      // Use cached embeddings (SQLite with in-memory cache)
-      embeddings = await (store as VectorStoreSQLite).getAllCached();
-    }
-
-    // Filter candidates to only those indexed by the currently active embedding model.
-    // This prevents dimension mismatches when the user switches models.
-    const activeModelId = getActiveModelId();
-    embeddings = embeddings.filter((e: any) => e.modelId === activeModelId);
-
+    let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
     this.logger.info(`Retrieved ${embeddings.length} embedding chunks from store`);
 
     // Filter out the source paper by identity (covers both orphan and live cases)

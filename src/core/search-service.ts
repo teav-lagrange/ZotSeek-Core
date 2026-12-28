@@ -62,14 +62,34 @@ function byItem(rows: HybridSearchResult[]): HybridSearchResult[] {
   return Array.from(best.values());
 }
 
+/** Shared limits for windows and the HTTP adapters. Explicit request limits
+ * take precedence, including the HTTP default of ten results.
+ */
+function searchPreferences() {
+  const read = (key: string) => {
+    try { return Zotero.Prefs.get(key, true); } catch { return undefined; }
+  };
+  const top = read('zotseek.topK');
+  const pct = read('zotseek.minSimilarityPercent');
+  return {
+    topK: typeof top === 'number' && top > 0 ? Math.floor(top) : 20,
+    minSimilarity: typeof pct === 'number' && pct >= 0 && pct <= 100 ? pct / 100 : 0.3,
+    autoAdjustWeights: read('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights') !== false,
+  };
+}
+
 // Constructed only in the main bundle. Both HTTP transports and window
 // requests use this instance, including keyword-only searches without a model.
 const hybrid = new HybridSearchEngine(searchEngine);
 
-async function searchQueries(queries: string[], options: QueryOptions) {
+async function searchQueries(queries: string[], options: QueryOptions = {}) {
   // Copy input before yielding. A dialog can change or close during a search.
   const inputs = [...queries];
-  const { autoAdjustWeights, operator, andFormula, excludeItemId, ...opts } = options;
+  const defaults = searchPreferences();
+  const { autoAdjustWeights, operator, andFormula, excludeItemId, ...opts } = {
+    mode: 'hybrid' as const, finalTopK: defaults.topK, minSimilarity: defaults.minSimilarity,
+    autoAdjustWeights: defaults.autoAdjustWeights, ...options,
+  };
   return withSearchAccess(async () => {
     const multi = inputs.length > 1;
     const perQuery = multi ? { ...opts, finalTopK: 100, minSimilarity: 0.15 } : opts;
@@ -86,6 +106,7 @@ async function searchQueries(queries: string[], options: QueryOptions) {
 
 export const searchService = {
   searchQueries,
+  searchPreferences,
   // Preserve the public semantic API, including candidateFilter and passage results.
   search: (query: string, options?: SearchOptions) =>
     withSearchAccess(() => searchEngine.search(query, options)),
@@ -93,7 +114,7 @@ export const searchService = {
     withSearchAccess(() => searchEngine.findSimilar(itemId, options)),
   findSimilarByIdentity: (libraryKey: string, itemKey: string, options?: SearchOptions) =>
     withSearchAccess(() => searchEngine.findSimilarByIdentity(libraryKey, itemKey, options)),
-  searchRevision: () => getActiveModelId() + '/' + Zotero.zotseekIndexGeneration.value,
+  searchRevision: () => JSON.stringify([getActiveModelId(), Zotero.zotseekIndexGeneration?.value, searchPreferences()]),
 };
 
 export type SearchAPI = typeof searchService;

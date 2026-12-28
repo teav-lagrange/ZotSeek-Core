@@ -148,9 +148,8 @@ const CACHE_PAGES_PER_GC = 8;
 declare const Components: any;
 
 /**
- * One write count for every bundle (see embedding-cache.ts), kept on `Zotero`
- * itself, which all windows share. Not on `Zotero.ZotSeek`: a plugin reload
- * replaces that, and a count restarting at 0 could match an old copy.
+ * Keep the write generation on Zotero across plugin reloads. A surviving
+ * dialog must be able to detect writes even if the store has been replaced.
  */
 function indexGeneration(): IndexGeneration {
   return (Zotero.zotseekIndexGeneration ??= { value: 0 });

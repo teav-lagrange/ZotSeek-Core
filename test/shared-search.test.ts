@@ -1,4 +1,4 @@
-import './helpers/zotero-stub';
+import { installZoteroStub } from './helpers/zotero-stub';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
@@ -68,4 +68,29 @@ test('maintenance drains admitted requests and releases new ones even on failure
   await Promise.all([first, second]);
   assert.deepEqual(events, ['first','replace','second']);
   assert.equal(isSearchInProgress(), false);
+});
+
+test('dialogs and HTTP share defaults while explicit options stay authoritative', async t => {
+  const z = installZoteroStub({
+    'zotseek.topK': 7,
+    'zotseek.minSimilarityPercent': 42,
+    'extensions.zotero.zotseek.hybridSearch.autoAdjustWeights': false,
+  });
+  const calls: any[] = [];
+  t.mock.method(HybridSearchEngine.prototype, 'search', async (_: string, opts: any) => {
+    calls.push(opts);
+    return [];
+  });
+  const revision = searchService.searchRevision();
+  await searchService.searchQueries(['first']);
+  assert.equal(calls[0].finalTopK, 7);
+  assert.equal(calls[0].minSimilarity, .42);
+  await searchService.searchQueries(['second'], { finalTopK: 10, minSimilarity: 0 });
+  assert.equal(calls[1].finalTopK, 10);
+  assert.equal(calls[1].minSimilarity, 0);
+  z.zotseekIndexGeneration = { value: 1 };
+  assert.notEqual(searchService.searchRevision(), revision);
+  const updated = searchService.searchRevision();
+  z.Prefs.set('zotseek.topK', 12);
+  assert.notEqual(searchService.searchRevision(), updated);
 });

@@ -13,7 +13,6 @@ import { Logger } from '../utils/logger';
 
 declare const Zotero: any;
 
-// Union type for both result types
 function getSourceIndicator(result: HybridSearchResult): string {
   switch (result.source) {
     case 'both':
