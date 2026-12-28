@@ -105,19 +105,14 @@ async function release() {
 
   // Summary
   console.log('\n' + '='.repeat(50));
-  console.log(`Release v${version} ready!`);
+  console.log(`Prepared v${version} for review.`);
   console.log('='.repeat(50));
   console.log('\nFiles updated:');
   console.log(`  - package.json (v${version})`);
   console.log(`  - manifest.json (v${version})`);
   console.log(`  - update.json (v${version})`);
   console.log(`  - ${path.basename(xpiPath)}`);
-  console.log('\nNext steps:');
-  console.log('  1. Review the changes: git diff');
-  console.log('  2. Commit: git add -A && git commit -m "Release v' + version + '"');
-  console.log('  3. Tag: git tag v' + version);
-  console.log('  4. Push: git push && git push --tags');
-  console.log('  5. Create GitHub release and upload the XPI');
+  console.log('\nFollow CONTRIBUTING.md for the release PR, tag and publication.');
 }
 
 if (process.argv.includes('--manifest-only')) {
