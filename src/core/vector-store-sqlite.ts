@@ -2637,6 +2637,28 @@ export class VectorStoreSQLite {
     return this.needsReindexByIdentity(id.libraryKey, id.itemKey, contentHash);
   }
 
+  /** Only the migration bucket is purgeable. Unsynced live libraries stay intact. */
+  async countOrphans(): Promise<number> {
+    await this.ensureInit();
+    return Number(await Zotero.DB.valueQueryAsync(
+      `SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key = 'orphan'`)) || 0;
+  }
+
+  /** Delete coverage explicitly as Zotero may disable foreign key cascades. */
+  async purgeOrphans(): Promise<number> {
+    await this.ensureInit();
+    const orphans = `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = 'orphan'`;
+    let count = 0;
+    await this.invalidatingTransaction(async () => {
+      count = await this.countOrphans();
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.chunks WHERE item_pk IN (${orphans})`);
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models WHERE item_pk IN (${orphans})`);
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.orphan_items WHERE library_key = 'orphan'`);
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.items WHERE library_key = 'orphan'`);
+    });
+    return count;
+  }
+
   /**
    * Clear all embeddings (v9 schema): empties chunks, item_models, items, and orphan_items,
    * and resets the autoincrement counter so item_pk starts back at 1.

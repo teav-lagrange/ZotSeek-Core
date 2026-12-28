@@ -61,6 +61,8 @@ export interface IVectorStore {
   // Bulk / housekeeping
   getAll(): Promise<PaperEmbedding[]>;
   getUniqueItemIds(): Promise<number[]>;
+  countOrphans(): Promise<number>;
+  purgeOrphans(): Promise<number>;
   clear(): Promise<void>;
   invalidateCache(): void;
   getReclaimableBytes(): Promise<number>;

@@ -147,3 +147,17 @@ test('a failed store transaction reports no checkpoint or invalidation', async t
   assert.equal(committed, false);
   assert.deepEqual(invalidated, []);
 });
+
+test('maintenance rejects a competing clear and defers notifier cleanup until the end', async () => {
+  const engine = new IndexingEngine();
+  const steps: string[] = [];
+  const store = { purgeOrphans: async () => {
+    steps.push('purge');
+    await engine.cleanup(async () => { steps.push('cleanup'); });
+    await assert.rejects(engine.clear(store), /already in progress/);
+    steps.push('committed');
+    return 3;
+  } } as unknown as IVectorStore;
+  assert.equal(await engine.purgeOrphans(store), 3);
+  assert.deepEqual(steps, ['purge', 'committed', 'cleanup']);
+});

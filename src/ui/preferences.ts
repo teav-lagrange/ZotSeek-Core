@@ -832,10 +832,7 @@ class PreferencesManager {
     if (!Z) return;
 
     try {
-      const raw = await Z.DB.valueQueryAsync(
-        'SELECT COUNT(*) FROM zotseek.orphan_items'
-      );
-      const count = Number(raw) || 0;
+      const count = await getVectorStore().countOrphans();
       const label = doc.getElementById('zotseek-orphan-count');
       if (label) {
         label.setAttribute('data-l10n-args', JSON.stringify({ count }));
@@ -857,10 +854,6 @@ class PreferencesManager {
     if (!Z) return;
 
     try {
-      const before = Number(await Z.DB.valueQueryAsync(
-        'SELECT COUNT(*) FROM zotseek.orphan_items'
-      )) || 0;
-
       const confirmed = Services.prompt.confirm(
         this.window,
         'ZotSeek',
@@ -868,18 +861,7 @@ class PreferencesManager {
       );
       if (!confirmed) return;
 
-      await Z.DB.executeTransaction(async () => {
-        await Z.DB.queryAsync(
-          `DELETE FROM zotseek.chunks WHERE item_pk IN (
-             SELECT item_pk FROM zotseek.items WHERE library_key = 'orphan'
-           )`
-        );
-        await Z.DB.queryAsync(
-          `DELETE FROM zotseek.items WHERE library_key = 'orphan'`
-        );
-        await Z.DB.queryAsync(`DELETE FROM zotseek.orphan_items`);
-      });
-
+      const before = await indexingEngine.purgeOrphans(getVectorStore());
       this.logger.info(`Purged ${before} orphan entries`);
 
       // Refresh stats: orphan count and overall index stats (chunks/storage).

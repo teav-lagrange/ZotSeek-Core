@@ -327,9 +327,7 @@ test('every method that writes chunks or items invalidates the cache', () => {
     const full = path.join(src, file);
     if (!file.endsWith('.ts') || full === storeFile || file.split(path.sep)[0] === 'dev') continue;
     for (const [statement] of fs.readFileSync(full, 'utf8').matchAll(writesIndex)) {
-      // Orphan rows never enter the cache, so purging them cannot make it stale.
-      const orphanPurge = full === path.join(src, 'ui', 'preferences.ts') && statement.includes("library_key = 'orphan'");
-      if (!orphanPurge) elsewhere.push(`${file}: ${statement}`);
+      elsewhere.push(`${file}: ${statement}`);
     }
   }
   assert.deepEqual(elsewhere, [], 'only the vector store may write to the index');
@@ -481,4 +479,49 @@ test('coverage and per-model statistics distinguish partial items and missing ch
     { modelId: 'model-b', items: 1, chunks: 1, storageBytes: 16 },
   ]);
   assert.equal(sql.length, 2);
+});
+
+async function orphanFixture() {
+  const env = await openTestStore();
+  const { store, db } = env;
+  for (const modelId of [NOMIC, BGE]) {
+    await store.putBatch([
+      paper('SAME0001', { modelId }),
+      paper('SAME0001', { libraryKey: 'group:42', modelId }),
+      paper('SAME0001', { libraryKey: 'orphan', modelId }),
+    ]);
+  }
+  db.exec(`INSERT INTO zotseek.orphan_items
+    SELECT item_pk, library_key, item_key, '2026-01-01', 'unresolved'
+    FROM zotseek.items WHERE library_key = 'orphan'`);
+  const tables = () => ['items', 'item_models', 'chunks', 'orphan_items']
+    .map(name => db.prepare('SELECT * FROM zotseek.' + name + ' ORDER BY rowid').all());
+  return { ...env, tables };
+}
+
+test('orphan purge removes both model partitions and keeps unsynced group rows', async () => {
+  const { store, tables } = await orphanFixture();
+  assert.equal(await store.countOrphans(), 1);
+  assert.deepEqual(tables().map(t => t.length), [3, 6, 6, 1]);
+  assert.equal(await store.purgeOrphans(), 1);
+  assert.deepEqual(tables().map(t => t.length), [2, 4, 4, 0]);
+  assert.equal(await store.countOrphans(), 0);
+  assert.equal(await store.purgeOrphans(), 0);
+  assert.deepEqual(tables()[0].map(r => r.library_key), ['user', 'group:42']);
+});
+
+test('a late purge failure rolls back every table and releases cached rows', async () => {
+  const { store, tables, zotero } = await orphanFixture();
+  const before = tables();
+  const cached = await store.getAllCached();
+  const query = zotero.DB.queryAsync;
+  zotero.DB.queryAsync = async (sql: string, ...args: any[]) => {
+    if (sql.includes('DELETE FROM zotseek.items')) throw new Error('forced failure');
+    return query(sql, ...args);
+  };
+  await assert.rejects(store.purgeOrphans(), /forced failure/);
+  assert.deepEqual(tables(), before);
+  const after = await store.getAllCached();
+  assert.notEqual(after, cached);
+  assert.deepEqual(after, cached);
 });

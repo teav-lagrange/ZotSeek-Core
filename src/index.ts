@@ -35,7 +35,7 @@ import { shouldShowCollectionMenu } from './ui/collection-menu';
 import { PerWindowUI, isMainWindowReady } from './ui/per-window-ui';
 import { itemTreeIndexColumn } from './ui/item-tree-column';
 import { preferencesManager } from './ui/preferences';
-import { identityFromItem, libraryKeyFromLocalID } from './core/identity-resolver';
+import { identityFromItem } from './core/identity-resolver';
 import { getActiveModelId } from './core/model-registry';
 import {
   canRunRepair, parseVersionMap, recordRepairOutcome, estimateRepairMinutes,
@@ -71,7 +71,7 @@ import './dev/suites/task-53-partial-write';
 import './dev/suites/task-53-repair';
 import { collectCollectionItems } from './utils/collection-items';
 import { collectNoteBackfillItems, NoteBackfillDeps } from './utils/note-backfill';
-import { identityFromNotifierData } from './core/notifier-identity';
+import { cleanupObserver } from './core/index-cleanup-observer';
 import { isSearchInProgress } from './core/search-activity';
 
 /**
@@ -558,7 +558,7 @@ class ZotSeekPlugin {
     }
 
     this.logger.info(`Idle compaction starting (${reclaimable} bytes reclaimable)`);
-    const { beforeBytes, afterBytes } = await indexingEngine.maintain(() => this.vectorStore!.compactDatabase());
+    const { beforeBytes, afterBytes } = await indexingEngine.compact(this.vectorStore);
     this.logger.info(`Idle compaction done: ${beforeBytes} -> ${afterBytes} bytes`);
   }
 
@@ -727,60 +727,13 @@ class ZotSeekPlugin {
     if (!Z) return;
 
     this.cleanupNotifierID = Z.Notifier.registerObserver(
-      {
-        notify: async (
-          event: string,
-          type: string,
-          ids: Array<string | number>,
-          _extraData: any
-        ) => {
-          if (type === 'group') {
-            if (event === 'delete') this.vectorStore?.invalidateCache();
-            return;
-          }
-          if (event !== 'delete' && event !== 'trash') return;
-
-          try {
-            // Ensure vector store is available (lazy init if needed)
-            await this.ensureStoreReady();
-            if (!this.vectorStore) return;
-
-            let cleaned = 0;
-            const cleanedIds: number[] = [];
-            for (const id of ids) {
-              const numericId = typeof id === 'string' ? parseInt(id, 10) : id;
-              if (isNaN(numericId)) continue;
-              // A trashed item is still there to read the stable identity
-              // off. A permanently erased one is gone, and Zotero passes its
-              // {libraryID, key} in extraData instead; without that the
-              // legacy id-based shim below finds nothing (local ids are not
-              // stored since schema v8) and the rows were left behind.
-              const item = Zotero.Items.get(numericId);
-              const identity = item
-                ? identityFromItem(item)
-                : identityFromNotifierData(_extraData?.[numericId], libraryKeyFromLocalID);
-              if (identity) {
-                await this.vectorStore.deleteItem(identity.libraryKey, identity.itemKey);
-                cleanedIds.push(numericId);
-                cleaned++;
-                continue;
-              }
-              // Fallback for items that no longer have a resolvable identity
-              await this.vectorStore.delete(numericId);
-              cleanedIds.push(numericId);
-              cleaned++;
-            }
-
-            if (cleaned > 0) {
-              itemTreeIndexColumn.invalidate(cleanedIds);
-              this.logger.info(`Cleaned up embeddings for ${cleaned} ${event === 'trash' ? 'trashed' : 'deleted'} items`);
-            }
-          } catch (error: any) {
-            // Non-critical: log but don't throw — deletion of non-indexed items is a no-op
-            this.logger.error(`Failed to clean up embeddings on ${event}: ${error?.message || error}`);
-          }
-        }
-      },
+      cleanupObserver({
+        engine: indexingEngine,
+        ready: async () => { await this.ensureStoreReady(); return this.vectorStore; },
+        invalidateCache: () => this.vectorStore?.invalidateCache(),
+        invalidateItems,
+        logger: this.logger,
+      }),
       ['item', 'group'],
       'zotseek-cleanup'
     );
@@ -1086,7 +1039,7 @@ class ZotSeekPlugin {
 
       if (this.vectorStore) {
         progressWindow.updateProgress(getString('indexing-deletingAll'), 50);
-        await indexingEngine.maintain(() => this.vectorStore!.clear());
+        await indexingEngine.clear(this.vectorStore);
 
         progressWindow.complete(getString('indexing-clearedSuccess'));
         this.logger.info('Index cleared via preferences');
@@ -1166,7 +1119,7 @@ class ZotSeekPlugin {
     if (!this.vectorStore) throw new Error('Store not ready');
     if (this.indexing) throw new Error('Cannot compact while indexing is in progress');
 
-    const result = await indexingEngine.maintain(() => this.vectorStore!.compactDatabase());
+    const result = await indexingEngine.compact(this.vectorStore);
     const beforeMB = (result.beforeBytes / (1024 * 1024)).toFixed(1);
     const afterMB = (result.afterBytes / (1024 * 1024)).toFixed(1);
     const savedMB = ((result.beforeBytes - result.afterBytes) / (1024 * 1024)).toFixed(1);
@@ -1663,9 +1616,7 @@ class ZotSeekPlugin {
       if (!this.vectorStore) return;
 
       const regular = selectedItems.filter((item: any) => item.isRegularItem());
-      await indexingEngine.maintain(async () => {
-        for (const item of regular) await this.vectorStore!.delete(item.id);
-      });
+      await indexingEngine.removeItems(this.vectorStore, regular.map((item: any) => item.id));
       const removed = regular.length;
       const msg = removed > 0
         ? getString('indexing-removedItems', { count: removed })

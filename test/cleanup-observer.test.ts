@@ -8,6 +8,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { PaperEmbedding } from '../src/core/vector-store-sqlite';
 
+import { IndexingEngine } from '../src/core/indexing-engine';
+import { cleanupObserver } from '../src/core/index-cleanup-observer';
+
 const GROUP_ID = 777;
 const GROUP_LIBRARY_ID = 3;
 
@@ -69,4 +72,48 @@ test('leaving a group drops its local ids from the cache and keeps its passages'
 
   assert.deepEqual((await reader.getAllCached()).map((r) => r.itemId), [-1]);
   assert.equal(rows(), 1);
+});
+
+test('deletion captures its stable identity and waits for an active writer, including on failure', async () => {
+  const { store, zotero } = await openTestStore();
+  const engine = new IndexingEngine();
+  const invalidated: number[] = [];
+  zotero.Items.get = () => undefined;
+  zotero.Libraries.get = () => ({ libraryType: 'user' });
+  await store.put(paper('user', 'ERASE001'));
+  const observer = cleanupObserver({
+    engine, ready: async () => store, invalidateCache() {},
+    invalidateItems: ids => invalidated.push(...ids),
+    logger: { info() {}, error: assert.fail },
+  });
+  const extra = { 17: { libraryID: 1, key: 'ERASE001' } };
+  await assert.rejects(engine.run(async () => {
+    await observer.notify('delete', 'item', ['17'], extra);
+    extra[17].key = 'CHANGED1';
+    assert.equal((await store.getAllCached()).length, 1);
+    throw new Error('writer interrupted');
+  }), /writer interrupted/);
+  assert.deepEqual(invalidated, [17]);
+  assert.equal((await store.getAllCached()).length, 0);
+  assert.equal(engine.busy, false);
+});
+
+test('restoring an item before deferred trash cleanup preserves its vectors', async () => {
+  const { store, zotero } = await openTestStore();
+  const engine = new IndexingEngine();
+  const invalidated: number[] = [];
+  const item = { id: 21, libraryID: 1, key: 'RETURN01', deleted: true };
+  zotero.Items.get = () => item;
+  zotero.Libraries.get = () => ({ libraryType: 'user' });
+  await store.put(paper('user', item.key));
+  const observer = cleanupObserver({
+    engine, ready: async () => store, invalidateCache() {}, invalidateItems: ids => invalidated.push(...ids),
+    logger: { info() {}, error: assert.fail },
+  });
+  await engine.run(async () => {
+    await observer.notify('trash', 'item', [item.id], {});
+    item.deleted = false;
+  });
+  assert.deepEqual(invalidated, []);
+  assert.equal((await store.getAllCached()).length, 1);
 });

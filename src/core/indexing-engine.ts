@@ -35,6 +35,7 @@ export const RESUME_THRESHOLD = 25;
 export class IndexingEngine {
   private active = false;
   private pending = new Set<number>();
+  private cleanups: Array<() => Promise<void>> = [];
   private automatic?: (items: any[]) => Promise<void>;
 
   get busy(): boolean { return this.active; }
@@ -45,8 +46,22 @@ export class IndexingEngine {
     try {
       return await task();
     } finally {
-      this.active = false;
-      this.flush();
+      // Notifier callbacks can be nested in an active transaction. Drain
+      // deferred deletions before a queued automatic update can reindex them.
+      try {
+        while (this.cleanups.length) {
+          const batch = this.cleanups.splice(0);
+          await withSearchPaused(async () => {
+            for (const cleanup of batch) {
+              try { await cleanup(); }
+              catch (error) { Zotero.debug('[ZotSeek] Deferred cleanup failed: ' + error); }
+            }
+          });
+        }
+      } finally {
+        this.active = false;
+        this.flush();
+      }
     }
   }
 
@@ -78,6 +93,30 @@ export class IndexingEngine {
    */
   maintain<T>(task: () => Promise<T>): Promise<T> {
     return this.run(() => withSearchPaused(task));
+  }
+
+  /** A notifier must be able to return while its enclosing writer is active. */
+  async cleanup(task: () => Promise<void>): Promise<void> {
+    if (this.active) this.cleanups.push(task);
+    else await this.maintain(task);
+  }
+
+  purgeOrphans(store: IVectorStore): Promise<number> {
+    return this.maintain(() => store.purgeOrphans());
+  }
+
+  removeItems(store: IVectorStore, ids: number[]): Promise<void> {
+    return this.maintain(async () => {
+      for (const id of ids) await store.delete(id);
+    });
+  }
+
+  clear(store: IVectorStore): Promise<void> {
+    return this.maintain(() => store.clear());
+  }
+
+  compact(store: IVectorStore) {
+    return this.maintain(() => store.compactDatabase());
   }
 
   setModel(id: string): Promise<void> {
