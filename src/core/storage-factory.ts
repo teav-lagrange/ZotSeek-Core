@@ -50,6 +50,7 @@ export interface IVectorStore {
 
   // Model-scoped helpers
   getItemsMissingModel(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
+  deleteModelEmbeddings(modelId: string): Promise<number>;
   getCoverage(modelId: string): Promise<{ covered: number; total: number }>;
   getPerModelStats(): Promise<Array<{ modelId: string; items: number; chunks: number; storageBytes: number }>>;
 
@@ -57,6 +58,7 @@ export interface IVectorStore {
   getAll(): Promise<import('./vector-store-sqlite').PaperEmbedding[]>;
   getUniqueItemIds(): Promise<number[]>;
   clear(): Promise<void>;
+  compactDatabase(): Promise<{ beforeBytes: number; afterBytes: number }>;
   getStats(): Promise<import('./vector-store-sqlite').VectorStoreStats>;
   getMetadata(key: string): Promise<any>;
   setMetadata(key: string, value: any): Promise<void>;

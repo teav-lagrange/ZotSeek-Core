@@ -8,8 +8,8 @@ import { getString } from '../utils/locale';
 import { autoIndexManager } from '../core/auto-index-manager';
 import { getAllModels, getActiveModelId, getModel, removeServerModel, sanitizeServerModelId, inferServerPrefixes, addServerModel } from '../core/model-registry';
 import { isModelOnDisk, ensureModelDownloaded, removeModelFiles } from '../core/model-download';
-import { vectorStoreSQLite } from '../core/vector-store-sqlite';
-import { embeddingPipeline } from '../core/embedding-pipeline';
+import { getVectorStore } from '../core/storage-factory';
+import { indexingEngine } from '../core/indexing-engine';
 import { ServerEmbeddingClient } from '../core/server-embedding-client';
 import { assertLoopbackUrl } from '../core/loopback-url';
 
@@ -35,7 +35,7 @@ function confirmDownload(model: any): boolean {
 }
 
 async function maybePromptReindex(doc: any, modelId: string): Promise<void> {
-  const { covered, total } = await vectorStoreSQLite.getCoverage(modelId);
+  const { covered, total } = await getVectorStore().getCoverage(modelId);
   if (total === 0 || covered >= total) return;
   const missing = total - covered;
   const yes = Services.prompt.confirm(null, 'Index remaining items',
@@ -81,7 +81,7 @@ async function populateModelMenu(doc: any): Promise<void> {
 
 async function renderCoverage(doc: any): Promise<void> {
   const active = getActiveModelId();
-  const { covered, total } = await vectorStoreSQLite.getCoverage(active);
+  const { covered, total } = await getVectorStore().getCoverage(active);
   const el = doc.getElementById('zotseek-embeddingModel-coverage');
   if (!el) return;
   el.replaceChildren();
@@ -122,7 +122,7 @@ async function renderManageModels(doc: any): Promise<void> {
   host.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:6px 12px;align-items:center;';
   const active = getActiveModelId();
   const statsByModel = new Map(
-    (await vectorStoreSQLite.getPerModelStats()).map(s => [s.modelId, s]));
+    (await getVectorStore().getPerModelStats()).map(s => [s.modelId, s]));
   for (const m of getAllModels()) {
     if (m.runtime !== 'server') {
       const onDisk = m.bundled || await isModelOnDisk(m);
@@ -160,12 +160,14 @@ async function renderManageModels(doc: any): Promise<void> {
           ? `Remove ${m.label} from ZotSeek and delete its embeddings from your library? The server itself is not touched.`
           : `Remove ${m.label} files and its embeddings from your library?`);
       if (!yes) return;
-      if (m.runtime === 'server') {
-        removeServerModel(m.id);
-      } else {
-        await removeModelFiles(m);
+      if (indexingEngine.busy) {
+        Services.prompt.alert(null, 'ZotSeek', getString('indexing-alreadyInProgress'));
+        return;
       }
-      await vectorStoreSQLite.deleteModelEmbeddings(m.id);
+      await indexingEngine.removeModel(m.id, async () => {
+        if (m.runtime === 'server') removeServerModel(m.id);
+        else await removeModelFiles(m);
+      });
       if (docAlive(doc)) await renderManageModels(doc);
       if (docAlive(doc)) await populateModelMenu(doc);
     });
@@ -645,7 +647,11 @@ class PreferencesManager {
               if (docAlive(doc) && statusEl) statusEl.textContent = `Downloading ${model.label}: file ${done} of ${total}`;
             });
           }
-          await embeddingPipeline.setModel(id);   // persists the pref + reloads the worker
+          if (indexingEngine.busy) {
+            if (docAlive(doc)) await populateModelMenu(doc);
+            throw new Error(getString('indexing-alreadyInProgress'));
+          }
+          await indexingEngine.setModel(id);
           if (docAlive(doc)) {
             if (statusEl) statusEl.textContent = '';
             await populateModelMenu(doc);          // refresh status chips

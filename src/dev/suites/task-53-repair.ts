@@ -6,7 +6,7 @@
  * the repair on just those items and checks it put them back. Every damage is
  * one the repair itself undoes, and a final pass re-runs it as a safety net.
  *
- * runIndexRepair lives in index.ts (it needs the embedding helpers there), so
+ * To exercise the same writer lock as the repair command,
  * it is reached through Zotero.ZotSeek._runIndexRepair rather than imported.
  */
 

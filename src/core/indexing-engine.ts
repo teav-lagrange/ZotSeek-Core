@@ -1,0 +1,199 @@
+import { embeddingPipeline } from './embedding-pipeline';
+import { getActiveModelId } from './model-registry';
+import { identityFromItem, localItemIDFromIdentity } from './identity-resolver';
+import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
+import { filterReindexTargets, hasExcludeTag } from './indexing-targets';
+import { writeIndexBatch, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
+import { withSearchPaused } from './search-activity';
+import { getVectorStore, type IVectorStore } from './storage-factory';
+import type { IndexingMode } from '../utils/chunker';
+
+declare const Zotero: any;
+
+type Logger = { info(...args: any[]): void; warn(...args: any[]): void };
+type Batch = { number: number; total: number; start: number; items: any[] };
+type Options = {
+  onStart?(batch: Batch): void;
+  onExtract?(batch: Batch, progress: ExtractionProgress): void;
+  onEmbedding?(batch: Batch, total: number): void;
+  onProgress?(batch: Batch, processed: number, total: number): void;
+  onSaving?(batch: Batch, embedded: EmbedChunksResult): void;
+  onCommit?(batch: Batch, write: BatchWrite): void;
+  checkpoint?(): Promise<void>;
+} & (
+  | { kind: 'bulk' | 'backfill' | 'auto' | 'model'; mode: IndexingMode }
+  | { kind: 'repair'; extract(batch: Batch): Promise<ExtractedChunks[]> }
+);
+
+const CHECKPOINT_SIZE = 10;
+export const PENDING_INDEX_SCOPE = 'zotseek.bulkIndex.pendingScope';
+export const RESUME_THRESHOLD = 25;
+
+/** One admission point for writers. Automatic changes arriving during a
+ * long run are coalesced by item and resolved again when the writer is free.
+ */
+export class IndexingEngine {
+  private active = false;
+  private pending = new Set<number>();
+  private automatic?: (items: any[]) => Promise<void>;
+
+  get busy(): boolean { return this.active; }
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active) throw new Error('Indexing already in progress');
+    this.active = true;
+    try {
+      return await task();
+    } finally {
+      this.active = false;
+      this.flush();
+    }
+  }
+
+  async auto(items: any[], task: (items: any[]) => Promise<void>): Promise<void> {
+    if (!items.length) return;
+    if (!this.active) return this.run(() => task(items));
+    this.automatic = task;
+    for (const item of items) if (item?.id != null) this.pending.add(item.id);
+  }
+
+  private flush(): void {
+    const task = this.automatic;
+    if (!this.pending.size || !task) return;
+    const ids = [...this.pending];
+    this.pending.clear();
+    this.automatic = undefined;
+    setTimeout(async () => {
+      try {
+        const items: any[] = await Zotero.Items.getAsync(ids);
+        await this.auto(items.filter(i => i && !i.deleted && !i.isNote() && !i.isAttachment()), task);
+      } catch (e) {
+        Zotero.debug('[ZotSeek] Deferred auto-index failed: ' + e);
+      }
+    }, 0);
+  }
+
+  /** Disruptive changes wait for active queries. Normal indexing shares
+   * the initialized model with searches and never resets the worker.
+   */
+  maintain<T>(task: () => Promise<T>): Promise<T> {
+    return this.run(() => withSearchPaused(task));
+  }
+
+  setModel(id: string): Promise<void> {
+    return this.maintain(() => embeddingPipeline.setModel(id));
+  }
+
+  removeModel(id: string, remove: () => Promise<void>): Promise<void> {
+    return this.maintain(async () => {
+      if (id === getActiveModelId()) throw new Error('Cannot remove the active model');
+      await remove();
+      await getVectorStore().deleteModelEmbeddings(id);
+    });
+  }
+
+  async prepareBulk(store: IVectorStore, modelId: string, checkpoint: () => Promise<void>, rebuild: boolean) {
+    if (!this.active) throw new Error('Bulk indexing requires an active writer');
+    await embeddingPipeline.init();
+    await checkpoint();
+    if (!rebuild) return;
+    await withSearchPaused(async () => {
+      await checkpoint();
+      if (modelId !== getActiveModelId() || modelId !== embeddingPipeline.getModelId()) {
+        throw new Error('Active model changed before rebuilding');
+      }
+      await store.clear();
+    });
+  }
+
+  async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model') {
+    const targets: any[] = [];
+    const seen = new Set<number>();
+    let excluded = 0;
+    for (const item of items) {
+      if (!item || item.deleted || hasExcludeTag(item)) { excluded++; continue; }
+      const identity = identityFromItem(item);
+      if (!identity || seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (kind !== 'bulk' || !await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey)) {
+        targets.push(item);
+      }
+    }
+    return { targets, excluded };
+  }
+
+  async missingCoverage(store: IVectorStore, modelId: string) {
+    const missing = await store.getItemsMissingModel(modelId);
+    const items = missing.map(identity => {
+      const id = localItemIDFromIdentity(identity);
+      return id == null ? null : Zotero.Items.get(id);
+    });
+    const { targets } = await this.select(store, items, 'model');
+    return { missing: missing.length, targets };
+  }
+
+  /** Every path shares checkpointing, the selected model, extraction,
+   * embedding reuse, partial-write rules and the same atomic replacement.
+   * Repair supplies its own extraction policy based on the stored profile.
+   */
+  async process(
+    store: IVectorStore, logger: Logger, items: any[], modelId: string,
+    options: Options, invalidate: (ids: number[]) => void,
+  ) {
+    if (!this.active) throw new Error('Indexing requires an active writer');
+    const checkpoint = async () => {
+      await options.checkpoint?.();
+      if (modelId !== getActiveModelId()) throw new Error('Active model changed during indexing');
+    };
+    const stats = {
+      recorded: 0, chunks: 0, failed: 0, skipped: 0, guarded: 0, reused: 0,
+      truncated: [] as string[], failedTitles: [] as string[],
+    };
+    const knownUnindexed = options.kind === 'bulk' || options.kind === 'model';
+    const overwrite = options.kind === 'auto' || options.kind === 'backfill';
+    const total = Math.ceil(items.length / CHECKPOINT_SIZE);
+    for (let start = 0; start < items.length; start += CHECKPOINT_SIZE) {
+      await checkpoint();
+      const batch = { start, number: 1 + start / CHECKPOINT_SIZE, total, items: items.slice(start, start + CHECKPOINT_SIZE) };
+      options.onStart?.(batch);
+      const raw = options.kind === 'repair' ? await options.extract(batch)
+        : await textExtractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
+          if (progress.status === 'error') stats.failedTitles.push(progress.currentTitle);
+          options.onExtract?.(batch, progress);
+        });
+      stats.skipped += batch.items.length - raw.length;
+      const extracted = overwrite
+        ? await filterReindexTargets(store, raw, options.mode, logger)
+        : raw;
+      stats.guarded += raw.length - extracted.length;
+      if (!extracted.length) continue;
+
+      await checkpoint();
+      options.onEmbedding?.(batch, extracted.reduce((n, item) => n + item.chunks.length, 0));
+      for (const item of extracted) {
+        if (item.wasTruncated) {
+          stats.truncated.push(item.title);
+          logger.warn('Truncated at chunk limit: ' + item.title);
+        }
+      }
+      const { write, embedded } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {
+        knownUnindexed,
+        checkpoint,
+        progress: (processed, n) => options.onProgress?.(batch, processed, n),
+        saving: result => options.onSaving?.(batch, result),
+      });
+      invalidate(extracted.map(e => e.itemId));
+      stats.recorded += write.recordedItemIds.length;
+      stats.chunks += write.embeddings.length;
+      stats.failed += embedded.failedChunks;
+      stats.reused += embedded.reused;
+      if (embedded.failedChunks) {
+        logger.warn(`${options.kind}: ${embedded.failedChunks} chunks failed in ${[...embedded.failedItems].join(', ')}`);
+      }
+      options.onCommit?.(batch, write);
+    }
+    return stats;
+  }
+}
+
+export const indexingEngine = new IndexingEngine();
