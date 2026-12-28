@@ -2,6 +2,13 @@
 
 All notable changes to ZotSeek - Semantic Search for Zotero will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- The search window, Similar Documents, JavaScript, REST and MCP now use the same search service and global vector cache.
+- Manual and automatic indexing, note backfill, model coverage and repair share one indexing engine. Normal indexing keeps the current embedding pipeline available to searches.
+- Existing indexes and model partitions remain compatible. See [Shared search and indexing](docs/SEARCH_ARCHITECTURE.md#shared-search-and-indexing).
+
 ## [2.0.0-beta.1] - 2026-12-26
 
 ZotSeek now also works where you write: in Zotero's citation dialog. Nothing is removed, the database format is the same and nothing has to be indexed again.

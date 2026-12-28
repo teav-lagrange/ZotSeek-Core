@@ -308,7 +308,12 @@ zotseek/
 │   ├── index.ts              # Main entry point
 │   ├── core/                 # Core functionality
 │   │   ├── embedding-pipeline.ts
-│   │   ├── search-engine.ts
+│   │   ├── search-service.ts     # Shared search entry points
+│   │   ├── search-engine.ts      # Semantic scoring and similar documents
+│   │   ├── indexing-engine.ts    # Writer admission and batch loop
+│   │   ├── indexing-batch.ts     # Embedding and atomic replacement
+│   │   ├── indexing-targets.ts   # Eligibility and overwrite guards
+│   │   ├── index-repair.ts       # Repair-specific extraction
 │   │   ├── storage-factory.ts
 │   │   ├── text-extractor.ts
 │   │   └── vector-store-sqlite.ts
@@ -346,8 +351,10 @@ zotseek/
 ### Data Flow
 
 ```
-Indexing:  User → TextExtractor → EmbeddingPipeline (768-dim) → SQLite
-Searching: Query → Embed → Cosine Similarity → Results
+Search windows → Zotero.ZotSeek.api ─┐
+REST and MCP   → http-tools.ts ──────┴→ searchService ─┐
+                                                      ├→ shared pipeline and SQLite store
+Index commands and notifications ─────→ indexingEngine ┘
 ```
 
 ---
@@ -506,42 +513,27 @@ Key concepts:
 - **~200-300ms per embedding** - Fast enough for interactive use
 - **wasmPaths configuration** - Critical for v3 to work in ChromeWorker (bypasses dynamic import)
 
-### 4. Search Engine (`src/core/search-engine.ts`)
+### 4. Shared search and indexing
 
-Performs similarity search using cosine similarity:
+See [Shared search and indexing](SEARCH_ARCHITECTURE.md#shared-search-and-indexing)
+for the entry points, cache lifetime and writer rules.
 
-```typescript
-class SearchEngine {
-  async search(query: string): Promise<SearchResult[]> {
-    // 1. Embed the query
-    const queryVector = await this.pipeline.embed(query);
-
-    // 2. Get all stored embeddings
-    const papers = await this.store.getAll();
-
-    // 3. Compute similarities
-    const results = papers.map(paper => ({
-      ...paper,
-      similarity: this.cosineSimilarity(queryVector, paper.embedding)
-    }));
-
-    // 4. Sort and return top K
-    return results
-      .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, 20);
-  }
-
-  private cosineSimilarity(a: number[], b: number[]): number {
-    let dot = 0, normA = 0, normB = 0;
-    for (let i = 0; i < a.length; i++) {
-      dot += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
-  }
-}
-```
+- To add a search interface, call the main plugin API. A window may import
+  `SearchAPI`, `SearchResult` or `HybridSearchResult` using `import type`.
+  Keep display code in the window and ranking rules in the main bundle.
+- To add an indexing trigger, choose an existing operation in
+  `indexing-engine.ts` and supply the scope and progress callbacks.
+  The engine owns the checkpoint loop. Let `indexing-batch.ts` perform
+  embedding and atomic writes.
+- Use `npm test -- shared-` to check the window dependency graphs,
+  combination rules, concurrency, cancellation and write safeguards.
+  The dependency test bundles the actual TypeScript entry points in memory.
+- For an integration check, use a separate Zotero profile with a small
+  indexed test library. Run the same request through the window, REST and
+  MCP with matching limits and scope. Check the ordered item keys and
+  count `loadForCache(): reading the index` in the debug log. Repeat after
+  an index write. Confirm a fresh global load and unchanged coverage for
+  other models.
 
 ### 5. Text Extractor (`src/core/text-extractor.ts`)
 
@@ -601,7 +593,7 @@ Common Zotero APIs:
 
 Opt-in MCP and REST endpoints registered on Zotero's built-in HTTP server (`Zotero.Server.Endpoints`, port 23119, loopback only), gated by the `zotseek.mcpServer.enabled` pref with a live observer (no restart needed). Three layers:
 
-- `http-tools.ts` — read-only adapters over `SearchEngine`/`HybridSearchEngine`, shared by both transports so result shapes cannot drift. Builds `zotero://` deep links per result.
+- `http-tools.ts` — read-only adapters over `searchService`, shared by both transports so result shapes cannot drift. Builds `zotero://` deep links per result.
 - `mcp-endpoint.ts` — stateless JSON-RPC 2.0 (MCP Streamable HTTP) endpoint exposing `search`, `find_similar`, `index_status` tools.
 - `rest-endpoints.ts` — plain `GET` endpoints for curl/scripts.
 
@@ -705,15 +697,9 @@ import './helpers/zotero-stub';                        // must come first
 import { isAllowedOrigin } from '../src/server/http-tools';
 ```
 
-Currently covered: `chunker.ts`, `model-registry.ts`, `collection-items.ts`,
-`note-text.ts`, `embedding-reuse.ts`, `note-backfill.ts`, `search-activity.ts`,
-`keyword-backfill.ts`, `progress-window-claim.ts`, `minimize-follower.ts`, the
-`isAllowedOrigin` guard from `http-tools.ts`, the esbuild polyfill banner
-(`worker-polyfill.test.ts`, which pins the no-top-level-`var` rule), and the
-dev-install proxy checks (`dev-install.test.ts`). Deliberately *not* covered:
-`search-engine.ts` and `hybrid-search.ts`, which need real embeddings and real
-Zotero items. Mocking those would produce tests that always pass and say nothing
-about retrieval quality; that is the eval framework's job.
+The Node suite covers individual algorithms, the shared request and write
+paths, and the window bundles. To evaluate retrieval quality, run the
+packaged plugin in Zotero with real embeddings and a known corpus.
 
 ### Continuous Integration
 
