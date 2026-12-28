@@ -97,6 +97,9 @@ test('only the two virtualized result bundles use Toolkit, and no patch utility 
     assert.equal(inputs.some(f => f.startsWith('src/dev/')), dev, entry);
     assert.equal(output.includes('VirtualizedTableHelper'), table, entry);
     assert.equal(output.includes('_selfTest'), dev, entry);
+    for (const suite of ['task-37b-schema-v9', 'task-50-note-identity']) {
+      assert.equal(output.includes(suite), dev, `${entry} — ${suite}`);
+    }
     // Toolkit's tree-shaken build retains its unused waitForReader export.
     // Guard host internals in our AST above. No patch utility may be bundled.
     const forbidden = output.match(/PatchHelper|No patch data set|ProgressWindowHelper|_selectionRanges/);

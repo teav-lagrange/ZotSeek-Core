@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runIndexStatusTool } from '../src/server/http-tools';
 import { addServerModel, getActiveModelId, sanitizeServerModelId, setActiveModelId } from '../src/core/model-registry';
+import { SCHEMA_VERSION } from '../src/core/vector-store-sqlite';
 import type { PaperEmbedding } from '../src/core/storage-types';
 import { formatDuration, getIndexStatistics } from '../src/core/index-statistics';
 
@@ -145,7 +146,7 @@ test('a failed SQL read rejects instead of reporting an empty index', async () =
 test('clearing an index removes run metadata in the same transaction and preserves schema history', async () => {
   const { store, db } = await openTestStore();
   await store.put(passage('TEST0001'));
-  assert.equal(await store.getMetadata('schema_version'), 11);
+  assert.equal(await store.getMetadata('schema_version'), SCHEMA_VERSION);
   await store.setMetadata('v8_migration_matched', '19');
   await store.setMetadata('indexingMode', 'full');
   await store.setMetadata('lastIndexDurationMs', '61234');
@@ -160,7 +161,7 @@ test('clearing an index removes run metadata in the same transaction and preserv
   assert.equal(stats.indexedPapers, 0);
   assert.equal(stats.indexedWithMode, undefined);
   assert.equal(stats.lastIndexDuration, undefined);
-  assert.equal(await store.getMetadata('schema_version'), 11);
+  assert.equal(await store.getMetadata('schema_version'), SCHEMA_VERSION);
   assert.equal(await store.getMetadata('v8_migration_matched'), 19);
 });
 
