@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { createWriteStream } = require('fs');
 const archiver = require('archiver');
+const { verifyBundledModel } = require('./bundled-model');
 const { spawnSync } = require('child_process');
 
 const rootDir = path.resolve(__dirname, '..');
@@ -61,6 +62,7 @@ function syncManifestVersion(version) {
  * Create XPI package
  */
 async function createXpi(version) {
+  await verifyBundledModel(buildDir);
   const xpiName = `zotseek-${version}.xpi`;
   const xpiPath = path.resolve(rootDir, xpiName);
 
@@ -85,6 +87,7 @@ async function createXpi(version) {
 }
 
 async function release() {
+  await verifyBundledModel(rootDir);
   console.log('ZotSeek Release\n');
 
   // Step 1: Run bumpp to get new version. Interactive by default; pass an

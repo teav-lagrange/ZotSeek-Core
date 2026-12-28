@@ -1,4 +1,5 @@
 const esbuild = require('esbuild');
+const { verifyBundledModel } = require('./bundled-model');
 const fs = require('fs');
 const path = require('path');
 
@@ -8,11 +9,6 @@ const isWatch = args.includes('--watch');
 
 const buildDir = path.resolve(__dirname, isDev ? '../build-dev' : '../build');
 const srcDir = path.resolve(__dirname, '../src');
-
-// Ensure build directory exists
-if (!fs.existsSync(buildDir)) {
-  fs.mkdirSync(buildDir, { recursive: true });
-}
 
 // Copy static files
 function copyStaticFiles() {
@@ -35,16 +31,6 @@ function copyStaticFiles() {
     if (fs.existsSync(srcPath)) {
       fs.cpSync(srcPath, destPath, { recursive: true });
       console.log(`Copied ${dir}/`);
-
-      // Special handling for models directory
-      if (dir === 'content') {
-        const modelsPath = path.resolve(srcPath, 'models');
-        if (fs.existsSync(modelsPath)) {
-          const destModelsPath = path.resolve(destPath, 'models');
-          fs.cpSync(modelsPath, destModelsPath, { recursive: true });
-          console.log('  - Copied bundled model files');
-        }
-      }
     }
   }
 
@@ -236,7 +222,10 @@ const collectionExportDialogBuildOptions = {
 
 async function build() {
   try {
+    await verifyBundledModel(path.resolve(__dirname, '..'));
+    fs.mkdirSync(buildDir, { recursive: true });
     copyStaticFiles();
+    await verifyBundledModel(buildDir);
     copyTransformersV3Files();
 
     const entries = [buildOptions, workerBuildOptions, searchDialogBuildOptions,
