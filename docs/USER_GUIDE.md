@@ -120,7 +120,7 @@ Use **Refresh Stats** to check coverage. **Compact Database** reclaims free spac
 
 ZotSeek stores text and embeddings in `zotseek.sqlite` in the Zotero data directory. Zotero Sync does not transfer this file. Quit Zotero before backing up the directory. Keep the backup until you have checked the new index.
 
-This development version upgrades index schemas v7 through v10 to v11. If ZotSeek reports an unsupported older index, quit Zotero, back up the directory and set aside only `zotseek.sqlite` and its matching sidecar files. Leave `zotero.sqlite` in place. Restart Zotero and index your papers again.
+ZotSeek-Core upgrades index schemas v7 through v10 to v11 on first use. If ZotSeek reports an unsupported older index, quit Zotero, back up the directory and set aside only `zotseek.sqlite` and its matching sidecar files. Leave `zotero.sqlite` in place. Restart Zotero and index your papers again.
 
 ### Privacy and removal
 

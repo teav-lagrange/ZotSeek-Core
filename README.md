@@ -2,7 +2,7 @@
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** We’re preparing `v2.1.0-alpha-2`. See [GitHub Releases](https://github.com/teav-lagrange/ZotSeek-Core/releases) for available builds and release notes.
+**Requires Zotero 11.x.** [Download v2.1.0-alpha-2 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-2). This pre-release is for testing.
 
 ## Install and run your first search
 
