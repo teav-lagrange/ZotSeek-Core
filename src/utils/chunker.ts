@@ -9,6 +9,7 @@
  * - full: Title + Abstract + PDF sections (thorough, for deep research)
  */
 
+import { MAX_EMBEDDING_CHARS } from './embedding-limits';
 import {
   findReferencesHeader,
   splitAtReferencesHeader,
@@ -76,7 +77,7 @@ export type IndexingMode = 'abstract' | 'full';
 const DEFAULT_OPTIONS: Omit<Required<ChunkOptions>, 'totalPages' | 'includeNotes'> = {
   maxTokens: 2000,    // ~6000 chars - larger chunks for better context capture on Firefox 140+
   maxChunks: 100,     // Allow up to 100 paragraphs per paper (covers most papers)
-  maxChars: 8000,     // Must match embedding worker MAX_CHARS (hard character ceiling)
+  maxChars: MAX_EMBEDDING_CHARS,
 };
 
 // Patterns to identify section boundaries
@@ -194,15 +195,12 @@ function splitChunkByCharLimit(chunk: Chunk, maxChars: number): Chunk[] {
 
   // Extract title prefix (everything before first \n\n) to prepend to each sub-chunk
   const separatorIdx = chunk.text.indexOf('\n\n');
-  const titlePrefix = separatorIdx >= 0 ? chunk.text.substring(0, separatorIdx) : '';
-  const body = separatorIdx >= 0 ? chunk.text.substring(separatorIdx + 2) : chunk.text;
-  const prefixLen = titlePrefix.length + 2; // +2 for \n\n
-  const availableChars = maxChars - prefixLen;
-
-  if (availableChars <= 0) {
-    // Title alone exceeds limit; just truncate the whole chunk
-    return [{ ...chunk, text: chunk.text.substring(0, maxChars) }];
-  }
+  // Split an oversized title as ordinary text if repeating it would leave
+  // no room for even one Unicode character from the body.
+  const repeatTitle = separatorIdx > 0 && separatorIdx + 4 <= maxChars;
+  const titlePrefix = repeatTitle ? chunk.text.substring(0, separatorIdx) : '';
+  const body = repeatTitle ? chunk.text.substring(separatorIdx + 2) : chunk.text;
+  const availableChars = maxChars - (repeatTitle ? titlePrefix.length + 2 : 0);
 
   const sentences = splitIntoSentences(body);
   const result: Chunk[] = [];
@@ -478,7 +476,7 @@ function splitTextIntoChunks(
   const paragraphs: Array<{ text: string; start: number; end: number }> = [];
   let searchPos = 0;
   for (const p of paragraphSplits) {
-    if (p.trim().length > 50) {
+    if (p.trim().length > (type === 'note' ? 0 : 50)) {
       const idx = text.indexOf(p, searchPos);
       const start = idx >= 0 ? idx : searchPos;
       paragraphs.push({ text: p, start, end: start + p.length });
@@ -808,30 +806,8 @@ export function chunkDocumentEx(
  * one. The title is prefixed to every chunk so a note hit still carries the
  * paper it belongs to.
  */
-export function chunkNoteText(
-  title: string,
-  noteText: string,
-  options: ChunkOptions = {}
-): Chunk[] {
-  const opts = { ...DEFAULT_OPTIONS, ...options };
-  const text = (noteText || '').trim();
-  if (!text) return [];
-
-  const chunks = splitTextIntoChunks(text, title, opts.maxTokens, 'note');
-  return chunks.slice(0, opts.maxChunks).map((chunk, i) => ({
-    ...chunk,
-    index: i,
-    // splitTextIntoChunks always stamps offsets and an estimated page number,
-    // which are meaningful for PDF text and fiction for a note: the estimate
-    // climbs one "page" per ~3000 characters of NOTE text. Those values are
-    // persisted and consumed — the results table renders "p. 1, ¶1" and a
-    // double-click would open the PDF at an unrelated page — so a note chunk
-    // carries no location at all and callers fall back to opening the item.
-    pageNumber: undefined,
-    paragraphIndex: undefined,
-    startChar: undefined,
-    endChar: undefined,
-  }));
+export function chunkNoteText(title: string, noteText: string, options: ChunkOptions = {}): Chunk[] {
+  return chunkNotesEx(title, [{ key: '', text: noteText }], options).chunks;
 }
 
 /**
@@ -843,46 +819,34 @@ export interface NoteSource {
   text: string;
 }
 
-/**
- * Chunk each of an item's notes on its own.
- *
- * Joining the notes into one string and chunking that was wrong twice over:
- * the separator between two notes is the same blank line the chunker splits
- * paragraphs on, so unrelated notes ended up sharing a chunk and therefore a
- * vector, and editing any note changed the joined text and forced every note
- * chunk to be re-embedded.
- *
- * `maxChunks` is a per-ITEM budget, so it is enforced here over the combined
- * set rather than per note. `chunkNoteText` keeps its own slice as a bound on
- * the work a single runaway note can cause; it cannot change the result,
- * because a note that alone fills the budget leaves nothing for the rest
- * either way.
- */
-export function chunkNotes(
-  title: string,
-  notes: NoteSource[],
-  options: ChunkOptions = {}
-): Chunk[] {
-  const opts = { ...DEFAULT_OPTIONS, ...options };
-  const out: Chunk[] = [];
-
+/** Each note keeps its identity. The item has one shared note budget,
+ * independent of the summary and document budget. */
+export function chunkNotesEx(
+  title: string, notes: NoteSource[], options: ChunkOptions = {},
+): { chunks: Chunk[]; wasTruncated: boolean } {
+  const { maxTokens, maxChunks, maxChars } = { ...DEFAULT_OPTIONS, ...options };
+  const limit = Math.min(maxChars, MAX_EMBEDDING_CHARS);
+  const chunks: Chunk[] = [];
   for (const note of notes || []) {
-    if (out.length >= opts.maxChunks) break;
-    const noteChunks = chunkNoteText(title, note?.text || '', options);
-    for (const chunk of noteChunks) {
-      if (out.length >= opts.maxChunks) break;
-      out.push({
-        ...chunk,
-        // Re-based across the combined set: the primary key is
-        // (item_pk, chunk_index, model_id), so a repeated index would
-        // silently overwrite an earlier note's chunk.
-        index: out.length,
-        noteKey: note?.key || undefined,
+    const text = note?.text?.trim();
+    if (!text) continue;
+    if (chunks.length >= maxChunks) return { chunks, wasTruncated: true };
+    const pieces = splitTextIntoChunks(text, title, maxTokens, 'note');
+    const bounded = enforceCharLimitEx(pieces, limit, maxChunks - chunks.length);
+    for (const piece of bounded.chunks) {
+      // Notes have no PDF location. Only copy the text and token estimate.
+      chunks.push({
+        index: chunks.length, type: 'note', text: piece.text, tokenCount: piece.tokenCount,
+        noteKey: note.key || undefined,
       });
     }
+    if (bounded.truncatedByCharLimit) return { chunks, wasTruncated: true };
   }
+  return { chunks, wasTruncated: false };
+}
 
-  return out;
+export function chunkNotes(title: string, notes: NoteSource[], options: ChunkOptions = {}): Chunk[] {
+  return chunkNotesEx(title, notes, options).chunks;
 }
 
 /**

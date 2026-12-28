@@ -1,6 +1,87 @@
 # Changelog
 
-All notable changes to ZotSeek - Semantic Search for Zotero will be documented in this file.
+This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
+
+## [2.1.0-alpha-1] - Unreleased
+
+ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (by TEAV Inc.). This alpha is based on ZotSeek 2.0.0-beta.1.
+
+### Before installing
+
+- **Zotero 11.x is required.** Install the XPI and subsequent updates manually. Both update URLs use placeholder addresses under `.invalid`.
+- **Installing ZotSeek-Core replaces ZotSeek in the same profile.** Both use the plugin ID `zotseek@zotero.org`.
+- **Back up your index before upgrading.** ZotSeek-Core upgrades `zotseek.sqlite` schemas v7 through v9 to v10 and opens v10 indexes directly. Earlier indexes require reindexing. Legacy `zs_*` tables in Zotero’s own database remain untouched.
+
+### Changed
+
+- The search window, Similar Documents, JavaScript API, REST API and MCP server share one search service and vector cache.
+- One [indexing engine](docs/SEARCH_ARCHITECTURE.md#shared-search-and-indexing) handles manual and automatic updates, note backfill, model coverage and repair. Searches remain available during normal indexing.
+- [WebAssembly SIMD](docs/SEARCH_ARCHITECTURE.md#simd-scoring-and-javascript-fallback) narrows the candidate list for 768- and 1,024-dimensional vectors. JavaScript computes the final scores and handles the full scan when SIMD is unavailable or the vector size is unsupported.
+- ZotSeek-Core batches SQLite reads and index writes.
+- Native Zotero 11 APIs handle logging, menus, events and notifications. Only the virtualized results tables use Zotero Plugin Toolkit.
+
+### Removed
+
+- Removed ZotSeek’s passage suggestions from Zotero’s citation dialog and the code that patched Zotero methods at runtime.
+- Removed compatibility code for Zotero versions before 11.
+
+### Fixed
+
+- Multi-query searches apply the similarity threshold to each semantic query and keep the best matching passage per item. Literal matches remain eligible in AND and OR searches.
+- Keyword searches include eligible group libraries and respect library and collection filters. Searches honour limits above 50, exclude books before ranking when requested and show each matching passage once in hybrid mode.
+- Searches report embedding service failures separately from empty results.
+- Indexing loads unopened libraries before checking exclusions. Manual updates detect edits to titles, abstracts and enabled notes while preserving unchanged passages.
+- Interrupted indexing jobs retain their scope across unrelated jobs. Automatic updates and note backfill in abstract mode preserve previously indexed document passages, vectors and page coverage.
+- Long notes are split before inference. Indexing reports partial coverage when a note reaches the limit. Server indexing isolates rejected inputs and adjusts timeouts for slow batches.
+- Local model discovery accepts an API key before the first request. Preferences remain accessible when Zotero’s HTTP server is off.
+- Models whose names normalize to the same ID keep separate registrations and indexes.
+- Concurrent full-text writes keep passages attached to the correct items. Migration backups record the detected schema version. Upgrades through v9 restore both passage indexes before the first search.
+
+### API changes
+
+- [`api.indexItems()`](docs/API.md) returns `empty`, `busy`, `cancelled`, `unchanged`, `completed` or `partial` in the result’s `status` field. Storage failures reject the promise. A pass that saves no passages preserves the previous indexing mode and duration.
+- In `api.getStats()`, `totalPapers` counts distinct non-orphan items in the index. `indexedPapers` counts those with at least one stored passage. Each item counts once, even if several models cover it.
+- [MCP and REST](docs/MCP.md#mcp-tools) report `ready` when at least one item has completed indexing for the active model. Check `coverage` for completeness and `modelLoaded` for pipeline state.
+
+### Development
+
+- CI checks Node.js 22 and 26, verifies the production XPI against the build and runs a development build on Node.js 26. The full and production npm audits block critical findings.
+- Updated esbuild to 0.28.2 and replaced Archiver with yazl 3.3.1. Run `npm run package:xpi` after a production build to create a local XPI without bumping the version.
+- Refreshed transitive dependencies. Three [high-severity npm findings](docs/DEVELOPMENT.md#dependency-audit-for-210-alpha-1) remain in the Transformers.js 3.8.1 dependency tree.
+- Builds and packaging check the bundled ONNX model’s size and SHA-256 digest. Missing or corrupt files and Git LFS pointers fail the check.
+- Production builds exclude the self-test runner. `npm run typecheck` fails on any TypeScript error in the plugin or its tests.
+
+---
+
+*The entries below cover the original ZotSeek.*
+
+## [2.0.0-beta.1] - 2026-12-26
+
+ZotSeek now also works where you write: in Zotero's citation dialog. Nothing is removed, the database format is the same and nothing has to be indexed again.
+
+### Added
+- **Related passages in Zotero's citation dialog.** Type or paste a sentence, or a term such as "white box paradox", in the Add/Edit Citation dialog (List mode, citing items): when Zotero's own title, creator and year search matches nothing, a **Related passages via ZotSeek** section lists up to 8 indexed papers close to it, each with a passage from it and, when known, the PDF page. A paper that is close in meaning does not necessarily support the sentence, so read the passage. None of these results is selected for you: pick one with the arrow keys and Enter, or with a click. When nothing is close enough the dialog says so. Notes are never searched or shown there, papers already in the citation are not repeated, and a locator in the sentence ("chapter 5") is not put in the citation for a paper picked from the section. On by default; turn it off under **Settings → ZotSeek → Search Settings**. In English and Chinese (zh-CN).
+- On 70 sentences with one citation each, searched in a library of 2,601 papers, the paper actually cited was in the first 5 results for 36 and in the first 8 for 39. Other suitable papers count as misses in these figures. Of 30 sentences on subjects the library does not cover, 28 showed nothing. Of 51 terms of two or three words that Zotero's search did not match, 42 found papers; 25 pairs of surnames cited in those papers and 10 terms on other subjects found nothing.
+
+### Changed
+- New icon: a Z whose diagonal is the handle of a magnifier, with a dot in the lens. The old one was drawn for large sizes and blurred into a smudge in the toolbar. The toolbar, PDF reader and Tools menu version now takes its line colour from Zotero's theme, so it stays readable in dark mode.
+- The index now stays in memory until something changes it. It used to be read again on the first search more than five minutes after it was loaded.
+- Loading it is faster and takes much less memory. On a Mac with Apple Silicon and a library of 2,601 papers (about 150,000 passages): loading went from 5.3 s to 1.0 s, the first search after starting Zotero from 5.7 s to 1.5 s, and the peak memory above rest for that search, model included, from 6.1 GB to 1.6 GB. The top 20 results were the same.
+
+### Fixed
+- With a library indexed under more than one embedding model, the passage shown for a result could come from another model's index. Passages now come from the active model everywhere: the search dialog, Find Similar, the MCP server and the REST API.
+- Leaving a group no longer leaves the search dialog holding that group's local item ids. The group's passages stay in the index and are found again after rejoining.
+
+### Technical
+- Tested on macOS: the citation dialog on Zotero 11.0, 10.0.11, 9.0.6 and 8.0.5, and end to end on 11.0 in LibreOffice and Word for Mac (new citation, second citation, a paper added to an existing citation, bibliography). In Word, one citation was also added from Zotero's own button, on a library of 2,601 papers. In Google Docs (Chrome, Zotero Connector 5.0.218, Zotero 11.0): two citations, one from a sentence and one from a term, and the bibliography.
+- Not tested: Word on Windows, and Windows and Linux in general.
+- The dialog has no plugin API, so `src/ui/citation-dialog-hook.ts` overrides methods on the objects of each open dialog, after checking that every member it uses exists. See [docs/SEARCH_ARCHITECTURE.md](https://github.com/teav-lagrange/ZotSeek-Core/blob/a30040e76c677bcd5257819e9de7e14392771c2c/docs/SEARCH_ARCHITECTURE.md#related-passages-in-the-citation-dialog).
+- The relevance floor is measured per embedding model on 20 fixed off-topic sentences and stored in the pref `zotseek.relevanceFloor`.
+- The cache is loaded in pages of 50 papers without passage text or abstracts (`src/core/vector-decoder.ts`, `src/core/embedding-cache.ts`). Every write to the index invalidates it, including for the copies held by other windows.
+- `SearchOptions` gains `candidateFilter`, and `SearchEngine` gains `bestSimilarity()` and `countPapers()`.
+- `icon-toolbar.svg` uses `context-fill`, which only resolves for SVGs loaded as images; `inlineThemeColor()` swaps it for `currentColor` in the copy inlined in the reader. The library button sets its own `fill`, because Zotero's rule for it sits on the id of the button ours is cloned from. The PNGs are rendered from `docs/images/icon.svg`.
+
+---
 
 ## [1.23.1] - 2026-12-24
 

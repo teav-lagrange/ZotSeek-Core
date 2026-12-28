@@ -67,20 +67,14 @@ export class ItemTreeIndexColumn {
 
     this.vectorStore = vectorStore;
 
-    const itm = Zotero?.ItemTreeManager;
-    if (!itm || typeof itm.registerColumns !== 'function') {
-      this.logger.warn('Zotero.ItemTreeManager.registerColumns unavailable — column not registered');
-      return;
-    }
-
     try {
-      const registered = await itm.registerColumns({
+      const key = Zotero.ItemTreeManager.registerColumn({
         dataKey: COLUMN_DATA_KEY,
         label: 'ZotSeek',
         pluginID: 'zotseek@zotero.org',
         dataProvider: (item: any, _dataKey: string) => this.getCellText(item),
         zoteroPersist: ['width', 'hidden', 'sortDirection'],
-        // Zotero 9 expects width as a string (e.g. "40"), not a number.
+        // Zotero expects a string width.
         width: '40',
         staticWidth: true,
         // Show the column in the main library view by default. Users can hide
@@ -89,34 +83,14 @@ export class ItemTreeIndexColumn {
         enabledTreeIDs: ['main'],
       });
 
-      // registerColumns returns an array of registered dataKeys (or false per
-      // failed registration). Zotero prefixes each with the plugin ID, so the
-      // returned key, not COLUMN_DATA_KEY, is what unregisterColumns knows.
-      const flat = Array.isArray(registered) ? registered : [registered];
-      const key = flat.find((v: any) => v);
-      this.registeredKey = key ? String(key) : null;
+      // Zotero returns the namespaced key used by both settings and unregistration.
       if (!key) {
-        this.logger.warn(`registerColumns returned ${JSON.stringify(registered)} for ${COLUMN_DATA_KEY}`);
+        this.logger.warn('Index status column could not be registered');
         return;
       }
-
-      // First-run UX: surface the column the first time the user installs
-      // this version. After that we respect their visibility preference via
-      // zoteroPersist. A pref guards against re-showing the column if the
-      // user has explicitly hidden it.
-      try {
-        const PREF_SHOWN = 'zotseek.indexStatusColumn.firstShown';
-        const alreadyShown = Zotero.Prefs.get(PREF_SHOWN, true);
-        if (!alreadyShown) {
-          const revealed = await this.showColumnOnce();
-          // Only burn the flag once we have actually flipped the column.
-          // If the tree isn't ready yet, fall through so the next startup
-          // can try again.
-          if (revealed) Zotero.Prefs.set(PREF_SHOWN, true, true);
-        }
-      } catch (e: any) {
-        this.logger.debug(`first-run column reveal skipped: ${e?.message || e}`);
-      }
+      this.registeredKey = key;
+      const pane = Zotero.getMainWindow()?.ZoteroPane;
+      await this.onViewReady(pane, pane?.itemsView);
       this.logger.info(`Registered item-tree column "${COLUMN_DATA_KEY}"`);
     } catch (e: any) {
       this.logger.error(`Failed to register column: ${e?.message || e}`);
@@ -129,10 +103,7 @@ export class ItemTreeIndexColumn {
   async unregister(): Promise<void> {
     if (!this.registeredKey) return;
     try {
-      const itm = Zotero?.ItemTreeManager;
-      if (itm && typeof itm.unregisterColumns === 'function') {
-        await itm.unregisterColumns(this.registeredKey);
-      }
+      Zotero.ItemTreeManager.unregisterColumn(this.registeredKey);
     } catch (e: any) {
       this.logger.warn(`Failed to unregister column: ${e?.message || e}`);
     }
@@ -145,41 +116,26 @@ export class ItemTreeIndexColumn {
     }
   }
 
-  /**
-   * One-shot: ask the main item tree to unhide our column. Used the very
-   * first time the column is registered so users see the new indicator.
-   *
-   * `toggleHidden` on the virtualized table expects a numeric index into
-   * its internal column array, not a dataKey — caught while debugging.
-   */
-  private async showColumnOnce(): Promise<boolean> {
-    // Retry briefly because at startup the item tree's internal column
-    // array can lag behind ItemTreeManager.registerColumns by a tick or two.
-    // We poll a handful of times with short backoff before giving up; this
-    // keeps the auto-show cheap when the tree is already ready and resilient
-    // when it isn't.
-    const MAX_TRIES = 10;
-    const DELAY_MS = 300;
-    for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-      try {
-        const win = Zotero.getMainWindow();
-        const itemsView = win?.ZoteroPane?.itemsView;
-        const tree = itemsView?.tree;
-        const inner = tree?._columns;
-        if (inner && typeof inner.getAsArray === 'function') {
-          const arr = inner.getAsArray();
-          const idx = arr.findIndex((c: any) => String(c.dataKey || '').includes(COLUMN_DATA_KEY));
-          if (idx >= 0) {
-            if (arr[idx].hidden) inner.toggleHidden(idx);
-            return !inner.getAsArray()[idx].hidden;
-          }
-        }
-      } catch (e: any) {
-        this.logger.debug(`showColumnOnce attempt ${attempt}: ${e?.message || e}`);
+  /** Supply a first-run default without overriding a saved choice or touching the private tree. */
+  async onViewReady(pane: any, itemsView: any): Promise<void> {
+    const key = this.registeredKey;
+    const pref = 'zotseek.indexStatusColumn.firstShown';
+    if (!key || !itemsView?.prefsId || Zotero.Prefs.get(pref, true)) return;
+    try {
+      const id = itemsView.prefsId;
+      const settings = pane.getItemTreeColumnPrefs(id);
+      if (!settings) return; // Library view initialization is still in progress.
+      if (settings[key]?.hidden === undefined) {
+        pane.setItemTreeColumnPrefs(id, {
+          ...settings,
+          [key]: { ...settings[key], hidden: false },
+        });
+        await itemsView.reloadColumnPrefs();
       }
-      await new Promise(r => setTimeout(r, DELAY_MS));
+      Zotero.Prefs.set(pref, true, true);
+    } catch (error) {
+      this.logger.warn('Could not initialize column visibility', error);
     }
-    return false;
   }
 
   /**
@@ -329,7 +285,7 @@ export class ItemTreeIndexColumn {
    * the column in several windows and library tabs at once (#70).
    */
   private refreshTree(): void {
-    if (this.refreshTimer) return;
+    if (!this.registeredKey || this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = null;
       for (const win of Zotero.getMainWindows?.() || []) {
@@ -337,11 +293,7 @@ export class ItemTreeIndexColumn {
           try {
             const tree = itemsView.tree;
             if (tree && typeof tree.invalidate === 'function') {
-              // Clear Zotero's internal row cache so dataProvider is re-called
-              // for visible rows. Without this, invalidate() re-renders from
-              // stale cached cell text. This is the same pattern Zotero uses
-              // internally for preference-driven repaints.
-              if (itemsView._rowCache) itemsView._rowCache = {};
+              itemsView.invalidateRowCache(true);
               tree.invalidate();
             }
           } catch {

@@ -53,9 +53,11 @@ Any other MCP client that supports the HTTP transport works the same way (for ex
 
 `mode` mirrors the ZotSeek UI: **hybrid** fuses semantic and keyword results with RRF, honoring your ZotSeek preferences including automatic weight adjustment, so it returns the same ranking you see in the ZotSeek dialog; **semantic** uses embeddings only (same code path as the [JS API](API.md)'s `search()`); **keyword** uses Zotero's keyword search only. `granularity` controls whether you get one result per paper (`papers`, best-matching chunk) or every matching chunk as its own result (`passages`).
 
-`library_key` narrows `search` to a single library; when omitted, results come from every indexed library. Note the different default on `find_similar`: there `library_key` identifies the library of the *source* item and defaults to `user`.
+`library_key` narrows `search` to one library. By default, semantic search covers all libraries indexed with the active model. Keyword search covers the personal library and accessible groups with at least one item indexed under any model. An explicit group filter also allows keyword search in an unindexed group. For `find_similar`, `library_key` identifies the source item's library and defaults to `user`.
 
-For `index_status`, `ready` is `true` when the index contains papers; the embedding model itself lazy-loads on the first search, adding ~30s to that first call when `modelLoaded` is `false`. `modelLoaded` reports whether that pipeline is already warm. A `ready: true, modelLoaded: false` status means searches will work but the first one will be slow. `activeModel` is the short identifier of the currently configured embedding model (e.g. `"bge-m3"`). `coverage` is `{ covered, total }` — the number of library items indexed under that model vs. the total items in the index, letting agents detect when a model switch has left items to be re-indexed.
+`index_status` and `GET /zotseek/stats` set `ready` to `true` when the active model covers at least one paper. After a model switch, `indexedPapers` may be positive while `ready` is `false`. For example, `coverage: { covered: 1, total: 6 }` means one of the six papers in the index has completed indexing for `activeModel`. This counts as ready with partial coverage.
+
+`modelLoaded` reports whether the active embedding pipeline is already loaded. The first semantic search can load it on demand. Neither flag checks whether a local inference server is reachable.
 
 ### Result shape
 

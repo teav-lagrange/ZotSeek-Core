@@ -6,6 +6,7 @@
  *
  * Module-level functions (pitfall #6); uses the Zotero global directly.
  */
+import { getZoteroServerPort } from '../utils/zotero-helper';
 import { Logger } from '../utils/logger';
 import { ZotSeekMCPEndpoint, MCP_PATH } from './mcp-endpoint';
 import {
@@ -25,7 +26,13 @@ export const MCP_SERVER_PREF = 'zotseek.mcpServer.enabled';
 let registered = false;
 let observerSymbol: symbol | null = null;
 
-const ALL_PATHS = [MCP_PATH, REST_PATHS.search, REST_PATHS.similar, REST_PATHS.stats, OPEN_PATH];
+const routes = [
+  [MCP_PATH, ZotSeekMCPEndpoint],
+  [REST_PATHS.search, ZotSeekSearchEndpoint],
+  [REST_PATHS.similar, ZotSeekSimilarEndpoint],
+  [REST_PATHS.stats, ZotSeekStatsEndpoint],
+  [OPEN_PATH, ZotSeekOpenEndpoint],
+] as const;
 
 export function registerEndpoints(): void {
   if (registered) return;
@@ -33,13 +40,14 @@ export function registerEndpoints(): void {
     logger.warn('Zotero.Server.Endpoints not available; cannot register');
     return;
   }
-  Zotero.Server.Endpoints[MCP_PATH] = ZotSeekMCPEndpoint;
-  Zotero.Server.Endpoints[REST_PATHS.search] = ZotSeekSearchEndpoint;
-  Zotero.Server.Endpoints[REST_PATHS.similar] = ZotSeekSimilarEndpoint;
-  Zotero.Server.Endpoints[REST_PATHS.stats] = ZotSeekStatsEndpoint;
-  Zotero.Server.Endpoints[OPEN_PATH] = ZotSeekOpenEndpoint;
+  const endpoints = Zotero.Server.Endpoints;
+  if (routes.some(([path]) => path in endpoints)) {
+    logger.warn('A ZotSeek route is already owned by another handler. HTTP endpoints disabled.');
+    return;
+  }
+  for (const [path, handler] of routes) endpoints[path] = handler;
   registered = true;
-  const port = Zotero.Server?.port;
+  const port = getZoteroServerPort();
   if (port) {
     logger.info(`Local endpoints registered on http://127.0.0.1:${port} (MCP: ${MCP_PATH})`);
   } else {
@@ -53,9 +61,10 @@ export function registerEndpoints(): void {
 
 export function unregisterEndpoints(): void {
   if (!registered) return;
-  for (const path of ALL_PATHS) {
+  for (const [path, handler] of routes) {
     try {
-      delete Zotero.Server.Endpoints[path];
+      const endpoints = Zotero.Server?.Endpoints;
+      if (endpoints?.[path] === handler) delete endpoints[path];
     } catch {
       // ignore — endpoint may already be gone
     }

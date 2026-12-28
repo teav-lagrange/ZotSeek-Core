@@ -113,9 +113,9 @@ const TOOL_DEFINITIONS = [
   {
     name: 'index_status',
     description:
-      'Report ZotSeek index status: number of indexed papers, total chunks, ' +
-      'embedding model, last-indexed time. Call this first to check whether ' +
-      'search results will be meaningful.',
+      'Report paper and passage counts, active-model coverage and last indexing time. ' +
+      'Ready means at least one paper is covered by the active model. ' +
+      'Check coverage for completeness and modelLoaded for pipeline state.',
     inputSchema: { type: 'object', properties: {} },
   },
 ];

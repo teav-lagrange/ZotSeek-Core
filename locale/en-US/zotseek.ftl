@@ -4,15 +4,6 @@
 
 ## Context menu items
 
-zotseek-menu-findSimilar = Find Similar Documents
-zotseek-menu-submenu = ZotSeek
-zotseek-menu-openZotSeek = Search Library...
-zotseek-menu-indexSelected = Index Selected Items
-zotseek-menu-indexCollection = Index Current Collection
-zotseek-menu-updateLibrary = Update Entire Library
-zotseek-menu-backfillNotes = Add Note Text to Existing Items
-zotseek-menu-repairIndex = Verify and Repair Index
-zotseek-menu-removeFromIndex = Remove from Index
 zotseek-menu-findRelated = Find Related Documents
 
 ## Toolbar
@@ -37,7 +28,7 @@ zotseek-pref-compactDatabase =
     .label = Compact Database
 zotseek-pref-autoCompact =
     .label = Compact automatically when Zotero is idle
-zotseek-pref-autoCompactDesc = Requires Zotero 10 or later. Runs only when there is meaningful space to reclaim and no indexing is in progress.
+zotseek-pref-autoCompactDesc = Runs only when there is meaningful space to reclaim and no indexing is in progress.
 zotseek-pref-indexModeMismatch = Index Mode Mismatch
 zotseek-pref-indexModeMismatchDesc = Your index was built with { $indexedMode } mode, but your current setting is { $currentMode }.
 zotseek-pref-indexModeMismatchAction = Click "Rebuild Index" below to apply your new indexing mode setting.
@@ -87,15 +78,15 @@ zotseek-pref-maxTokensDesc = Chunk size ceiling (200-8000)
 zotseek-pref-maxChunks = Max chunks per paper
 zotseek-pref-maxChunksDesc = Limit for long documents (1-200)
 zotseek-pref-excludeBooks =
-    .label = Exclude books from indexing
-zotseek-pref-excludeBooksDesc = Books lack paper sections and are too long to index well.
+    .label = Exclude books from indexing and search
+zotseek-pref-excludeBooksDesc = Hides books already in the index. Turn this off to include them in results again.
 zotseek-pref-excludeTag = Exclude tag
 zotseek-pref-excludeTagDesc = Items with this tag will be skipped during indexing. Leave empty to disable.
 zotseek-pref-actions = Actions
 zotseek-pref-updateIndex =
     .label = Update Index
 zotseek-pref-recommended = ✓ Recommended
-zotseek-pref-updateIndexDesc = Index all unindexed items in the selected libraries. Resumes safely from where you left off.
+zotseek-pref-updateIndexDesc = Add missing items and refresh edited titles, abstracts and enabled notes in the selected libraries.
 zotseek-pref-rebuildIndex =
     .label = Rebuild Index
 zotseek-pref-rebuildIndexDesc = Clear and re-index all items with current settings. Use after changing indexing mode.
@@ -283,7 +274,7 @@ zotseek-indexing-selectCollection = Please select a collection first.
 zotseek-indexing-emptyCollection = Collection "{ $name }" has no items to index.
 zotseek-indexing-emptyCollections = The { $count } selected collections have no items to index.
 zotseek-indexing-updateTitle = ZotSeek - Update Library Index
-zotseek-indexing-updateConfirmMsg = This will index all unindexed items in { $scope } for semantic search.
+zotseek-indexing-updateConfirmMsg = This will index new items and refresh edited titles, abstracts and enabled notes in { $scope }.
 zotseek-indexing-scopeUser = your personal library
 zotseek-indexing-scopeAll = all your libraries (personal + groups)
 
@@ -367,7 +358,7 @@ zotseek-indexing-removeFailed = Failed to remove from index
 zotseek-indexing-mode = Indexing mode: { $mode }
 zotseek-indexing-checking = Checking for already-indexed items...
 zotseek-indexing-skippedExcluded = ✓ Skipped { $count } excluded items (tag)
-zotseek-indexing-skippedIndexed = ✓ Skipped { $count } already-indexed items
+zotseek-indexing-skippedIndexed = ✓ Skipped { $count } unchanged items
 zotseek-indexing-allIndexed = All items already indexed!
 zotseek-indexing-allInIndex = ✓ { $count } items already in index
 zotseek-indexing-nothingToIndex = Nothing to index — all items are up to date!
@@ -383,7 +374,7 @@ zotseek-indexing-checkpoint = ✓ Checkpoint { $current }/{ $total }: { $items }
 zotseek-indexing-complete = Indexing Complete!
 zotseek-indexing-completeMode = ✓ Mode: { $mode }
 zotseek-indexing-completePrevious = ✓ Previously indexed: { $count } items
-zotseek-indexing-completeNew = ✓ Newly indexed: { $count } items
+zotseek-indexing-completeNew = ✓ Indexed or updated { $count } items
 zotseek-indexing-completeChunks = ✓ Total chunks: { $count }
 zotseek-indexing-completeAvg = ✓ Avg chunks/item: { $avg }
 zotseek-indexing-completeDuration = ✓ Duration: { $duration }
@@ -404,7 +395,7 @@ zotseek-indexing-alreadyUpToDate = ✓ Already up to date
 zotseek-indexing-embedding = Embedding { $current }/{ $total }...
 zotseek-indexing-saving = Saving...
 zotseek-indexing-chunksIndexed = ✓ { $count } chunks indexed
-zotseek-indexing-chunksIndexedWithFailed = ✓ { $count } chunks indexed ({ $failed } failed)
+zotseek-indexing-chunksIndexedWithFailed = ⚠ { $count } chunks indexed ({ $failed } failed)
 
 ## Export to Collection (issue #28)
 
@@ -448,3 +439,12 @@ zotseek-prefs-exclusions = Exclusions
 
 zotseek-pref-embeddingModelTitle = Embedding Model
 zotseek-pref-manageModelsTitle = Manage downloaded models
+
+# Indexing and repair window
+zotseek-progress-pause = Pause
+zotseek-progress-resume = Resume
+zotseek-progress-cancel = Cancel
+zotseek-progress-close = Close
+zotseek-progress-paused = Paused
+zotseek-progress-eta = Time left
+zotseek-progress-starting = Starting…

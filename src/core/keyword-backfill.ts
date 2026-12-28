@@ -15,7 +15,7 @@
  * feeds it the embedding cache lives in search-engine.ts and hybrid-search.ts.
  */
 
-import type { TextSourceType } from './vector-store-sqlite';
+import type { TextSourceType } from './text-source-type';
 
 /** A chunk vector as the search cache holds it: already L2-normalized. */
 export interface ScorableChunk {

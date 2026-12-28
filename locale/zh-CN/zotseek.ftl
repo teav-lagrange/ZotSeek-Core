@@ -4,15 +4,6 @@
 
 ## Context menu items
 
-zotseek-menu-findSimilar = 查找相似文献
-zotseek-menu-submenu = ZotSeek
-zotseek-menu-openZotSeek = 搜索文献库...
-zotseek-menu-indexSelected = 索引选中项
-zotseek-menu-indexCollection = 索引当前合集
-zotseek-menu-updateLibrary = 更新整个文献库索引
-zotseek-menu-backfillNotes = 为已索引项目添加笔记文本
-zotseek-menu-repairIndex = 检查并修复索引
-zotseek-menu-removeFromIndex = 从索引中移除
 zotseek-menu-findRelated = 查找相关文献
 
 ## Toolbar
@@ -37,7 +28,7 @@ zotseek-pref-compactDatabase =
     .label = 压缩数据库
 zotseek-pref-autoCompact =
     .label = Zotero 空闲时自动压缩
-zotseek-pref-autoCompactDesc = 需要 Zotero 10 或更高版本。仅在有足够可回收空间且没有索引任务进行时运行。
+zotseek-pref-autoCompactDesc = 仅在有足够可回收空间且没有索引任务进行时运行。
 zotseek-pref-indexModeMismatch = 索引模式不匹配
 zotseek-pref-indexModeMismatchDesc = 您的索引是使用{ $indexedMode }模式构建的，但当前设置为{ $currentMode }。
 zotseek-pref-indexModeMismatchAction = 点击下方"重建索引"以应用新的索引模式设置。
@@ -87,15 +78,15 @@ zotseek-pref-maxTokensDesc = 分块大小上限（200-8000）
 zotseek-pref-maxChunks = 每篇文献最大分块数
 zotseek-pref-maxChunksDesc = 长文档限制（1-200）
 zotseek-pref-excludeBooks =
-    .label = 排除书籍
-zotseek-pref-excludeBooksDesc = 书籍缺乏论文结构且太长，不适合索引。
+    .label = 在索引和搜索中排除书籍
+zotseek-pref-excludeBooksDesc = 已建立索引的书籍也会隐藏。关闭此选项可重新在搜索结果中显示这些书籍。
 zotseek-pref-excludeTag = 排除标签
 zotseek-pref-excludeTagDesc = 带有此标签的条目将在索引时被跳过。留空以禁用。
 zotseek-pref-actions = 操作
 zotseek-pref-updateIndex =
     .label = 更新索引
 zotseek-pref-recommended = ✓ 推荐
-zotseek-pref-updateIndexDesc = 索引所选文献库中所有未索引的条目。可从上次中断处安全恢复。
+zotseek-pref-updateIndexDesc = 在所选文库中索引新条目，并更新已修改的标题、摘要和启用索引的笔记。
 zotseek-pref-rebuildIndex =
     .label = 重建索引
 zotseek-pref-rebuildIndexDesc = 清除并使用当前设置重新索引所有条目。更改索引模式后使用。
@@ -283,7 +274,7 @@ zotseek-indexing-selectCollection = 请先选择一个合集。
 zotseek-indexing-emptyCollection = 合集"{ $name }"没有可索引的条目。
 zotseek-indexing-emptyCollections = 选定的 { $count } 个合集没有可索引的条目。
 zotseek-indexing-updateTitle = ZotSeek - 更新文献库索引
-zotseek-indexing-updateConfirmMsg = 这将为{ $scope }中未索引的条目建立语义搜索索引。
+zotseek-indexing-updateConfirmMsg = 这将在{ $scope }中索引新条目，并更新已修改的标题、摘要和启用索引的笔记。
 zotseek-indexing-scopeUser = 您的个人文献库
 zotseek-indexing-scopeAll = 您的所有文献库（个人 + 群组）
 
@@ -353,7 +344,7 @@ zotseek-indexing-removeFailed = 从索引中移除失败
 zotseek-indexing-mode = 索引模式：{ $mode }
 zotseek-indexing-checking = 正在检查已索引的条目...
 zotseek-indexing-skippedExcluded = ✓ 跳过 { $count } 个已排除条目（标签）
-zotseek-indexing-skippedIndexed = ✓ 跳过 { $count } 个已索引条目
+zotseek-indexing-skippedIndexed = ✓ 已跳过 { $count } 个未更改的条目
 zotseek-indexing-allIndexed = 所有条目已索引！
 zotseek-indexing-allInIndex = ✓ { $count } 个条目已在索引中
 zotseek-indexing-nothingToIndex = 无需索引 — 所有条目均已是最新！
@@ -369,7 +360,7 @@ zotseek-indexing-checkpoint = ✓ 检查点 { $current }/{ $total }：{ $items }
 zotseek-indexing-complete = 索引完成！
 zotseek-indexing-completeMode = ✓ 模式：{ $mode }
 zotseek-indexing-completePrevious = ✓ 先前已索引：{ $count } 个条目
-zotseek-indexing-completeNew = ✓ 新索引：{ $count } 个条目
+zotseek-indexing-completeNew = ✓ 已索引或更新 { $count } 个条目
 zotseek-indexing-completeChunks = ✓ 总分块数：{ $count }
 zotseek-indexing-completeAvg = ✓ 平均分块/条目：{ $avg }
 zotseek-indexing-completeDuration = ✓ 时长：{ $duration }
@@ -390,7 +381,7 @@ zotseek-indexing-alreadyUpToDate = ✓ 已是最新
 zotseek-indexing-embedding = 嵌入 { $current }/{ $total }...
 zotseek-indexing-saving = 正在保存...
 zotseek-indexing-chunksIndexed = ✓ { $count } 个分块已索引
-zotseek-indexing-chunksIndexedWithFailed = ✓ { $count } 个分块已索引（{ $failed } 个失败）
+zotseek-indexing-chunksIndexedWithFailed = ⚠ { $count } 个分块已索引（{ $failed } 个失败）
 
 ## Export to Collection (issue #28)
 
@@ -420,3 +411,12 @@ zotseek-export-itemcountEmpty = No items to add.
 zotseek-export-statusExported = Added { $count } items to "{ $name }".
 zotseek-export-statusExportedSkipped = Added { $count } items to "{ $name }", { $skipped } skipped.
 zotseek-export-statusFailed = Failed to save results as collection.
+
+# Indexing and repair window
+zotseek-progress-pause = 暂停
+zotseek-progress-resume = 继续
+zotseek-progress-cancel = 取消
+zotseek-progress-close = 关闭
+zotseek-progress-paused = 已暂停
+zotseek-progress-eta = 剩余时间
+zotseek-progress-starting = 正在开始…

@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Recent search queries for the search dialog's main query box.
  *
@@ -125,7 +126,7 @@ export function clearSearchHistory(): void {
 /** Log without assuming Zotero is present (this module is unit-tested in Node). */
 function debugLog(message: string): void {
   try {
-    Zotero?.debug?.('[ZotSeek:SearchHistory] ' + message);
+    nativeLog.debug('SearchHistory', message);
   } catch {
     // Nothing to log to; the caller already has its fallback.
   }

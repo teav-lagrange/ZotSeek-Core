@@ -72,16 +72,7 @@ export function isMainWindowReady(win: any): boolean {
   return !!win?.ZoteroPane && win.document?.readyState === 'complete';
 }
 
-/**
- * Every loaded items view in a main window. Zotero 11 has one per library
- * tab (`ZoteroPane.libraryViews`), and `ZoteroPane.itemsView` is only the
- * active one; Zotero 10 has just `ZoteroPane.itemsView`.
- */
+/** Loaded trees in all library tabs. Reader-only windows have none. */
 export function itemsViewsOf(win: any): any[] {
-  const pane = win?.ZoteroPane;
-  if (!pane) return [];
-  const views = Array.isArray(pane.libraryViews)
-    ? pane.libraryViews.map((view: any) => view?.itemsView)
-    : [pane.itemsView];
-  return views.filter(Boolean);
+  return (win?.ZoteroPane?.libraryViews ?? []).map((view: any) => view?.itemsView).filter(Boolean);
 }

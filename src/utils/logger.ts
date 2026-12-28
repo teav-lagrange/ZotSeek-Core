@@ -1,83 +1,63 @@
-/**
- * Logger utility for the Semantic Search plugin
- * Uses ZoteroToolkit for enhanced logging
- */
-
-import { BasicTool } from 'zotero-plugin-toolkit';
-
-declare const Zotero: any;
+import { getZotero } from './zotero-helper';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+type Diagnostics = {
+  debug?(message: string): void;
+  warn?(warning: string): void;
+  logError?(error: Error): void;
+};
 
-export class Logger {
-  private prefix: string;
-  private debugEnabled: boolean;
-  private ztoolkit: BasicTool;
-
-  constructor(prefix: string) {
-    // Always emit a stable `[ZotSeek:<module>]` prefix so log filters can
-    // catch every ZotSeek-internal module by matching `[ZotSeek`. The plain
-    // `ZotSeek` tag is treated as the root module and rendered as just
-    // `[ZotSeek]` for backward compatibility with existing log greps.
-    this.prefix = prefix === 'ZotSeek' ? '[ZotSeek]' : `[ZotSeek:${prefix}]`;
-    this.debugEnabled = true; // TODO: Read from preferences
-
-    // Initialize ZoteroToolkit for this logger
-    this.ztoolkit = new BasicTool();
-    this.ztoolkit.basicOptions.log.prefix = this.prefix;
-    this.ztoolkit.basicOptions.log.disableConsole = false;
-  }
-
-  private log(level: string, ...args: any[]): void {
-    const message = args.map(arg => 
-      typeof arg === 'object' ? JSON.stringify(arg, null, 2) : String(arg)
-    ).join(' ');
-    
-    // Use toolkit's log method
-    this.ztoolkit.log(`[${level.toUpperCase()}] ${message}`);
-    
-    // For errors, also log to Zotero.logError for visibility
-    if (level === 'error' && typeof Zotero !== 'undefined' && Zotero.logError) {
-      Zotero.logError(new Error(`${this.prefix} ${message}`));
-    }
-  }
-
-  debug(...args: any[]): void {
-    if (!this.debugEnabled) return;
-    this.log('debug', ...args);
-  }
-
-  info(...args: any[]): void {
-    this.log('info', ...args);
-  }
-
-  warn(...args: any[]): void {
-    this.log('warn', ...args);
-  }
-
-  error(...args: any[]): void {
-    this.log('error', ...args);
-  }
-  
-  /**
-   * Log an object with pretty printing
-   */
-  logObject(label: string, obj: any): void {
-    this.ztoolkit.log(`${label}:`, obj);
-  }
-  
-  /**
-   * Get the Zotero object via toolkit
-   */
-  getGlobal(name: string): any {
-    return this.ztoolkit.getGlobal(name);
-  }
-
-  /**
-   * Set debug mode
-   */
-  setDebugEnabled(enabled: boolean): void {
-    this.debugEnabled = enabled;
+function describe(value: unknown): string {
+  try {
+    if (value instanceof Error) return value.message;
+    if (typeof value !== 'object' || value === null) return String(value);
+    const seen = new WeakSet<object>();
+    return JSON.stringify(value, (key, entry) => {
+      if (/^(authorization|api[-_]?key|token|password|query|text|title)$/i.test(key)) return '[redacted]';
+      if (entry && typeof entry === 'object') {
+        if (seen.has(entry)) return '[circular]';
+        seen.add(entry);
+      }
+      return entry;
+    }) ?? '[unknown]';
+  } catch {
+    return '[unprintable]';
   }
 }
 
+/** Zotero controls debug collection. Logging must never interrupt the operation being reported. */
+export class Logger {
+  private readonly prefix: string;
+
+  constructor(name: string, private readonly host: () => Diagnostics | null = getZotero) {
+    this.prefix = name === 'ZotSeek' ? '[ZotSeek]' : `[ZotSeek:${name}]`;
+  }
+
+  private write(level: LogLevel, args: unknown[]): void {
+    try {
+      const host = this.host();
+      if (!host) return;
+      const message = `${this.prefix} [${level.toUpperCase()}] ${args.map(describe).join(' ')}`;
+      if (level === 'error' && host.logError) {
+        const cause = args.find(arg => arg instanceof Error);
+        const error = new Error(message);
+        if (cause instanceof Error) {
+          Object.assign(error, { cause });
+          if (cause.stack) error.stack = message + '\n' + cause.stack;
+        }
+        host.logError(error);
+      } else if (level === 'warn' && host.warn) {
+        host.warn(message);
+      } else {
+        host.debug?.(message);
+      }
+    } catch { /* The host may already be shutting down. */ }
+  }
+
+  debug(...args: unknown[]): void { this.write('debug', args); }
+  info(...args: unknown[]): void { this.write('info', args); }
+  warn(...args: unknown[]): void { this.write('warn', args); }
+  error(...args: unknown[]): void { this.write('error', args); }
+}
+
+export const nativeLog = new Logger('ZotSeek');

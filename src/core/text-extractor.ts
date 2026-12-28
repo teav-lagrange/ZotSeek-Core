@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Text Extractor - Extract text from Zotero items for embedding
  * 
@@ -15,14 +16,14 @@ import {
   chunkDocumentEx,
   chunkDocumentWithPagesEx,
   NoteSource,
-  chunkNotes,
+  chunkNotesEx,
   getChunkOptionsFromPrefs,
   getIndexingMode
 } from '../utils/chunker';
 import { noteHtmlToText } from '../utils/note-text';
 import { itemTitle } from '../utils/item-metadata';
 import { identityFromItem } from './identity-resolver';
-import { TextSourceType } from './vector-store-sqlite';
+import type { TextSourceType } from './text-source-type';
 
 declare const Zotero: any;
 
@@ -36,17 +37,17 @@ declare const Zotero: any;
  * in the build output, so utility functions that do not need `this` are
  * kept as plain module-level functions instead.
  */
-async function collectNoteChunks(
+export async function collectNoteChunks(
   item: ZoteroItem,
   title: string,
   options: ChunkOptions
-): Promise<Chunk[]> {
-  if (!(options.includeNotes ?? Zotero.Prefs.get('zotseek.indexNotes', true))) return [];
+): Promise<ReturnType<typeof chunkNotesEx> | null> {
+  if (!(options.includeNotes ?? Zotero.Prefs.get('zotseek.indexNotes', true))) return null;
 
   const getNotes = (item as any).getNotes;
-  if (typeof getNotes !== 'function') return [];
+  if (typeof getNotes !== 'function') return null;
   const noteIds: number[] = getNotes.call(item) || [];
-  if (noteIds.length === 0) return [];
+  if (noteIds.length === 0) return null;
 
   const parts: NoteSource[] = [];
   for (const noteId of noteIds) {
@@ -59,15 +60,15 @@ async function collectNoteChunks(
       const text = noteHtmlToText(note.getNote() || '');
       if (text) parts.push({ key: note.key, text });
     } catch (error: any) {
-      Zotero.debug(
-        `[ZotSeek:TextExtractor] Skipping note ${noteId} on item ${item.id}: ` +
+      nativeLog.debug(
+        `TextExtractor Skipping note ${noteId} on item ${item.id}: ` +
         `${error?.message || error?.toString() || 'Unknown error'}`
       );
     }
   }
-  if (parts.length === 0) return [];
+  if (parts.length === 0) return null;
 
-  return chunkNotes(title, parts, options);
+  return chunkNotesEx(title, parts, options);
 }
 
 /**
@@ -113,6 +114,26 @@ export interface ExtractedText {
   contentHash: string;
 }
 
+/**
+ * Generate a hash for content to detect changes
+ */
+export function hashContent(content: string): string {
+  // Use a simple hash for change detection
+  let hash = 0;
+  for (let i = 0; i < content.length; i++) {
+    const char = content.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash = hash & hash; // Convert to 32-bit integer
+  }
+  return hash.toString(16);
+}
+
+/** A note that just reached the cap can have the same stored prefix as
+ * an earlier complete note. Include the missing suffix status in the hash. */
+export function hashPassages(chunks: {text: string}[], notesTruncated = false): string {
+  return hashContent(chunks.map(c => c.text).join('\n\n') + (notesTruncated ? '\u0000notes-truncated' : ''));
+}
+
 export interface ExtractedChunks {
   itemId: number;
   itemKey: string;
@@ -124,6 +145,7 @@ export interface ExtractedChunks {
 
   // Indexing status — populated from the chunker so callers can detect
   // when the maxChunksPerPaper limit cut off content from a long paper.
+  notesTruncated?: boolean;
   wasTruncated: boolean;
   pagesIndexed: number;
   pagesTotal: number;
@@ -159,12 +181,12 @@ export class TextExtractor {
       const { text, source } = await this.zoteroAPI.extractText(item);
       
       if (!text || text.length < 10) {
-        this.logger.warn(`Insufficient text for item ${item.id}: ${title}`);
+        this.logger.warn(`Insufficient text for item ${item.id}`);
         return null;
       }
 
       // Generate content hash for change detection
-      const contentHash = this.hashContent(text);
+      const contentHash = hashContent(text);
 
       return {
         itemId: item.id,
@@ -239,14 +261,15 @@ export class TextExtractor {
         pagesTotal = result.pagesTotal;
       }
 
-      const noteChunks = await collectNoteChunks(item, title, chunkOptions);
-      if (noteChunks.length > 0) {
+      const notes = await collectNoteChunks(item, title, chunkOptions);
+      if (notes) {
         const base = chunks.length;
-        chunks = chunks.concat(noteChunks.map((c, i) => ({ ...c, index: base + i })));
+        chunks = chunks.concat(notes.chunks.map((c, i) => ({ ...c, index: base + i })));
+        wasTruncated ||= notes.wasTruncated;
       }
 
       if (chunks.length === 0) {
-        this.logger.warn(`No chunks generated for item ${item.id}: ${title}`);
+        this.logger.warn(`No chunks generated for item ${item.id}`);
         return null;
       }
 
@@ -263,8 +286,7 @@ export class TextExtractor {
       this.logger.debug(`Item ${item.id}: ${chunks.length} chunks across pages [${pageInfo}]`);
 
       // Generate content hash from all chunk texts
-      const allText = chunks.map(c => c.text).join('\n\n');
-      const contentHash = this.hashContent(allText);
+      const contentHash = hashPassages(chunks, notes?.wasTruncated);
 
       return {
         itemId: item.id,
@@ -274,6 +296,7 @@ export class TextExtractor {
         abstract,
         chunks,
         contentHash,
+        notesTruncated: notes?.wasTruncated,
         wasTruncated,
         pagesIndexed,
         pagesTotal,
@@ -287,10 +310,10 @@ export class TextExtractor {
       // simply has no text, which is ordinary. Tell the caller which it was.
       onError?.(errorMessage);
       if (errorStack) {
-        // Zotero.debug, never console: this runs in the plugin scope, which has
+        // Use native diagnostics, never console: this runs in the plugin scope, which has
         // no console, and a ReferenceError thrown here would escape the very
         // catch that is meant to keep one bad item from ending the run (#54).
-        Zotero.debug(`[ZotSeek:TextExtractor] Stack trace for ${describeItem(item)}: ${errorStack}`);
+        nativeLog.debug(`TextExtractor Stack trace for ${describeItem(item)}: ${errorStack}`);
       }
       return null;
     }
@@ -408,7 +431,7 @@ export class TextExtractor {
         const message = error?.message || error?.toString() || 'Unknown error';
         failures.push(message);
         this.logger.error(`Extraction threw for ${describeItem(item)}: ${message}`);
-        if (error?.stack) Zotero.debug(`[ZotSeek:TextExtractor] ${error.stack}`);
+        if (error?.stack) nativeLog.debug(`TextExtractor ${error.stack}`);
       }
 
       if (extracted) {
@@ -448,20 +471,6 @@ export class TextExtractor {
     this.logger.info(`Extracted ${totalChunks} chunks from ${results.length}/${items.length} items (${skipped} skipped)`);
 
     return results;
-  }
-
-  /**
-   * Generate a hash for content to detect changes
-   */
-  private hashContent(content: string): string {
-    // Use a simple hash for change detection
-    let hash = 0;
-    for (let i = 0; i < content.length; i++) {
-      const char = content.charCodeAt(i);
-      hash = ((hash << 5) - hash) + char;
-      hash = hash & hash; // Convert to 32-bit integer
-    }
-    return hash.toString(16);
   }
 
   /**

@@ -89,7 +89,7 @@ selfTest.register('mcp-server', async () => {
     const payload = parseToolPayload(json);
     assertTrue(typeof payload.indexedPapers === 'number', 'indexedPapers is a number');
     assertTrue(typeof payload.modelId === 'string', 'modelId is a string');
-    assertTrue(typeof payload.ready === 'boolean', 'ready is a boolean');
+    assertEq(payload.ready, payload.coverage.covered > 0, 'ready follows active-model coverage');
     assertTrue(typeof payload.modelLoaded === 'boolean', 'modelLoaded is a boolean');
   }));
 

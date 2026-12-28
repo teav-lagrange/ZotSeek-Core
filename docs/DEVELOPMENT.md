@@ -1,4 +1,23 @@
-# ZotSeek Plugin - Development Guide
+# Developing ZotSeek-Core for Zotero 11
+
+Use the [build instructions](../README.md#for-developers) and [engineering rules](../AGENTS.md). Both the install manifest and the update manifest require Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
+
+## Bundled model
+
+Run `git lfs pull` before building. When replacing the bundled ONNX model, update the path, size and SHA-256 in `scripts/bundled-model.js` from the reviewed Git LFS pointer. Both builds check the source and copied file. The release script checks the source before changing versions and the build output before packaging.
+
+## Runtime boundaries
+
+- Bootstrap owns one plugin instance. It forwards both library view events. `src/ui/native-menus.ts` registers menus once through MenuManager and uses the command context. `src/ui/toolbar-button.ts` attaches a button to each existing and newly loaded library view. Reader controls are added when Zotero renders its toolbar or text selection popup. Reopen an existing reader after enabling the plugin if its toolbar was already rendered.
+- Use `Logger` for diagnostics. Zotero controls collection through its own Debug Output Logging settings. Pass errors separately so the original stack survives. Keep queries, selected text and document contents out of logs.
+- Use Zotero's own ProgressWindow for short notifications. Long tasks own a non-modal `indexProgress.xhtml` window. Pause and cancel take effect at safe checkpoints. Dismissing an active cancellable window requests cancellation. Closing a completed window leaves the result intact.
+- Only `src/ui/results-table.ts` imports `VirtualizedTableHelper`. Keep Toolkit out of the main plugin, worker, export dialog, search service and indexing engine. The build checks the module graph and tests inspect the emitted code.
+- Never substitute methods on Zotero, existing services or prototypes. Use injected dependencies and isolated doubles. Install the development build only in a disposable profile with synthetic data. With the global preference `zotseek.devMode` enabled, run a named suite using `await Zotero.ZotSeek._selfTest.runSelfTest('task-44-hybrid-backfill')`.
+- Check multi-window menus, toolbar teardown, selection search, progress cancellation, model switching, local offline inference, semantic and hybrid results, and opt-in REST and MCP requests in Zotero. Compare SIMD and JavaScript results on the same fixtures.
+
+## Historical development journal
+
+The following journal records the original implementation. Its old targets, installation commands and API examples are historical. The current ZotSeek-Core requirements and build commands above take precedence.
 
 > **📝 Disclaimer:** This is a development journal documenting lessons learned while building ZotSeek. It contains hard-won insights about Zotero 8 plugin development, ChromeWorker + Transformers.js integration, and SQLite quirks. Some information may be version-specific. Use as a reference, not a step-by-step tutorial.
 >
@@ -305,13 +324,30 @@ The bootstrap lifecycle hooks (from [Plugin Lifecycle docs](https://windingwind.
 ```
 zotseek/
 ├── src/                      # TypeScript source code
-│   ├── index.ts              # Main entry point
+│   ├── index.ts              # Plugin hooks, public API and service wiring
+│   ├── plugin-lifecycle.ts   # Startup, idle hook and shutdown
 │   ├── core/                 # Core functionality
 │   │   ├── embedding-pipeline.ts
-│   │   ├── search-engine.ts
+│   │   ├── search-service.ts     # Shared search entry points
+│   │   ├── search-engine.ts      # Semantic scoring and similar documents
+│   │   ├── indexing-engine.ts    # Writer admission and batch loop
+│   │   ├── indexing-batch.ts     # Embedding and atomic replacement
+│   │   ├── indexing-targets.ts   # Eligibility and overwrite guards
+│   │   ├── index-repair.ts       # Repair-specific extraction
+│   │   ├── indexing-resume.ts    # Validate and resolve pending scopes
+│   │   ├── index-cleanup-observer.ts
+│   │   ├── index-statistics.ts    # Statistics shown in preferences
+│   │   ├── storage-types.ts
+│   │   ├── text-source-type.ts
 │   │   ├── storage-factory.ts
 │   │   ├── text-extractor.ts
 │   │   └── vector-store-sqlite.ts
+│   ├── ui/
+│   │   ├── preferences.ts          # Pane coordinator
+│   │   ├── bulk-index-controller.ts
+│   │   ├── auto-index-controller.ts
+│   │   ├── result-rows.ts          # Formatting and sorting
+│   │   └── results-table.ts        # Shared virtualized table
 │   ├── server/               # Local MCP + REST endpoints (opt-in)
 │   │   ├── http-tools.ts     # Shared read-only tool layer
 │   │   ├── mcp-endpoint.ts   # MCP (JSON-RPC 2.0) endpoint
@@ -322,16 +358,17 @@ zotseek/
 │       └── zotero-api.ts
 │
 ├── content/                  # Static content (copied to build)
-│   ├── icons/                # Plugin icons
-│   └── overlay.xhtml         # UI overlays
+│   ├── icons/                # Plugin icons (see Icons under Building the Plugin)
+│   ├── preferences-pane.js   # Host load and unload events
+│   ├── preferences.xhtml
+│   ├── searchDialog.css      # Shared by both results dialogs
+│   ├── searchDialogVTable.xhtml
+│   └── similarDocumentsDialog.xhtml
 │
-├── locale/                   # Localization
+├── locale/                   # Fluent messages in en-US and zh-CN
 │   └── en-US/
-│       └── zotseek.dtd
-│
-├── skin/                     # Styles
-│   └── default/
-│       └── styles.css
+│       ├── zotseek.ftl
+│       └── zotseek-menu.ftl
 │
 ├── scripts/                  # Build scripts
 │   └── build.js
@@ -346,125 +383,59 @@ zotseek/
 ### Data Flow
 
 ```
-Indexing:  User → TextExtractor → EmbeddingPipeline (768-dim) → SQLite
-Searching: Query → Embed → Cosine Similarity → Results
+Search windows → Zotero.ZotSeek.api ─┐
+REST and MCP   → http-tools.ts ──────┴→ searchService ─┐
+                                                      ├→ shared pipeline and SQLite store
+Index commands and notifications ─────→ indexingEngine ┘
 ```
 
 ---
 
 ## Core Modules Explained
 
+### Production and development builds
+
+`npm run build` writes `build/`. Its module graph excludes `src/dev/` even when
+the user has enabled development preferences. Package releases from this
+directory. `npm run build:dev` uses `src/dev/entry.ts` and writes `build-dev/`.
+Use a separate test profile with a disposable library for development. The
+optional `--dev` flag on the proxy installation and status scripts selects
+this directory. Enable `zotseek.devMode` in the test profile to expose the
+suite runner. Enable Zotero debug capture manually if a test needs it.
+
 ### 1. Entry Point (`src/index.ts`)
 
-The main file that:
-- Gets the Zotero object via helper function
-- Attaches plugin to `Zotero` global
-- Provides hooks for bootstrap.js
+The plugin attaches `Zotero.ZotSeek` and exposes hooks to `bootstrap.js`.
+`src/index.ts` wires the host API, store, window handlers and commands together.
+`src/plugin-lifecycle.ts` sequences startup and shutdown. It starts the
+automatic indexer before offering to resume interrupted work. The one-time
+repair offer follows that check and skips models with a pending run.
 
-```typescript
-// Declare globals from bootstrap context
-declare const _globalThis: any;
-declare const Zotero: any;
-declare const ChromeUtils: any;
+- Keep window-specific registration in `PerWindowUI`. The two search windows
+  share `results-table.ts` and the pure formatting and sorting rules in
+  `result-rows.ts`.
+- Use `getStats()` on the plugin for the formatted preferences summary.
+  `api.getStats()` provides the raw store counters. These two interfaces
+  serve different callers.
+- Use `npm test -- indexing-resume` for scope validation, model changes,
+  backfill, deduplication and interrupted startup. The statistics tests
+  exercise metadata reads against an in-memory SQLite database.
 
-// Helper to get Zotero object (handles IIFE scope issues)
-function getZotero(): any {
-  if (typeof _globalThis !== 'undefined' && _globalThis.Zotero) {
-    return _globalThis.Zotero;
-  }
-  if (typeof Zotero !== 'undefined') {
-    return Zotero;
-  }
-  // Zotero 8 fallback
-  try {
-    const { Zotero: Z } = ChromeUtils.importESModule(
-      'chrome://zotero/content/zotero.mjs'
-    );
-    return Z;
-  } catch (e) {
-    return null;
-  }
-}
+### 2. Vector store (`src/core/vector-store-sqlite.ts`)
 
-class ZotSeekPlugin {
-  // Hooks for bootstrap.js to call
-  public hooks = {
-    onStartup: () => this.onStartup(),
-    onShutdown: () => this.onShutdown(),
-    onMainWindowLoad: (win: Window) => this.onMainWindowLoad(win),
-    onMainWindowUnload: (win: Window) => this.onMainWindowUnload(win),
-  };
+Use `getVectorStore()` and `IVectorStore` from `storage-factory.ts`.
+Only the factory imports the concrete store in production. Import shared
+records from `storage-types.ts` and source labels from `text-source-type.ts`
+with `import type`. This keeps extraction, cache and search modules independent
+of the SQLite implementation.
 
-  async onStartup() {
-    const Z = getZotero();
-    await Z.uiReadyPromise;
-    // Register UI here (window is already open)
-    const win = Z.getMainWindow();
-    if (win) this.registerContextMenu(win);
-  }
-
-  onShutdown() { /* cleanup */ }
-  onMainWindowLoad(win: Window) { /* optional */ }
-  onMainWindowUnload(win: Window) { /* cleanup UI */ }
-}
-
-// Create instance and attach to Zotero global
-const addon = new ZotSeekPlugin();
-const Z = getZotero();
-if (Z) Z.ZotSeek = addon;
-```
-
-### 2. Vector Store (`src/core/vector-store-sqlite.ts`)
-
-Manages persistent storage of embeddings using **SQLite** (IndexedDB is not available in Zotero's privileged context):
-
-```typescript
-interface PaperEmbedding {
-  itemId: number;           // Zotero item ID
-  chunkIndex: number;       // 0 = summary, 1+ = fulltext chunks
-  itemKey: string;          // Zotero item key
-  libraryId: number;
-  title: string;
-  embedding: number[];      // 768-dimensional vector (nomic-embed-v1.5)
-  modelId: string;          // Which model generated this
-  contentHash: string;      // Detect content changes
-}
-```
-
-**SQLite Benefits:**
-- **O(1) lookups** - Indexed by itemId, instant retrieval
-- **Lower memory** - Loads on demand with smart caching
-- **Atomic updates** - Single row INSERT/UPDATE
-- **In-memory caching** - Pre-normalized Float32Arrays for 4-5x faster searches
-- **Uses Zotero's main database** - Tables with `ss_` prefix, no separate files
-
-**Implementation details:**
-```typescript
-// Tables are created directly in Zotero's main database with ss_ prefix
-await Zotero.DB.queryAsync(`
-  CREATE TABLE IF NOT EXISTS ss_embeddings (
-    item_id INTEGER NOT NULL,
-    chunk_index INTEGER NOT NULL DEFAULT 0,
-    item_key TEXT NOT NULL,
-    library_id INTEGER NOT NULL,
-    title TEXT NOT NULL,
-    abstract TEXT,
-    text_source TEXT NOT NULL,
-    embedding TEXT NOT NULL,  -- JSON string of 384 floats
-    model_id TEXT NOT NULL,
-    indexed_at TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    PRIMARY KEY (item_id, chunk_index)
-  )
-`);
-
-// Indexed for fast lookups
-await Zotero.DB.queryAsync(`
-  CREATE INDEX IF NOT EXISTS ss_idx_library_id ON ss_embeddings(library_id)
-`);
-```
-
-**Note:** We store embeddings as JSON strings (`TEXT`) instead of binary blobs because Zotero's SQLite bindings don't handle ArrayBuffer well.
+The store attaches `zotseek.sqlite` to Zotero's database connection. Resolve
+local item IDs to stable library and item keys before persisting a reference.
+A single item can have passages and coverage for several models. Maintenance
+must keep `items`, `item_models` and `chunks` consistent. Use the indexing
+engine for disruptive operations and the store for transactions. See
+[Shared search and indexing](SEARCH_ARCHITECTURE.md#shared-search-and-indexing)
+for the write and cache rules.
 
 ### 3. Embedding Pipeline (`src/core/embedding-pipeline.ts`)
 
@@ -506,42 +477,27 @@ Key concepts:
 - **~200-300ms per embedding** - Fast enough for interactive use
 - **wasmPaths configuration** - Critical for v3 to work in ChromeWorker (bypasses dynamic import)
 
-### 4. Search Engine (`src/core/search-engine.ts`)
+### 4. Shared search and indexing
 
-Performs similarity search using cosine similarity:
+See [Shared search and indexing](SEARCH_ARCHITECTURE.md#shared-search-and-indexing)
+for the entry points, cache lifetime and writer rules.
 
-```typescript
-class SearchEngine {
-  async search(query: string): Promise<SearchResult[]> {
-    // 1. Embed the query
-    const queryVector = await this.pipeline.embed(query);
-
-    // 2. Get all stored embeddings
-    const papers = await this.store.getAll();
-
-    // 3. Compute similarities
-    const results = papers.map(paper => ({
-      ...paper,
-      similarity: this.cosineSimilarity(queryVector, paper.embedding)
-    }));
-
-    // 4. Sort and return top K
-    return results
-      .sort((a, b) => b.similarity - a.similarity)
-      .slice(0, 20);
-  }
-
-  private cosineSimilarity(a: number[], b: number[]): number {
-    let dot = 0, normA = 0, normB = 0;
-    for (let i = 0; i < a.length; i++) {
-      dot += a[i] * b[i];
-      normA += a[i] * a[i];
-      normB += b[i] * b[i];
-    }
-    return dot / (Math.sqrt(normA) * Math.sqrt(normB));
-  }
-}
-```
+- To add a search interface, call the main plugin API. A window may import
+  `SearchAPI`, `SearchResult` or `HybridSearchResult` using `import type`.
+  Keep display code in the window and ranking rules in the main bundle.
+- To add an indexing trigger, choose an existing operation in
+  `indexing-engine.ts` and supply the scope and progress callbacks.
+  The engine owns the checkpoint loop. Let `indexing-batch.ts` perform
+  embedding and atomic writes.
+- Use `npm test -- shared-` to check the window dependency graphs,
+  combination rules, concurrency, cancellation and write safeguards.
+  The dependency test bundles the actual TypeScript entry points in memory.
+- For an integration check, use a separate Zotero profile with a small
+  indexed test library. Run the same request through the window, REST and
+  MCP with matching limits and scope. Check the ordered item keys and
+  count `loadForCache(): reading the index` in the debug log. Repeat after
+  an index write. Confirm a fresh global load and unchanged coverage for
+  other models.
 
 ### 5. Text Extractor (`src/core/text-extractor.ts`)
 
@@ -601,11 +557,11 @@ Common Zotero APIs:
 
 Opt-in MCP and REST endpoints registered on Zotero's built-in HTTP server (`Zotero.Server.Endpoints`, port 23119, loopback only), gated by the `zotseek.mcpServer.enabled` pref with a live observer (no restart needed). Three layers:
 
-- `http-tools.ts` — read-only adapters over `SearchEngine`/`HybridSearchEngine`, shared by both transports so result shapes cannot drift. Builds `zotero://` deep links per result.
+- `http-tools.ts` — read-only adapters over `searchService`, shared by both transports so result shapes cannot drift. Builds `zotero://` deep links per result.
 - `mcp-endpoint.ts` — stateless JSON-RPC 2.0 (MCP Streamable HTTP) endpoint exposing `search`, `find_similar`, `index_status` tools.
 - `rest-endpoints.ts` — plain `GET` endpoints for curl/scripts.
 
-Endpoint contracts and security notes live in [MCP.md](MCP.md). A 16-scenario self-test suite covers the protocol layer (`src/dev/suites/mcp-server.ts`, run via `Zotero.ZotSeek._selfTest.runSelfTest('mcp-server')` with the `devMode` pref enabled).
+Endpoint contracts and security notes live in [MCP.md](MCP.md). A 16-scenario self-test suite covers the protocol layer (`src/dev/suites/mcp-server.ts`, run via `Zotero.ZotSeek._selfTest.runSelfTest('mcp-server')` with `npm run build:dev` and the `zotseek.devMode` pref enabled).
 
 ---
 
@@ -651,6 +607,7 @@ Add to `package.json`:
   "scripts": {
     "build": "node scripts/build.js",
     "build:dev": "node scripts/build.js --dev",
+    "typecheck": "tsc --noEmit --project tsconfig.test.json",
     "watch": "node scripts/build.js --watch"
   }
 }
@@ -660,10 +617,22 @@ Run:
 
 ```bash
 npm run build      # Production build
-npm run build:dev  # Development build (with sourcemaps)
+npm run build:dev  # Development build with source maps in build-dev/
 npm run watch      # Watch mode for development
 npm run typecheck  # Type-check gate (see below)
 ```
+
+### Icons
+
+`docs/images/icon.svg` is the master of the icon with the blue tile. The PNGs are rendered from it with librsvg (`brew install librsvg`):
+
+```bash
+rsvg-convert -w 96  docs/images/icon.svg -o content/icons/favicon.png
+rsvg-convert -w 48  docs/images/icon.svg -o content/icons/favicon@0.5x.png
+rsvg-convert -w 512 docs/images/icon.svg -o docs/images/icon.png
+```
+
+`content/icons/icon-toolbar.svg` is drawn separately on a 20 px grid, with no tile. Its lines use `context-fill` to follow Zotero's theme; `src/ui/icon-svg.ts` swaps that for `currentColor` in the copy inlined in the reader.
 
 ### Unit Tests (`npm test`)
 
@@ -693,65 +662,70 @@ import './helpers/zotero-stub';                        // must come first
 import { isAllowedOrigin } from '../src/server/http-tools';
 ```
 
-Currently covered: `chunker.ts`, `model-registry.ts`, `collection-items.ts`,
-`note-text.ts`, `embedding-reuse.ts`, `note-backfill.ts`, `search-activity.ts`,
-`keyword-backfill.ts`, `progress-window-claim.ts`, `minimize-follower.ts`, the
-`isAllowedOrigin` guard from `http-tools.ts`, the esbuild polyfill banner
-(`worker-polyfill.test.ts`, which pins the no-top-level-`var` rule), and the
-dev-install proxy checks (`dev-install.test.ts`). Deliberately *not* covered:
-`search-engine.ts` and `hybrid-search.ts`, which need real embeddings and real
-Zotero items. Mocking those would produce tests that always pass and say nothing
-about retrieval quality; that is the eval framework's job.
+The Node suite covers individual algorithms, the shared request and write
+paths, and the window bundles. To evaluate retrieval quality, run the
+packaged plugin in Zotero with real embeddings and a known corpus.
 
 ### Continuous Integration
 
-`.github/workflows/ci.yml` runs the gates below on pull requests and on pushes
-to `main`. It is deliberately narrow: it never publishes, tags, or creates a
-release, and does not run on other branches. Releases stay manual.
+`.github/workflows/ci.yml` runs on pull requests, pushes to `main` and manual
+dispatches. It has read-only access to repository contents. Tagging and
+publishing are separate manual operations.
 
-It cannot test what breaks this plugin most often. Attached databases, the ONNX
-worker, and the SpiderMonkey quirks of the esbuild bundle all need a running
-Zotero, which is what the self-test harness under `src/dev/` is for. CI covers
-the parts that run anywhere, plus one thing that is easy to get wrong and only
-fails on someone else's machine:
+- Node 22 and 26 install the locked dependency tree with `npm ci --no-audit --ignore-scripts`.
+  The browser worker uses ONNX Runtime Web and does not need the native Node installer.
+- Both jobs check types, run unit tests, check release metadata and build the plugin.
+  They package the XPI, then check every archive path, its compression method and
+  its decompressed bytes against `build/`. Node 26 also builds the development plugin.
+- A separate job audits the entire lockfile and the production dependency tree
+  with `--omit=dev`. Both reports include all severities. Critical findings fail CI.
+  The npm production tree includes Node dependencies that the web worker does not bundle.
+
+#### Local XPI checks
+
+Run these commands from a clean checkout with Git LFS objects available.
 
 ```bash
+npm ci --ignore-scripts --no-audit
 npm run check:versions
+npm run build
+npm run package:xpi
 ```
 
-`package.json`, `manifest.json` and `update.json` must agree on the version, and
-`update.json` must repeat the manifest's `strict_min_version` and
-`strict_max_version` and link to the asset the release actually uploads. Each
-mismatch fails after the release rather than during it: a stale `update.json`
-version means the update is never offered, a stale `strict_max_version` leaves
-users on a newer Zotero disabled without ever receiving the fixed build, and a
-wrong `update_link` is a 404 mid-update. Worth running by hand before a release
-as well.
+The version in `package.json`, `manifest.json` and `update.json`, the Zotero
+compatibility range and the placeholder download link must agree.
+`package:xpi` packages the existing production build without changing the version.
+It checks the manifest, JavaScript entry points, WASM resources and bundled ONNX
+model before replacing `zotseek-<version>.xpi`. The release script uses the same
+packaging code. Test the XPI in a disposable Zotero 11 profile with synthetic
+items to exercise the database, ONNX worker and SpiderMonkey.
+
+#### Dependency audit for 2.1.0-alpha-1
+
+The full and production audits report three high-severity package entries.
+Transformers.js 3.8.1 depends on [sharp](https://github.com/advisories/GHSA-wq5f-xc86-pv6w)
+0.34.5, which also triggers a finding against Transformers.js itself.
+Its Node backend, onnxruntime-node 1.21.0, pulls in [tar](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
+7.5.24. These links illustrate individual advisories. Run `npm audit` for the
+complete set of findings.
+
+The production worker bundles `transformers.web.js` and ONNX Runtime Web.
+The esbuild inputs and the Transformers.js web source map show that `sharp`,
+`onnxruntime-node` and `tar` contribute no executable code to this XPI.
+The packages remain in the npm installation tree. Keep install scripts disabled
+in CI and recheck the bundle when upgrading. Validate inference and index
+compatibility in Zotero before moving to Transformers.js 4.x.
 
 ### Type Checking
 
-esbuild strips TypeScript types without checking them, so `npm run build`
-succeeds even when the tree has type errors. `npm run typecheck` closes that
-gap. It runs `tsc --noEmit` and compares the result against
-`scripts/typecheck-baseline.json`, a recorded list of known-bad code, failing
-only on errors that are new:
+Run `npm run typecheck` before submitting changes. CI runs the same command
+before the unit tests because esbuild strips types without checking them.
+Any TypeScript error or compiler failure stops the job.
 
-```bash
-npm run typecheck              # fails (exit 1) on any error not in the baseline
-npm run typecheck -- --update  # re-record the baseline
-```
-
-It checks `src/` and `test/` together via `tsconfig.test.json`, which exists
-only because the main `tsconfig.json` sets `rootDir` to `src/` for the build and
-anything outside it is a hard `TS6059`. It also exits 2 when `tsc` itself fails
-without producing file-level errors (a broken config, a crash), rather than
-mistaking "no error lines" for a clean run.
-
-Errors are matched by signature (file + error code + message) with line and
-column numbers stripped, so edits that shift lines around do not cause spurious
-failures. When a baseline error stops occurring the run still passes, but prints
-a reminder to re-record so the improvement is locked in. The list should only
-ever shrink.
+The command runs `tsc --noEmit --project tsconfig.test.json` directly.
+This configuration inherits strict mode from `tsconfig.json` and sets
+`rootDir` to the repository root so TypeScript checks `src/` and `test/`
+together without writing build files.
 
 ---
 
@@ -3072,78 +3046,42 @@ The SQLite table clearly had data:
 
 In other words: **the store had rows, but `getAll()` returned `[]`**.
 
-#### UPDATE: Fixed with Reliable Methods (December 2025)
+#### Reading several columns together
 
-We've completely fixed this issue by replacing all `queryAsync()` calls for data retrieval with more reliable methods:
+Use `valueQueryAsync()` for one value and `columnQueryAsync()` for one
+column. For multi-column reads, use the `onRow` callback with
+`getResultByIndex()`. This bypasses the unreliable returned array and
+keeps all fields of a passage in the same statement. The store's
+`readRows()` helper follows this pattern.
 
 ```typescript
-// ❌ OLD - Unreliable in Zotero 8
-const rows = await Zotero.DB.queryAsync(`SELECT * FROM ss_embeddings`);
-// Often returns [] even when data exists!
-
-// ✅ NEW - Reliable methods
-// For single columns:
-const ids = await Zotero.DB.columnQueryAsync(`SELECT item_id FROM ss_embeddings`);
-
-// For single values:
-const exists = await Zotero.DB.valueQueryAsync(`SELECT 1 FROM ss_embeddings WHERE item_id = ? LIMIT 1`, [itemId]);
-
-// For multiple fields - fetch in parallel:
-const [itemKey, title, embedding] = await Promise.all([
-  Zotero.DB.valueQueryAsync(`SELECT item_key FROM ss_embeddings WHERE item_id = ?`, [itemId]),
-  Zotero.DB.valueQueryAsync(`SELECT title FROM ss_embeddings WHERE item_id = ?`, [itemId]),
-  Zotero.DB.valueQueryAsync(`SELECT embedding FROM ss_embeddings WHERE item_id = ?`, [itemId]),
-]);
+await Zotero.DB.queryAsync(
+  'SELECT item_pk, chunk_index FROM zotseek.chunks WHERE model_id = ?',
+  [modelId],
+  { onRow: row => consume(row.getResultByIndex(0), row.getResultByIndex(1)) }
+);
 ```
 
-**Key principle:** Never use `queryAsync()` for reading data - only for writes (INSERT, UPDATE, DELETE).
+### 15. Search cache and SIMD checks
 
-#### Why it happens
+The [search architecture](SEARCH_ARCHITECTURE.md#embedding-cache) describes
+model and library scopes, load sharing and invalidation. Invalidate the
+cache in `finally` on any path that can change index rows. The main bundle
+owns the cache. Dialogs use the plugin API and check the revision.
 
-On some Zotero 8 betas, the SQLite wrapper behind `Zotero.DB.queryAsync()` can occasionally return:
-
-- `undefined`, or
-- an empty array,
-
-for certain `SELECT` queries (especially multi-column selects), **even though the database contains rows**.
-
-This is why "count queries" may succeed while "metadata queries" come back empty.
-
-#### The fix (robust fallback strategy)
-
-The solution is to avoid relying on a single multi-column `queryAsync()` call when you *know* data should exist:
-
-- Prefer `Zotero.DB.columnQueryAsync()` for single-column result sets (it's often more reliable for "ID list" queries).
-- If metadata batch fetch returns empty, fetch a reliable list of item IDs first, then reconstruct rows using `Zotero.DB.valueQueryAsync()` per field.
-- Don't gate the fallback on `getCount()` alone — if the ID list is available, just rebuild rows from IDs.
-
-#### Key insight: multi-column queries are unreliable
-
-| Query Type | Reliability |
-|------------|-------------|
-| `SELECT COUNT(*)` | ✅ Usually works |
-| `columnQueryAsync("SELECT item_id ...")` | ✅ Usually works |
-| `valueQueryAsync("SELECT field WHERE id = ?")` | ✅ Usually works |
-| `queryAsync("SELECT col1, col2, col3 ...")` | ⚠️ May return empty |
-
-The pattern: **use single-column queries to get keys, then fetch fields individually**.
-
-**Tip:** Use `Zotero.debug()` for warnings, reserve `Zotero.logError()` for true errors only.
-
-### 15. In-Memory Caching for Fast Search
-
-Cache embeddings with pre-normalized Float32Arrays for 4-5x faster searches:
-
-| Operation | Before | After | Improvement |
-|-----------|--------|-------|-------------|
-| First search | ~200ms | ~200ms | Same (cache miss) |
-| Subsequent | ~200ms | <50ms | **4-5x faster** |
-
-**Key techniques:**
-- Cache expires after 5 minutes
-- Pre-normalize vectors so similarity = dot product
-- Use Float32Array (50% less memory than JS arrays)
-- Invalidate cache on any data mutation (put, delete, clear)
+- Run `npm test -- embedding-cache`, `npm test -- vector-store-cache`
+  and `npm test -- similarity-simd`. The store suite uses real in-memory SQLite.
+- Use isolated Zotero profiles for integration checks. Compare ordered keys,
+  scores, passage numbers and locations with `zotseek.simd.enabled` set to
+  `true` and `false`. Look for `Scoring query` and `Scoring similar` in
+  the debug log. Confirm that a model switch loads only the chosen partition.
+- Measure cold loads, warm searches with a supplied normalized query vector
+  and end-to-end searches separately. Include multi-passage sources, mixed
+  libraries, close ties and writes between searches.
+- After editing `src/core/similarity-simd.wat`, use WABT to regenerate
+  the inline bytes with `wat2wasm src/core/similarity-simd.wat -o - | base64`.
+  Update `SCAN_BASE64`, run the tests and rebuild the plugin. WABT is only
+  needed to regenerate or independently check the kernel.
 
 ### 16. Academic-Aware Document Chunking
 
@@ -3329,28 +3267,26 @@ Use `VirtualizedTableHelper` from zotero-plugin-toolkit for native tables with v
 
 See `src/ui/search-dialog-vtable.ts` for complete implementation.
 
-### 20. Preference Panes: Clean Architecture
+### 20. Preference panes
 
-Use hooks pattern instead of inline JavaScript in XHTML:
+`content/preferences-pane.js` listens for load and unload events on the
+document in the capture phase. It forwards events for the ZotSeek pane to
+`hooks.onPrefsEvent`. Keep inline scripts and event attributes out of XHTML.
 
-```
-preferences.xhtml → onload event → index.ts hooks → preferences.ts (logic)
-```
+`src/ui/preferences.ts` initializes the pane and releases its listeners on
+unload. Keep preference keys stable and use the pane's `PreferenceEvents`
+for controls and the host search field.
 
-```xml
-<vbox onload="Zotero.MyPlugin?.hooks.onPrefsEvent('load', {window})"
-      onunload="Zotero.MyPlugin?.hooks.onPrefsEvent('unload', {window})">
-  <!-- Declarative UI only, no inline JS -->
-</vbox>
-```
+| File under `src/ui/` | Responsibility |
+| --- | --- |
+| `preferences-events.ts` | Listener cleanup and settings search |
+| `index-preferences.ts` | Indexing mode, search settings, delays and availability of controls |
+| `model-preferences.ts` | Model downloads, selection, coverage and removal |
+| `server-preferences.ts` | Local server discovery and validation before adding a model |
+| `maintenance-preferences.ts` | Statistics, mode mismatch and maintenance commands |
 
-**Key principles:**
-1. Keep XHTML purely declarative
-2. Route events through plugin hooks
-3. Handle all logic in TypeScript modules
-4. Use `Zotero.Prefs.get/set('key', true)` (second param avoids prefix doubling)
-
-See `src/ui/preferences.ts` for complete implementation.
+Run `npm test -- preferences` to check preference keys, repeated pane loads,
+the mismatch warning and stale server responses.
 
 🔗 [Zotero 7 Preferences docs](https://www.zotero.org/support/dev/zotero_7_for_developers#preferences)
 

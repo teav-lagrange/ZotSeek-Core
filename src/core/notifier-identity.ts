@@ -11,7 +11,7 @@
  * rows behind.
  *
  * Pure so it can be tested outside Zotero: the library mapping is injected,
- * and index.ts passes `libraryKeyFromLocalID`.
+ * and the cleanup observer passes `libraryKeyFromLocalID`.
  */
 
 export interface NotifierIdentity {

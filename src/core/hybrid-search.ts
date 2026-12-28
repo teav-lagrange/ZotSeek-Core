@@ -1,3 +1,5 @@
+import { collectionLibrary, eligibleCandidates, excludeBooks, keywordMatches } from './search-scope';
+import { nativeLog } from '../utils/logger';
 /**
  * Hybrid Search - Combines semantic search with Zotero keyword search
  *
@@ -14,7 +16,8 @@
 
 import { Logger } from '../utils/logger';
 import { SearchEngine, SearchResult } from './search-engine';
-import { TextSourceType } from './vector-store-sqlite';
+import { SearchIndexError } from './embedding-cache';
+import type { TextSourceType } from './text-source-type';
 import { ChunkMatch, keywordTerms } from './keyword-backfill';
 import { KeywordMatchFacts, resolveKeywordMatches } from './keyword-parents';
 import {
@@ -68,6 +71,7 @@ export interface HybridSearchResult {
   attachmentKey?: string;     // Key of that annotation's attachment, which the reader opens
 
   // Multi-query scores (for tooltip display in multi-query search)
+  combinedScore?: number;    // Overall relevance across boxes, including literal matches
   queryScores?: number[];     // Individual scores from each query
 }
 
@@ -93,6 +97,7 @@ export interface HybridSearchOptions {
   // Scope
   collectionId?: number;      // Limit to collection
   libraryId?: number;         // Limit to library
+  excludeItemId?: number;     // Omit the source paper before ranking
 
   // Search mode override
   mode?: 'hybrid' | 'semantic' | 'keyword';
@@ -101,7 +106,9 @@ export interface HybridSearchOptions {
   returnAllChunks?: boolean;  // Default: false
 }
 
-const DEFAULT_OPTIONS: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>> = {
+type SearchSettings = typeof DEFAULT_OPTIONS & HybridSearchOptions;
+
+const DEFAULT_OPTIONS = {
   semanticTopK: 50,
   keywordTopK: 50,
   finalTopK: 20,
@@ -125,7 +132,7 @@ interface KeywordHit {
 }
 
 /**
- * Ceiling on how many resolved items the keyword leg scores before ranking them.
+ * Ceiling on how many resolved items from each library enter keyword scoring.
  *
  * Everything resolved is scored, because Zotero returns its matches in no
  * particular order of relevance: capping earlier would decide the result set by
@@ -150,13 +157,7 @@ async function describeKeywordMatches(matchedIds: number[]): Promise<KeywordMatc
 
   // One batched load: a broad query can match thousands of attachments, and a
   // getAsync per id would cost more than the search itself.
-  let items: any[] = [];
-  try {
-    items = (await Zotero.Items.getAsync(matchedIds)) || [];
-  } catch (e) {
-    Zotero.debug(`[ZotSeek:HybridSearch] Could not load keyword matches: ${(e as any)?.message || e}`);
-    return facts;
-  }
+  const items = (await Zotero.Items.getAsync(matchedIds)) || [];
 
   const byId = new Map<number, any>();
   for (const item of items) {
@@ -180,7 +181,7 @@ async function describeKeywordMatches(matchedIds: number[]): Promise<KeywordMatc
         annotation: item.itemType === 'annotation' ? describeAnnotation(item) : undefined,
       });
     } catch (e) {
-      Zotero.debug(`[ZotSeek:HybridSearch] Could not describe match ${id}: ${(e as any)?.message || e}`);
+      nativeLog.debug(`HybridSearch Could not describe match ${id}: ${(e as any)?.message || e}`);
     }
   }
 
@@ -239,8 +240,15 @@ export class HybridSearchEngine {
    */
   async search(query: string, options: HybridSearchOptions = {}): Promise<HybridSearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
+    opts.semanticTopK = Math.max(opts.semanticTopK, opts.finalTopK);
+    opts.keywordTopK = Math.max(opts.keywordTopK, opts.finalTopK);
 
-    this.logger.info(`Hybrid search: "${query.substring(0, 50)}${query.length > 50 ? '...' : ''}"`);
+    if (opts.collectionId !== undefined) {
+      const library = await collectionLibrary(opts.collectionId, opts.libraryId);
+      if (library === null) return [];
+      opts.libraryId = library;
+    }
+    this.logger.info('Hybrid search started');
 
     // Handle mode overrides
     if (opts.mode === 'semantic') {
@@ -347,7 +355,7 @@ export class HybridSearchEngine {
     results: HybridSearchResult[],
     query: string,
     queryEmbedding: Float32Array,
-    opts: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>> & HybridSearchOptions
+    opts: SearchSettings
   ): Promise<Map<number, ChunkMatch>> {
     const needing = results.filter(
       r => r.semanticScore === null && typeof r.itemId === 'number' && r.itemId > 0
@@ -362,6 +370,7 @@ export class HybridSearchEngine {
         { libraryId: opts.libraryId, terms: keywordTerms(query) }
       );
     } catch (e) {
+      if (e instanceof SearchIndexError) throw e;
       // A failed back-fill must not fail the search: results simply stay as
       // they were before the fix.
       this.logger.error('Keyword back-fill failed:', e);
@@ -419,7 +428,7 @@ export class HybridSearchEngine {
    */
   private async semanticOnlySearch(
     query: string,
-    opts: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>> & HybridSearchOptions
+    opts: SearchSettings
   ): Promise<HybridSearchResult[]> {
     const results = await this.semanticSearchQuery(query, opts);
 
@@ -452,7 +461,7 @@ export class HybridSearchEngine {
    */
   private async keywordOnlySearch(
     query: string,
-    opts: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>> & HybridSearchOptions
+    opts: SearchSettings
   ): Promise<HybridSearchResult[]> {
     const results = await this.keywordSearchQuery(query, opts);
 
@@ -485,61 +494,31 @@ export class HybridSearchEngine {
    */
   private async semanticSearchQuery(
     query: string,
-    opts: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>> & HybridSearchOptions,
+    opts: SearchSettings,
     queryEmbedding?: Float32Array
   ): Promise<Array<{ itemId: number; score: number; textSource?: TextSourceType; chunkIndex?: number; chunkText?: string; pageNumber?: number; paragraphIndex?: number; noteKey?: string }>> {
-    try {
-      // Initialize search engine if needed
-      if (!this.semanticSearch.isReady()) {
-        await this.semanticSearch.init();
-      }
+    if (!this.semanticSearch.isReady()) await this.semanticSearch.init();
+    const results = await this.semanticSearch.search(query, {
+      topK: opts.semanticTopK,
+      minSimilarity: opts.minSimilarity,
+      libraryId: opts.libraryId,
+      returnAllChunks: opts.returnAllChunks,
+      candidateFilter: await eligibleCandidates(opts),
+      queryEmbedding,
+    });
 
-      const results = await this.semanticSearch.search(query, {
-        topK: opts.returnAllChunks ? opts.semanticTopK * 3 : opts.semanticTopK, // Get more chunks when returning all
-        minSimilarity: opts.minSimilarity,
-        libraryId: opts.libraryId,
-        returnAllChunks: opts.returnAllChunks,
-        queryEmbedding,
-      });
-
-      // Drop orphan results (no resolved local itemId) — hybrid search needs a
-      // local item for keyword merging and navigation.
-      let filteredResults = results.filter(
-        (r): r is SearchResult & { itemId: number } => r.itemId !== undefined
-      );
-
-      // Filter out books if preference is set
-      const excludeBooks = Zotero.Prefs.get('zotseek.excludeBooks', true) ?? true;
-      if (excludeBooks) {
-        const kept: typeof filteredResults = [];
-        for (const r of filteredResults) {
-          try {
-            const item = await Zotero.Items.getAsync(r.itemId);
-            if (item && item.itemType !== 'book') {
-              kept.push(r);
-            }
-          } catch {
-            // If we can't get the item, include it anyway
-            kept.push(r);
-          }
-        }
-        filteredResults = kept;
-      }
-
-      return filteredResults.map((r) => ({
+    return results
+      .filter((r): r is SearchResult & { itemId: number } => r.itemId !== undefined && r.itemId > 0)
+      .map(r => ({
         itemId: r.itemId,
         score: r.similarity,
         textSource: r.textSource,
-        chunkIndex: r.chunkIndex,
+        chunkIndex: r.chunkIndex ?? r.matchedChunkIndex,
         chunkText: r.chunkText,
         pageNumber: r.pageNumber,
         paragraphIndex: r.paragraphIndex,
         noteKey: r.noteKey,
       }));
-    } catch (error) {
-      this.logger.error('Semantic search failed:', error);
-      return [];
-    }
   }
 
   /**
@@ -552,139 +531,99 @@ export class HybridSearchEngine {
    */
   private async keywordSearchQuery(
     query: string,
-    opts: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>> & HybridSearchOptions
+    opts: SearchSettings
   ): Promise<KeywordHit[]> {
-    try {
-      // Use Zotero's quick search
-      const search = new Zotero.Search();
-      search.libraryID = opts.libraryId || Zotero.Libraries.userLibraryID;
-
-      // Add collection constraint if specified
-      if (opts.collectionId) {
-        search.addCondition('collectionID', 'is', opts.collectionId.toString());
-        // `collectionID is X` matches only items that are IN the collection,
-        // and a child attachment or child note never is: only its parent is.
-        // Without this, every match originating in a PDF's body or in a note
-        // was discarded by Zotero before resolveKeywordMatches() could credit
-        // it to the paper it belongs to, and the parent was not returned in
-        // its place because the words are not in its metadata (#51). Measured
-        // on a real library, this turned 0 results into 10 for a string that
-        // exists only in one paper's attachment and notes. It does not widen
-        // the scope: across 435 expanded hits in three collections, every hit
-        // resolved to an item that is in the collection.
-        search.addCondition('includeParentsAndChildren', 'true');
-        // Subcollections, for the same reason indexing a collection has
-        // included them since 1.20.0: otherwise a collection can be indexed
-        // and then not be searchable. On a collection with 1 direct item and
-        // 5 subcollections this is 2 hits versus 726.
-        search.addCondition('recursive', 'true');
+    const itemIds = new Set<number>();
+    const annotationCandidates: AnnotationCandidate[] = [];
+    const resolution = { excludeBooks: excludeBooks(), limit: MAX_KEYWORD_CANDIDATES };
+    // Bound broad matches per library so a large personal library cannot
+    // displace every group hit before they are scored together.
+    for await (const ids of keywordMatches(this.semanticSearch, query, opts)) {
+      const facts = await describeKeywordMatches(ids);
+      for (const id of resolveKeywordMatches(facts, resolution)) {
+        if (id !== opts.excludeItemId) itemIds.add(id);
       }
-
-      // Quick search searches title, creators, year, tags, full text and notes.
-      // This is the same search used in Zotero's search bar.
-      //
-      // Children are deliberately NOT excluded here. A match in a PDF's text or
-      // a note's body is returned as the attachment or the note, so excluding
-      // those item types discarded the match instead of crediting the paper it
-      // belongs to, and the keyword leg only ever matched item metadata. The
-      // children are resolved to their papers below.
-      search.addCondition('quicksearch-everything', 'contains', query);
-
-      const matchedIds = await search.search();
-
-      // Resolve each match to the item that should represent it, then filter
-      // and dedupe. The book filter reads the resolved item's type rather than
-      // the matched child's, and deduping before the scoring loop means one
-      // paper with a dozen matching attachments is scored once, not a dozen
-      // times.
-      const excludeBooks = Zotero.Prefs.get('zotseek.excludeBooks', true) ?? true;
-      const facts = await describeKeywordMatches(matchedIds);
-      const itemIds = resolveKeywordMatches(facts, { excludeBooks, limit: MAX_KEYWORD_CANDIDATES });
-
-      // Extract query components for scoring
-      const queryLower = query.toLowerCase();
-      // Same notion of a term as the chunk choice for a keyword hit uses.
-      const queryTerms = keywordTerms(query);
-      const queryYearMatch = query.match(/\b(19|20)\d{2}\b/);
-      const queryYear = queryYearMatch ? queryYearMatch[0] : null;
-
-      // Keep, for each paper, the matched annotation that best explains the hit,
-      // so it can be shown instead of an unrelated passage (issue #65).
-      const annotationCandidates: AnnotationCandidate[] = [];
       for (const fact of facts) {
         if (fact.annotation && fact.owner) {
           annotationCandidates.push({ ownerId: fact.owner.itemId, evidence: fact.annotation });
         }
       }
-      const annotations = chooseAnnotationEvidence(annotationCandidates, queryTerms);
-
-      // Score each result based on match quality
-      const scoredResults: KeywordHit[] = [];
-
-      for (const itemId of itemIds) {
-        try {
-          const item = await Zotero.Items.getAsync(itemId);
-          if (!item) continue;
-
-          let score = 0.5; // Base score
-
-          // Title matching
-          const title = itemTitle(item).toLowerCase();
-          let titleMatchCount = 0;
-          for (const term of queryTerms) {
-            if (title.includes(term)) {
-              titleMatchCount++;
-            }
-          }
-          // Bonus for title matches (up to 0.3)
-          if (queryTerms.length > 0) {
-            score += 0.3 * (titleMatchCount / queryTerms.length);
-          }
-
-          // Exact title match bonus
-          if (queryTerms.length > 0 && queryTerms.every(term => title.includes(term))) {
-            score += 0.15; // All query terms in title
-          }
-
-          // Year matching
-          if (queryYear) {
-            if (itemDate(item).includes(queryYear)) {
-              score += 0.15; // Year match bonus
-            }
-          }
-
-          // Author matching (check if query contains author-like patterns)
-          // Only check names with 3+ chars to avoid false positives like "Li" in "literature"
-          const creators = item.getCreators();
-          if (creators && creators.length > 0) {
-            for (const creator of creators) {
-              const lastName = (creator.lastName || '').toLowerCase();
-              if (lastName && lastName.length >= 3 && queryLower.includes(lastName)) {
-                score += 0.1; // Author match bonus
-                break;
-              }
-            }
-          }
-
-          // Cap score at 1.0 (100%)
-          score = Math.min(score, 1.0);
-
-          scoredResults.push({ itemId, score, annotation: annotations.get(itemId) });
-        } catch (e) {
-          // If we can't get item metadata, use base score
-          scoredResults.push({ itemId, score: 0.5, annotation: annotations.get(itemId) });
-        }
-      }
-
-      // Sort by score descending
-      scoredResults.sort((a, b) => b.score - a.score);
-
-      // Return top K with normalized scores
-      return scoredResults.slice(0, opts.keywordTopK);
-    } catch (error) {
-      this.logger.error('Keyword search failed:', error);
-      return [];
     }
+
+    // Extract query components for scoring
+    const queryLower = query.toLowerCase();
+    // Same notion of a term as the chunk choice for a keyword hit uses.
+    const queryTerms = keywordTerms(query);
+    const queryYearMatch = query.match(/\b(19|20)\d{2}\b/);
+    const queryYear = queryYearMatch ? queryYearMatch[0] : null;
+
+    // Keep, for each paper, the matched annotation that best explains the hit,
+    // so it can be shown instead of an unrelated passage (issue #65).
+    const annotations = chooseAnnotationEvidence(annotationCandidates, queryTerms);
+
+    // Score each result based on match quality
+    const scoredResults: KeywordHit[] = [];
+
+    for (const itemId of itemIds) {
+      try {
+        const item = await Zotero.Items.getAsync(itemId);
+        if (!item) continue;
+
+        let score = 0.5; // Base score
+
+        // Title matching
+        const title = itemTitle(item).toLowerCase();
+        let titleMatchCount = 0;
+        for (const term of queryTerms) {
+          if (title.includes(term)) {
+            titleMatchCount++;
+          }
+        }
+        // Bonus for title matches (up to 0.3)
+        if (queryTerms.length > 0) {
+          score += 0.3 * (titleMatchCount / queryTerms.length);
+        }
+
+        // Exact title match bonus
+        if (queryTerms.length > 0 && queryTerms.every(term => title.includes(term))) {
+          score += 0.15; // All query terms in title
+        }
+
+        // Year matching
+        if (queryYear) {
+          if (itemDate(item).includes(queryYear)) {
+            score += 0.15; // Year match bonus
+          }
+        }
+
+        // Author matching (check if query contains author-like patterns)
+        // Only check names with 3+ chars to avoid false positives like "Li" in "literature"
+        const creators = item.getCreators();
+        if (creators && creators.length > 0) {
+          for (const creator of creators) {
+            const lastName = (creator.lastName || '').toLowerCase();
+            if (lastName && lastName.length >= 3 && queryLower.includes(lastName)) {
+              score += 0.1; // Author match bonus
+              break;
+            }
+          }
+        }
+
+        // Cap score at 1.0 (100%)
+        score = Math.min(score, 1.0);
+
+        scoredResults.push({ itemId, score, annotation: annotations.get(itemId) });
+      } catch (e) {
+        // If we can't get item metadata, use base score
+        scoredResults.push({ itemId, score: 0.5, annotation: annotations.get(itemId) });
+      }
+    }
+
+    // Sort by score descending
+    scoredResults.sort((a, b) => b.score - a.score);
+
+    // Return top K with normalized scores
+    return scoredResults.slice(0, opts.keywordTopK);
   }
 
   /**
@@ -705,7 +644,7 @@ export class HybridSearchEngine {
   private reciprocalRankFusion(
     semanticResults: Array<{ itemId: number; score: number; textSource?: TextSourceType; chunkIndex?: number; chunkText?: string; pageNumber?: number; paragraphIndex?: number; noteKey?: string }>,
     keywordResults: Array<{ itemId: number; score: number }>,
-    opts: Required<Omit<HybridSearchOptions, 'collectionId' | 'libraryId' | 'mode'>>
+    opts: typeof DEFAULT_OPTIONS
   ): HybridSearchResult[] {
     const k = opts.rrfK;
     const semanticWeight = opts.semanticWeight;
@@ -744,11 +683,13 @@ export class HybridSearchEngine {
       }
     });
 
-    // Get all unique keys from both result sets
-    const allKeys = new Set<string>([
-      ...semanticMap.keys(),
-      ...keywordResults.map(r => String(r.itemId)),
-    ]);
+    // Every semantic passage already receives the item's keyword rank.
+    // Back-fill a synthetic item row only for an otherwise absent paper.
+    const represented = new Set(semanticResults.map(r => r.itemId));
+    const allKeys = new Set(semanticMap.keys());
+    for (const { itemId } of keywordResults) {
+      if (!represented.has(itemId)) allKeys.add(String(itemId));
+    }
 
     // Calculate RRF score for each unique entry
     const fusedResults: HybridSearchResult[] = [];
@@ -946,37 +887,6 @@ export class HybridSearchEngine {
     });
   }
 
-  /**
-   * Get source indicator emoji for display
-   */
-  static getSourceIndicator(result: HybridSearchResult): string {
-    switch (result.source) {
-      case 'both':
-        return '🔗';  // Found in both searches (high confidence)
-      case 'semantic':
-        return '🧠';  // Found by semantic search only
-      case 'keyword':
-        return '🔤';  // Found by keyword search only
-      default:
-        return '';
-    }
-  }
-
-  /**
-   * Get source description for tooltips
-   */
-  static getSourceDescription(result: HybridSearchResult): string {
-    switch (result.source) {
-      case 'both':
-        return `Found by both semantic (rank #${result.semanticRank}) and keyword (rank #${result.keywordRank}) search`;
-      case 'semantic':
-        return `Found by semantic search (rank #${result.semanticRank}, similarity ${((result.semanticScore || 0) * 100).toFixed(0)}%)`;
-      case 'keyword':
-        return `Found by keyword search (rank #${result.keywordRank})`;
-      default:
-        return '';
-    }
-  }
 }
 
 // Export types for use in UI

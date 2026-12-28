@@ -107,8 +107,8 @@ describe('itemsViewsOf', () => {
   const a = { name: 'tree a' };
   const b = { name: 'tree b' };
 
-  test('a Zotero 10 window has the one items view of its pane', () => {
-    assert.deepEqual(itemsViewsOf({ ZoteroPane: { itemsView: a } }), [a]);
+  test('does not use a stale active tree when there are no loaded views', () => {
+    assert.deepEqual(itemsViewsOf({ ZoteroPane: { itemsView: a } }), []);
   });
 
   test('a Zotero 11 window has one per library tab, not only the active one', () => {

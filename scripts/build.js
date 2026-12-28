@@ -1,4 +1,5 @@
 const esbuild = require('esbuild');
+const { verifyBundledModel } = require('./bundled-model');
 const fs = require('fs');
 const path = require('path');
 
@@ -6,17 +7,22 @@ const args = process.argv.slice(2);
 const isDev = args.includes('--dev');
 const isWatch = args.includes('--watch');
 
-const buildDir = path.resolve(__dirname, '../build');
+const buildDir = path.resolve(__dirname, isDev ? '../build-dev' : '../build');
 const srcDir = path.resolve(__dirname, '../src');
-
-// Ensure build directory exists
-if (!fs.existsSync(buildDir)) {
-  fs.mkdirSync(buildDir, { recursive: true });
-}
 
 // Copy static files
 function copyStaticFiles() {
-  const staticDirs = ['content', 'locale', 'skin'];
+  // A build can reuse a previous checkout's output. Drop only the retired
+  // assets so a subsequent archive of build/ cannot ship those copies again.
+  const retired = [
+    'content/overlay.xhtml', 'content/icons/.gitkeep', 'skin/default/styles.css',
+    'locale/en-US/zotseek.dtd', 'locale/en-US/searchDialog.dtd',
+    'locale/zh-CN/zotseek.dtd', 'locale/zh-CN/searchDialog.dtd',
+  ];
+  for (const file of retired) {
+    fs.rmSync(path.join(buildDir, file), { force: true });
+  }
+  const staticDirs = ['content', 'locale'];
 
   for (const dir of staticDirs) {
     const srcPath = path.resolve(__dirname, '..', dir);
@@ -25,16 +31,6 @@ function copyStaticFiles() {
     if (fs.existsSync(srcPath)) {
       fs.cpSync(srcPath, destPath, { recursive: true });
       console.log(`Copied ${dir}/`);
-
-      // Special handling for models directory
-      if (dir === 'content') {
-        const modelsPath = path.resolve(srcPath, 'models');
-        if (fs.existsSync(modelsPath)) {
-          const destModelsPath = path.resolve(destPath, 'models');
-          fs.cpSync(modelsPath, destModelsPath, { recursive: true });
-          console.log('  - Copied bundled model files');
-        }
-      }
     }
   }
 
@@ -59,6 +55,7 @@ function copyStaticFiles() {
   const prefsDest = path.resolve(buildDir, 'prefs.js');
   if (fs.existsSync(prefsSrc)) {
     fs.copyFileSync(prefsSrc, prefsDest);
+    if (isDev) fs.appendFileSync(prefsDest, '\npref("zotseek.devMode", false);\n');
     console.log('Copied prefs.js');
   }
 
@@ -129,13 +126,13 @@ const { polyfillBanner } = require('./polyfill-banner.js');
 
 // Build configuration
 const buildOptions = {
-  entryPoints: [path.resolve(srcDir, 'index.ts')],
+  entryPoints: [path.resolve(srcDir, isDev ? 'dev/entry.ts' : 'index.ts')],
   bundle: true,
   outfile: path.resolve(buildDir, 'content/scripts/index.js'),
   format: 'iife',
   // No globalName - we attach to Zotero directly in the script
   platform: 'browser',
-  target: ['firefox128'],  // Zotero 8 uses Firefox 128+ ESR
+  target: ['firefox153'],  // Zotero 11
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   banner: {
@@ -158,7 +155,7 @@ const workerBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/embedding-worker.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   banner: {
@@ -178,7 +175,7 @@ const searchDialogBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/search-dialog-vtable.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
@@ -195,7 +192,7 @@ const similarDocsBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/similar-documents-dialog.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
@@ -212,7 +209,7 @@ const collectionExportDialogBuildOptions = {
   outfile: path.resolve(buildDir, 'content/scripts/collection-export-dialog.js'),
   format: 'iife',
   platform: 'browser',
-  target: ['firefox128'],
+  target: ['firefox153'],
   minify: !isDev,
   sourcemap: isDev ? 'inline' : false,
   define: {
@@ -225,12 +222,44 @@ const collectionExportDialogBuildOptions = {
 
 async function build() {
   try {
+    await verifyBundledModel(path.resolve(__dirname, '..'));
+    fs.mkdirSync(buildDir, { recursive: true });
     copyStaticFiles();
+    await verifyBundledModel(buildDir);
     copyTransformersV3Files();
 
+    const entries = [buildOptions, workerBuildOptions, searchDialogBuildOptions,
+      similarDocsBuildOptions, collectionExportDialogBuildOptions];
+    for (const options of entries) {
+      options.metafile = true;
+      options.plugins = [{
+        name: 'bundle-boundaries',
+        setup(builder) {
+          builder.onResolve({ filter: /^zotero-plugin-toolkit($|\/)/ }, args => {
+            if (args.path !== 'zotero-plugin-toolkit' ||
+                args.importer !== path.resolve(srcDir, 'ui/results-table.ts')) {
+              throw new Error('Only the results table may import Toolkit: ' + args.importer);
+            }
+          });
+          builder.onEnd(result => {
+            if (!result.metafile) return;
+            const inputs = Object.keys(result.metafile.inputs);
+            const toolkitAllowed = options === searchDialogBuildOptions || options === similarDocsBuildOptions;
+            if (!toolkitAllowed && inputs.some(file => file.includes('node_modules/zotero-plugin-toolkit/'))) {
+              throw new Error('Toolkit leaked into ' + options.outfile);
+            }
+            if (isDev) return;
+            const devFiles = Object.keys(result.metafile.inputs).filter(file => file.startsWith('src/dev/'));
+            if (devFiles.length) throw new Error('Production depends on self-tests: ' + devFiles.join(', '));
+          });
+        },
+      }];
+    }
     if (isWatch) {
-      const ctx = await esbuild.context(buildOptions);
-      await ctx.watch();
+      for (const entry of entries) {
+        const ctx = await esbuild.context(entry);
+        await ctx.watch();
+      }
       console.log('Watching for changes...');
     } else {
       // Build main plugin

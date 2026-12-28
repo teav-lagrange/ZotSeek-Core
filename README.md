@@ -1,8 +1,21 @@
+> [!IMPORTANT]
+> **ZotSeek-Core 2.1.0-alpha-1 · Zotero 11.x only**
+>
+> Parts of this README still describe the original ZotSeek. Some instructions, settings and performance figures may differ from this alpha. A full documentation review is pending.
+>
+> Please refer to the [CHANGELOG](CHANGELOG.md) for the current changes.
+>
+> Once published, download `zotseek-2.1.0-alpha-1.xpi` from [Releases](https://github.com/teav-lagrange/ZotSeek-Core/releases). Installation and updates are manual.
+>
+> ZotSeek-Core shares ZotSeek’s plugin ID. Installing it replaces ZotSeek in the same profile.
+
+<img src="docs/images/icon.png" alt="ZotSeek icon" width="96" height="96">
+
 # ZotSeek | AI-Powered Semantic Search & MCP Server for Zotero
 
 Find similar papers by **meaning**, not just keywords. 100% local, no data leaves your machine. Now with a built-in **MCP server** for AI agents.
 
-> **Status:** ✅ Stable release · Zotero 8, 9, 10 & 11 · Transformers.js running locally
+> **ZotSeek-Core** · Alpha · Requires Zotero 11.0 or later in the 11.x series
 >
 > **New:** 🤖 **MCP server built in** — Claude Code, Codex, and any MCP client can search your library and cite papers with links that open straight to the matched PDF page. Fully local, read-only, opt-in. [Set it up in one line →](docs/MCP.md)
 >
@@ -24,7 +37,7 @@ Find similar papers by **meaning**, not just keywords. 100% local, no data leave
 - 📝 **Your Notes, Searched Too** - Optionally index the text of notes attached to an item, so what you wrote is findable alongside the paper itself; off by default, and existing items are back-filled on demand
 - 🕘 **Recent Searches** - The search window remembers your last 10 queries, so you can go back to a phrasing that worked; clear the list from the dropdown at any time
 - 🔗 **Hybrid Search** - Combines AI and keyword search, with the keyword half reading PDF text and note content, not just titles and tags
-- ⚡ **Lightning Fast** - Searches complete in <100ms
+- ⚡ **Fast Once Loaded** - The index stays in memory, so only the first search after starting Zotero has to read it ([measured figures](#performance))
 - 📑 **Section-Aware** - See where each match came from (Abstract, Methods, Results, or one of your notes)
 - 📄 **Matched-Passage Preview** - Hover a result to read the exact passage that matched, with query terms highlighted
 - 📍 **Passage-Level Location** - Jump to exact page & paragraph in Full Document mode
@@ -155,7 +168,7 @@ When you right-click → "Find Similar Documents":
   4. Show top results
 ```
 
-**Time:** ~70ms (with cache)
+**Time:** depends on the size of the index; see [Performance](#performance).
 
 ---
 
@@ -281,7 +294,7 @@ By default, ZotSeek indexes only **My Library**. If you use Zotero group librari
 | **My Library** (default) | Your personal library only |
 | **All libraries** | Personal library + every group library |
 
-The scope applies to both the bulk **Update Index** action and background auto-indexing. Once indexed, group items show up in search results like any other paper, with links that open them in the right library. Searches over MCP/REST can also be limited to a single library with the `library_key` parameter (see [docs/MCP.md](docs/MCP.md)).
+This scope controls **Update Index** and background indexing. Semantic search uses items indexed with the active model. Keyword search covers My Library and any accessible group with at least one indexed item, even if the group is closed. An explicit library filter restricts the search to that library. See [MCP and REST filters](docs/MCP.md).
 
 ### How Full Document Mode Works
 
@@ -339,7 +352,8 @@ After indexing, a one-line summary in the progress window also warns when any pa
 
 Enable **"Also index child notes"** in Settings to make the text of notes attached to an item searchable alongside its abstract or full text. This includes notes created by [Better Notes](https://github.com/windingwind/zotero-better-notes), since it stores its content in the same note field Zotero itself uses. A note's text is added to its parent item, not indexed as a separate result.
 
-- **Off by default, and turning it on does not re-index anything by itself.** Items indexed from then on include their notes. Items that are already in the index keep exactly what they have until you run **"Add Note Text to Existing Items"** (below), or until you edit each note individually.
+- **Off by default.** Enable this option and run **Update Entire Library** or **Add Note Text to Existing Items** to include notes on previously indexed papers.
+- Long notes are split before local inference. The 8,000-character limit includes the repeated title. The shared note limit is independent of the PDF limit. If a limit omits text, ZotSeek marks the item as partial.
 - **Works in both modes.** This setting is independent of Abstract/Full Document mode; it adds note text on top of whichever mode is active.
 - **Not indexed:** standalone notes (notes not attached to any item), comments on PDF annotations, and images inside a note — every embedding model ZotSeek ships is text-only. Text surrounding an image is still indexed; only the image itself is skipped. Annotation comments are still found by Hybrid and Keyword search, which match their exact words: the result shows the comment and opens the PDF on that annotation.
 - **Editing a note** re-indexes its parent after a quiet period (default 60 seconds, adjustable via **"Delay before re-indexing an edited note"**) — but only while **"Automatically index new items"** is also enabled. With auto-indexing off, edited notes are picked up the next time you run Update Index by hand.
@@ -348,7 +362,7 @@ Enable **"Also index child notes"** in Settings to make the text of notes attach
 
 #### Adding Notes to Items That Are Already Indexed
 
-**"Add Note Text to Existing Items"**, in the item context menu's ZotSeek submenu next to the other indexing commands, adds note text to items that already have an entry in the index. Nothing else does: **Update Entire Library** skips anything already indexed, whatever changed about it, so without this action the setting would only ever apply to items indexed after you switched it on.
+**Add Note Text to Existing Items** targets indexed items with notes. **Update Entire Library** also checks edited titles, abstracts and enabled child notes, including deleted notes. It skips unchanged items without reading their PDFs.
 
 - **What it picks up:** items that are **already indexed**, and that have at least one note which is not in the trash. Items that are not indexed yet are left alone, since **Update Entire Library** covers those, notes included.
 - **Scope:** your personal library, or every library, following the same **Index scope** setting as Update Entire Library.
@@ -399,7 +413,7 @@ Go to **Zotero → Settings → ZotSeek → Embedding Model** to pick the model 
 **Three ways to index with a model (all preserve other models' embeddings):**
 1. The prompt shown immediately after you switch to a new model.
 2. The **Index remaining** button on the coverage line in Settings.
-3. The toolbar or right-click → ZotSeek → **Update Entire Library** action — now model-aware, it backfills items not yet covered by the active model rather than reporting "already indexed."
+3. **Update Entire Library** adds missing items and compares editable content against the active model's passages.
 
 **Switching models:** switching to a different model triggers a background re-index for items that have not yet been indexed with the new model. Items indexed with other models retain their embeddings — switching back is instant.
 
@@ -414,7 +428,7 @@ If you have a GPU, running the embedding model in a dedicated inference server (
 **Setup with LM Studio:**
 1. In LM Studio, load an embedding model (e.g. an embedding-capable GGUF) and start the local server. Note the port shown (typically `1234`).
 2. In Zotero, go to **Settings → ZotSeek → Local inference server** and enter the server URL, e.g. `http://127.0.0.1:1234`.
-3. Click **Test connection**. ZotSeek lists the models the server currently has loaded.
+3. If the server requires authentication, enter the **API key** before clicking **Test connection**. On HTTP 401 or 403, correct the key and click **Test connection** again. Editing the server URL clears the key.
 4. Pick a model from the dropdown. ZotSeek sends a test embedding request and reports the dimensions it returns.
 5. Click **Add model**. The model now appears in the main **Embedding Model** picker alongside the bundled and Hugging Face models.
 6. Select it in the model picker to make it the active model.
@@ -428,7 +442,9 @@ The same flow works with llama.cpp's server (`llama-server`) and vLLM, since bot
 
 **Re-indexing note:** a server-hosted model is a separate index from the built-in models, even for the same model name: indexing runs once per model, and previous indexes are kept. Switching between a server model and a built-in model does not require re-indexing again later, since both are retained side by side.
 
-**API key note:** if your server requires an API key, ZotSeek stores it in plain text in the Zotero profile preferences, sends it only to the loopback server you configured, and never logs it.
+ZotSeek uses the key to list models and test embeddings on the configured loopback server. When you add a model, ZotSeek saves the key in plain text in your Zotero profile preferences.
+
+Adding the same model again with the same server URL and embedding dimensions updates its settings and preserves its index. Models with similar names such as `fixture/model` and `fixture-model` can coexist. Each has its own index.
 
 **Choosing a model and task prefixes:**
 
@@ -528,6 +544,10 @@ The SQLite backend uses the **ATTACH DATABASE** pattern (inspired by Better BibT
 - **Reliable queries** - Uses `columnQueryAsync()` and `valueQueryAsync()` for robust data retrieval
 - **Clean uninstall** - Database file automatically removed when plugin is uninstalled
 
+ZotSeek-Core upgrades `zotseek.sqlite` from schema v7 or later. A new index starts at v10. The plugin leaves old `zs_*` tables in Zotero's own database untouched.
+
+If ZotSeek reports an unsupported index, quit Zotero, keep a backup of the data directory and move only `zotseek.sqlite` and its matching sidecar files out of the directory. Leave `zotero.sqlite` in place. Restart Zotero and index your library again.
+
 ### Copying the database between machines
 
 ZotSeek stores its embeddings in `zotseek.sqlite` inside your Zotero data directory. The file is local and is not synced by Zotero's built-in sync.
@@ -607,9 +627,9 @@ These are third-party projects, maintained by their authors and released under t
 
 ### For Users
 
-**Requirements:** Zotero 8.0 or newer (Zotero 9, 10 and 11 supported).
+**Zotero 11.0 is the minimum supported version.** Newer major versions require separate validation.
 
-1. Download the latest `zotseek-X.Y.Z.xpi` from the [Releases page](https://github.com/introfini/ZotSeek/releases/latest).
+1. Download the latest `zotseek-X.Y.Z.xpi` from the [Releases page](https://github.com/teav-lagrange/ZotSeek-Core/releases/latest).
 2. In Zotero, open **Tools → Plugins**.
 3. Click the gear icon (⚙️) in the top-right and choose **Install Plugin From File…**
 4. Select the downloaded `.xpi` file.
@@ -621,23 +641,23 @@ After installation, ZotSeek is ready to use — open **Zotero → Settings → Z
 
 ### For Developers
 
+Use Node.js 22.13 or newer for the SQLite tests and install Git LFS for the bundled ONNX model. Both builds and the release script verify the size and SHA-256 of the model. Use an isolated Zotero 11 profile for runtime checks.
+
 ```bash
-# Clone the repository
-git clone https://github.com/introfini/ZotSeek
-cd zotseek
-
-# Install dependencies (includes zotero-plugin-toolkit for stable progress windows)
-npm install
-
-# Build the plugin
+git clone https://github.com/teav-lagrange/ZotSeek-Core
+cd ZotSeek-Core
+git lfs pull
+npm ci
+npm test
+npm run typecheck
+npm run check:versions
 npm run build
-
-# Create extension proxy file (macOS)
-echo "$(pwd)/build" > ~/Library/Application\ Support/Zotero/Profiles/*.default/extensions/zotseek@zotero.org
-
-# Restart Zotero with debug console
-open -a Zotero --args -purgecaches -ZoteroDebugText -jsconsole
+npm run build:dev
 ```
+
+The production plugin is in `build/`. The separate `build-dev/` tree includes the self-test runner. In a disposable profile only, enable `zotseek.devMode` to expose `Zotero.ZotSeek._selfTest` in the development build. Some suites deliberately change the index. The production build ignores this preference.
+
+Zotero 11 provides logging, menu registrations, reader and library events, and short notifications. A dedicated non-modal window shows long operations. Only the two results dialogs use Zotero Plugin Toolkit 7.0.0, through the shared virtualized table. See the [development guide](docs/DEVELOPMENT.md) for the architecture and checks.
 
 ### Building a Distributable XPI
 
@@ -654,7 +674,7 @@ The interactive release script bumps the version, syncs `manifest.json` and `upd
 ### Index Your Library
 
 1. Right-click on a collection → **ZotSeek → "Index Current Collection"**. Subcollections
-   are included. On Zotero 10 you can select several collections first and index them in
+   are included. You can select several collections first and index them in
    one pass; items filed in more than one of them are indexed once. The same command is
    also in the ZotSeek submenu you get by right-clicking a paper, where it indexes the
    collection selected on the left.
@@ -666,9 +686,9 @@ The interactive release script bumps the version, syncs `manifest.json` and `upd
    - Option to cancel at any time
 4. Indexing speed: ~3 seconds per chunk
 
-**Automatic Compaction (Zotero 10+):**
+**Automatic Compaction:**
 Re-indexing, switching models and purging orphans all leave free space inside
-ZotSeek's database file. Zotero 10 runs its own database maintenance after a few
+ZotSeek's database file. Zotero runs its own database maintenance after a few
 minutes of idle, and ZotSeek reclaims its space in the same window — but only when
 there is a meaningful amount to recover and no indexing is running. Turn it off under
 **Settings → ZotSeek → Integrations & Maintenance**, where the manual **Compact
@@ -716,7 +736,7 @@ While reading a PDF, you can search for related documents based on selected text
 
 1. Open a PDF in Zotero's reader
 2. Select a passage that describes a concept you want to explore
-3. Right-click → **"Find Related Documents"**
+3. Choose **Find Related Documents** in the text selection popup. The context menu also offers this action when the reader supplies selected text.
 4. ZotSeek opens with the selected text as the search query
 5. Results show documents related to that concept (current document is excluded)
 
@@ -771,7 +791,7 @@ You can prevent specific items from being indexed by tagging them:
 1. Click the **ZotSeek button** in the toolbar (🔍✨)
 2. Or right-click → **ZotSeek → "Search Library..."**
 3. Enter a natural language query (e.g., "machine learning for medical diagnosis")
-4. **Optional:** Click "+" to add more queries (up to 4) and combine with AND/OR
+4. **Optional:** Click "+" to combine up to four queries. AND requires a match for every query. OR accepts any matching query. Each query uses the best eligible passage per item. The similarity threshold applies only to semantic matches.
 5. View results ranked by semantic similarity
 6. Double-click any result to open it in Zotero
 7. Click **⚙ Settings** (bottom-left) to quickly access ZotSeek preferences
@@ -830,7 +850,7 @@ Preferences are stored in Zotero's preferences system:
 | `zotseek.indexNotes` | `false` | Also index the text of child notes attached to an item |
 | `zotseek.maxTokens` | `2000` | Max tokens per chunk |
 | `zotseek.maxChunksPerPaper` | `100` | Max chunks per paper |
-| `zotseek.excludeBooks` | `true` | Skip books during indexing |
+| `zotseek.excludeBooks` | `true` | Skip books during indexing and exclude them from search results |
 | `zotseek.excludeTag` | `"zotseek-exclude"` | Tag name to skip items during indexing (empty to disable) |
 
 **Hybrid Search Settings:**
@@ -849,18 +869,22 @@ You can also access preferences via `about:config` (Help → Debug Output Loggin
 
 ## Performance
 
-Tested on MacBook Pro M3:
+Model loading and indexing, tested on a MacBook Pro M3:
 
 | Operation | Time |
 |-----------|------|
 | Model loading | ~1.5 seconds (bundled, 131MB) |
 | Index 1 chunk | ~3 seconds (optimized from ~45s) |
 | Index 10 papers (40 chunks) | ~2 minutes |
-| **First search** | ~130ms (loads cache) |
-| **Subsequent searches** | **~70ms** (uses cache) |
-| **Hybrid search** | ~70ms (with cache) |
-| Storage size | ~130 KB per 10 papers (full mode) |
-| Memory usage (cached) | +75MB for 1,000 papers |
+
+Searching, measured on an Apple Silicon Mac with a library of 2,601 papers (about 150,000 passages):
+
+| Operation | Time or memory |
+|-----------|----------------|
+| Loading the index | 1.0 s |
+| **First search after starting Zotero** | 1.5 s |
+| **Later searches** | 0.13 to 0.14 s |
+| Peak memory above rest during the first search | 1.6 GB, including the model |
 
 ### Performance Optimizations
 
@@ -884,7 +908,7 @@ ZotSeek automatically detects and uses **WebGPU** for GPU-accelerated embeddings
 **Current status (August 2026):**
 - Firefox 141 shipped WebGPU on **Windows only** (July 2025)
 - **macOS and Linux** WebGPU support is still in progress at Mozilla
-- Zotero 8, 9 and 10 all ship Firefox 140 ESR — one version before the first WebGPU build, so GPU acceleration is still gated on an upstream Firefox ESR bump
+- GPU availability depends on the operating system, device and driver.
 
 **When will GPU work?** Once Zotero upgrades to a Firefox ESR with WebGPU support for your platform, GPU acceleration will automatically activate — no plugin update needed.
 
@@ -899,7 +923,7 @@ Note: If WebGPU is unavailable or fails, the plugin automatically falls back to 
 - **Default model is English-optimized** - The bundled nomic-embed-text-v1.5 is trained primarily on English text; switch to a multilingual model in Settings for non-English libraries (UI available in English and Chinese)
 - **Large plugin size** - ~131MB due to bundled AI model
 - **CPU only (for now)** - GPU acceleration ready but waiting for Zotero/Firefox WebGPU support
-- **Zotero 8 or newer required** - As of v1.12.0, Zotero 7 is no longer supported. Users on Zotero 7 should upgrade to Zotero 8 or later, or stay on ZotSeek v1.11.x.
+- **Zotero 11 required**. The plugin uses library views and the current menu and database APIs.
 
 ---
 
@@ -911,7 +935,6 @@ Note: If WebGPU is unavailable or fails, the plugin automatically falls back to 
 | **Privacy** | 100% local | Data sent to OpenAI |
 | **Offline** | Yes (after model loads) | No |
 | **Quality** | Excellent (outperforms text-embedding-3-small) | Good |
-| **Speed** | ~70-130ms | ~100ms |
 | **Context** | 8192 tokens | 8191 tokens |
 
 ---

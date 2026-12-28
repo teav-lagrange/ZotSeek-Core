@@ -23,107 +23,25 @@ import {
   bulkResolve,
   libraryKeyFromLocalID,
 } from './identity-resolver';
+import { VectorDecoder } from './vector-decoder';
+import { EmbeddingCache, CachedEmbedding, IndexGeneration, CacheScope } from './embedding-cache';
 import { escapeLikePattern } from './keyword-backfill';
-import type { StoredItemProfile } from './index-integrity';
+import { DOCUMENT_TEXT_SOURCES, type StoredItemProfile } from './index-integrity';
+import type { TextSourceType } from './text-source-type';
+import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, ItemIndexStatus, VectorStoreStats } from './storage-types';
+
+// Preserve imports used by older consumers and the in-Zotero test suites.
+export type { TextSourceType } from './text-source-type';
+export type { PaperEmbedding, ItemIndexStatus, VectorStoreStats } from './storage-types';
 
 declare const Zotero: any;
 declare const PathUtils: any;
 declare const IOUtils: any;
 
-// Text source types - now includes specific section types for better retrieval info
-export type TextSourceType =
-  | 'abstract'      // Title + abstract (summary chunk)
-  | 'fulltext'      // Legacy: generic full text
-  | 'title_only'    // Title only (no abstract available)
-  | 'summary'       // Same as abstract, from chunker
-  | 'methods'       // Introduction, Background, Methods, etc.
-  | 'findings'      // Results, Discussion, Conclusions, etc.
-  | 'content'       // Generic content (fallback when sections not detected)
-  | 'note'          // Child note text (issue #50)
-  | 'annotation';   // Annotation comment shown for a keyword hit; never stored (issue #65)
-
-export interface PaperEmbedding {
-  // Internal surrogate PK (assigned by SQLite on insert). Optional on input,
-  // present on output. Callers should not depend on its specific value.
-  itemPk?: number;
-
-  // STABLE identity (use these for any cross-session reference)
-  libraryKey: string;       // 'user' | 'group:<groupID>'
-  itemKey: string;          // Zotero 8-char key, stable across machines
-
-  // LOCAL convenience (resolved at runtime, not stored as identity)
-  itemId?: number;          // Current Zotero.Item.id for this row in this session
-
-  chunkIndex: number;       // 0 = summary (title+abstract), 1+ = fulltext chunks
-  /** @deprecated Use libraryKey for identity. This field is populated at read
-   *  time from libraryKey but is not stored in v8. Will be removed in v2.1. */
-  libraryId?: number;
-  title: string;
-  abstract?: string;
-  chunkText?: string;       // The actual text that was embedded (for debugging)
-  textSource: TextSourceType;
-  embedding: number[];      // 768 dimensions (nomic-embed-text-v1.5)
-  modelId: string;
-  indexedAt: string;
-  contentHash: string;
-
-  // Passage-level location (Phase 1: passage-level evidence linking)
-  pageNumber?: number;       // 1-based page number (null for legacy/abstract-only)
-  paragraphIndex?: number;   // 0-based paragraph index within page
-  startChar?: number;        // Character offset in full extracted text
-  endChar?: number;          // End character offset
-  bbox?: string;             // JSON: [l, t, r, b] bounding box coordinates
-
-  // Which child note this chunk was cut from (v10). Set only on 'note' chunks;
-  // the stable 8-char Zotero key, never a local item ID, so the database stays
-  // copyable between machines.
-  noteKey?: string;
-
-  // Per-item indexing status (v7) — same value across all chunks of an item.
-  // Stored on the items table; populated here so putBatch can write it.
-  wasTruncated?: boolean;    // True if maxChunksPerPaper limit cut off content
-  pagesIndexed?: number;     // Number of distinct PDF pages with at least one chunk
-  pagesTotal?: number;       // Total pages in the source PDF (0 if unknown)
-}
-
-/**
- * Per-item indexing status — used by the item-tree column to decide
- * whether to show "Indexed", "Partial", "Outdated", etc.
- */
-export interface ItemIndexStatus {
-  libraryKey: string;
-  itemKey: string;
-  // Legacy field kept for UI compatibility until item-tree-column is migrated.
-  // Will be resolved at read time.
-  itemId?: number;
-  indexedAt: string;
-  wasTruncated: boolean;
-  pagesIndexed: number;
-  pagesTotal: number;
-  chunkCount: number;
-}
-
-export interface VectorStoreStats {
-  totalPapers: number;
-  indexedPapers: number;
-  totalChunks: number;
-  avgChunksPerPaper: number;
-  modelId: string;
-  lastIndexed: Date | null;
-  storageUsedBytes: number;
-
-  // Passage-level location stats
-  chunksWithLocation: number;     // Chunks that have page_number set
-  locationCoveragePercent: number; // Percentage of chunks with location data
-}
-
 // Database configuration
 const DB_NAME = 'zotseek';           // Schema name when attached
 const DB_FILE = 'zotseek.sqlite';    // Database filename
 const SCHEMA_VERSION = 10;           // v10: chunks.note_key (which child note a note chunk came from)
-
-// Legacy table prefix (for migration from old schema)
-const LEGACY_TABLE_PREFIX = 'zs_';
 
 /**
  * Safety valve on the term-match read behind `getChunkTextsContaining()`.
@@ -133,6 +51,25 @@ const LEGACY_TABLE_PREFIX = 'zs_';
  * but precision: the chunks beyond the cap are ranked by similarity alone.
  */
 const MAX_TERM_MATCH_CHUNKS = 600;
+
+// Both the read and replacement paths must agree on which rows survive.
+const DOCUMENT_SOURCES = [...DOCUMENT_TEXT_SOURCES];
+const DOCUMENT_PARAMS = DOCUMENT_SOURCES.map(() => '?').join(', ');
+
+// Bound transient memory by passages, including very large single papers.
+// Periodic collection releases the mozStorage rows retained by Gecko.
+const CACHE_PAGE_ROWS = 1024;
+const CACHE_PAGES_PER_GC = 2;
+
+declare const Components: any;
+
+/**
+ * Keep the write generation on Zotero across plugin reloads. A surviving
+ * dialog must be able to detect writes even if the store has been replaced.
+ */
+function indexGeneration(): IndexGeneration {
+  return (Zotero.zotseekIndexGeneration ??= { value: 0 });
+}
 
 /**
  * SQLite-based Vector Store
@@ -147,23 +84,14 @@ export class VectorStoreSQLite {
   private initPromise: Promise<void> | null = null;
   private attached = false;
   private onConnectRegistered = false;
-  private cache: {
-    data: Array<{
-      itemPk: number;
-      libraryKey: string;
-      itemKey: string;
-      itemId?: number;
-      chunkIndex: number;
-      title: string;
-      textSource: TextSourceType;
-      modelId: string;
-      embedding: Float32Array;
-      pageNumber?: number;
-      paragraphIndex?: number;
-      noteKey?: string;
-    }>;
-    validAt: number;  // timestamp
-  } | null = null;
+  private cache = new EmbeddingCache(
+    scope => this.loadForCache(scope),
+    (rows) => {
+      const ids = bulkResolve(rows);
+      for (const row of rows) row.itemId = ids.get(`${row.libraryKey}|${row.itemKey}`) ?? -1;
+    },
+    indexGeneration(),
+  );
 
   constructor() {
     this.logger = new Logger('VectorStoreSQLite');
@@ -172,49 +100,14 @@ export class VectorStoreSQLite {
   /**
    * Get the path to the ZotSeek database file
    */
-  private getDbPath(): string {
+  protected getDbPath(): string {
     return PathUtils.join(Zotero.DataDirectory.dir, DB_FILE);
-  }
-
-  /**
-   * Zotero 8 DB wrapper workaround:
-   * - `queryAsync()` can return []/undefined for some SELECTs even when rows exist.
-   * - `columnQueryAsync()` is often more reliable for simple one-column result sets.
-   */
-  private async getItemIdsSafe(whereSql = '', params: any[] = []): Promise<number[]> {
-    await this.ensureInit();
-
-    const sql = `
-      SELECT item_id
-      FROM ${DB_NAME}.items
-      ${whereSql}
-      ORDER BY item_id
-    `;
-
-    try {
-      if (Zotero.DB.columnQueryAsync) {
-        const ids = await Zotero.DB.columnQueryAsync(sql, params);
-        return (ids || []).map((v: any) => Number(v)).filter((n: number) => Number.isFinite(n));
-      }
-    } catch (e) {
-      // Expected on some Zotero builds; we'll fall back to queryAsync below.
-      this.logger.debug(`getItemIdsSafe(): columnQueryAsync failed: ${e}`);
-    }
-
-    try {
-      const rows = await Zotero.DB.queryAsync(sql, params);
-      if (!rows || rows.length === 0) return [];
-      return rows.map((r: any) => Number(r.item_id)).filter((n: number) => Number.isFinite(n));
-    } catch (e) {
-      this.logger.debug(`getItemIdsSafe(): queryAsync failed: ${e}`);
-      return [];
-    }
   }
 
   /**
    * Initialize the SQLite database
    * - Attaches separate database file to Zotero's connection
-   * - Migrates data from old schema if needed
+   * - Upgrades supported indexes starting with schema v7
    * - Creates tables in the attached database
    */
   async init(): Promise<void> {
@@ -241,41 +134,12 @@ export class VectorStoreSQLite {
         throw new Error('Zotero.DB is not available');
       }
 
-      // Attach the separate database
-      await this.attachDatabase();
-
-      // Check for and migrate from old schema (zs_ tables in main database)
-      await this.migrateFromOldSchema();
-
-      // Create tables if they don't exist
-      this.logger.debug('Creating tables...');
-      await this.createTables();
-
-      // Migrate to v4 (add location columns) if needed
-      await this.migrateToV4();
-
-      // Migrate to v5 (base64 embedding storage) if needed
-      await this.migrateToV5();
-
-      // Migrate to v6 (normalize: split embeddings into items + chunks) if needed
-      await this.migrateToV6();
-
-      // Migrate to v7 (per-item indexing status columns) if needed
-      await this.migrateToV7();
-
-      // Migrate to v8 (stable identity: library_key + item_key + item_pk) if needed
-      await this.migrateToV8();
-
-      // Migrate to v9 (per-model embeddings: chunks.model_id + item_models) if needed
-      await this.migrateToV9();
-
-      // Migrate to v10 (chunks.note_key) if needed
-      await this.migrateToV10();
+      await this.openIndex();
 
       this.initialized = true;
       this.logger.info('SQLite store initialized successfully');
 
-      // Zotero 10 lets us learn about connection recycling instead of
+      // Listen for connection recycling instead of
       // discovering it through a failed query (see registerReattachHook).
       this.registerReattachHook();
 
@@ -293,7 +157,7 @@ export class VectorStoreSQLite {
   /**
    * Attach the ZotSeek database to Zotero's connection
    */
-  private async attachDatabase(): Promise<void> {
+  protected async attachDatabase(): Promise<void> {
     if (this.attached) return;
 
     const dbPath = this.getDbPath();
@@ -343,7 +207,7 @@ export class VectorStoreSQLite {
    * when it proceeds, an offline backup, a corruption or lock recovery -- and
    * each one silently drops every ATTACHed database (issue #35).
    *
-   * Zotero 10 adds a periodic path: an idle observer at 300s runs backup and
+   * Zotero runs idle maintenance including backup and
    * vacuum. Note that neither recycles the connection on most passes. The
    * backup is taken with `online: true`, which copies through the live
    * connection without closing it, and `vacuum()` returns early unless it has
@@ -356,10 +220,6 @@ export class VectorStoreSQLite {
    * something has already failed. This restores the ATTACH before anything
    * observes it missing, whenever a recycle happens.
    *
-   * `Zotero.DB.onConnect` landed in 9.0.4 and is absent on Zotero 8, which is
-   * still within our supported range, so it is feature-detected and the
-   * ensureInit() check stays as the fallback there.
-   *
    * The callback must never throw: Zotero invokes it from inside
    * _getConnectionAsync(), before the connection is handed out, so an escaping
    * error would poison every subsequent reconnect. Re-entrancy is safe --
@@ -368,11 +228,6 @@ export class VectorStoreSQLite {
    */
   private registerReattachHook(): void {
     if (this.onConnectRegistered) return;
-    if (typeof Zotero.DB?.onConnect !== 'function') {
-      this.logger.debug('Zotero.DB.onConnect unavailable; relying on the ensureInit() liveness check');
-      return;
-    }
-
     Zotero.DB.onConnect(() => this.recoverAttachment());
 
     this.onConnectRegistered = true;
@@ -416,448 +271,87 @@ export class VectorStoreSQLite {
     }
   }
 
-  /**
-   * Re-establish the ATTACH after Zotero recycled its connection and dropped
-   * our attached database. Clears the stale flag, re-attaches, and ensures the
-   * schema exists (createTables is idempotent). Does not re-run migrations: the
-   * file is already at the current schema version from the original init().
-   */
+  /** A recycled connection should see the same, already migrated index. */
   private async reattachAfterConnectionLoss(): Promise<void> {
     this.logger.warn('zotseek database attachment was lost; re-attaching...');
     this.attached = false;
-    await this.attachDatabase();
-    await this.createTables();
+    await this.openIndex(true);
     this.invalidateCache();
     this.logger.info('zotseek database re-attached successfully');
   }
 
-  /**
-   * Migrate data from old schema (zs_ tables in Zotero's main database)
-   * to the new separate database
-   */
-  private async migrateFromOldSchema(): Promise<void> {
-    // Check if old tables exist in Zotero's main database
-    let hasOldTables = false;
+  private async openIndex(reconnecting = false): Promise<void> {
+    await this.attachDatabase();
     try {
-      const result = await Zotero.DB.valueQueryAsync(
-        `SELECT 1 FROM sqlite_master WHERE type='table' AND name='${LEGACY_TABLE_PREFIX}embeddings' LIMIT 1`
-      );
-      hasOldTables = result === 1;
-    } catch (e) {
-      this.logger.debug(`Error checking for old tables: ${e}`);
-    }
-
-    if (!hasOldTables) {
-      this.logger.debug('No old schema found, skipping migration');
-      return;
-    }
-
-    this.logger.info('Found old zs_ tables, starting migration...');
-
-    try {
-      // First, ensure the old-format embeddings table exists as migration target
-      // (migrateToV6 will later convert this to items + chunks)
-      await Zotero.DB.queryAsync(`
-        CREATE TABLE IF NOT EXISTS ${DB_NAME}.embeddings (
-          item_id INTEGER NOT NULL,
-          chunk_index INTEGER NOT NULL DEFAULT 0,
-          item_key TEXT NOT NULL,
-          library_id INTEGER NOT NULL,
-          title TEXT NOT NULL,
-          abstract TEXT,
-          chunk_text TEXT,
-          text_source TEXT NOT NULL,
-          embedding TEXT NOT NULL,
-          model_id TEXT NOT NULL,
-          indexed_at TEXT NOT NULL,
-          content_hash TEXT NOT NULL,
-          page_number INTEGER,
-          paragraph_index INTEGER,
-          start_char INTEGER,
-          end_char INTEGER,
-          bbox TEXT,
-          PRIMARY KEY (item_id, chunk_index)
-        )
-      `);
-
-      // Check if we already have data in the new database
-      const newCount = await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB_NAME}.embeddings`
-      );
-
-      if (newCount && newCount > 0) {
-        this.logger.info(`New database already has ${newCount} records, skipping data migration`);
-      } else {
-        // Migrate embeddings data
-        this.logger.info('Migrating embeddings data...');
-
-        // Get count of old records
-        const oldCount = await Zotero.DB.valueQueryAsync(
-          `SELECT COUNT(*) FROM ${LEGACY_TABLE_PREFIX}embeddings`
-        );
-        this.logger.info(`Found ${oldCount} records to migrate`);
-
-        if (oldCount > 0) {
-          // Copy data from old table to new table
-          await Zotero.DB.queryAsync(`
-            INSERT INTO ${DB_NAME}.embeddings
-            (item_id, chunk_index, item_key, library_id, title, abstract, chunk_text,
-             text_source, embedding, model_id, indexed_at, content_hash)
-            SELECT item_id, chunk_index, item_key, library_id, title, abstract, chunk_text,
-                   text_source, embedding, model_id, indexed_at, content_hash
-            FROM ${LEGACY_TABLE_PREFIX}embeddings
-          `);
-          this.logger.info('Embeddings data migrated successfully');
-        }
-
-        // Migrate metadata
-        const hasOldMetadata = await Zotero.DB.valueQueryAsync(
-          `SELECT 1 FROM sqlite_master WHERE type='table' AND name='${LEGACY_TABLE_PREFIX}metadata' LIMIT 1`
-        );
-
-        if (hasOldMetadata === 1) {
-          this.logger.info('Migrating metadata...');
-          await Zotero.DB.queryAsync(`
-            INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value)
-            SELECT key, value FROM ${LEGACY_TABLE_PREFIX}metadata
-          `);
-          this.logger.info('Metadata migrated successfully');
-        }
-      }
-
-      // Drop old tables from Zotero's main database
-      this.logger.info('Dropping old tables from Zotero database...');
-      await Zotero.DB.queryAsync(`DROP TABLE IF EXISTS ${LEGACY_TABLE_PREFIX}embeddings`);
-      await Zotero.DB.queryAsync(`DROP TABLE IF EXISTS ${LEGACY_TABLE_PREFIX}metadata`);
-
-      // Drop old indexes (they're automatically dropped with the table, but just in case)
-      try {
-        await Zotero.DB.queryAsync(`DROP INDEX IF EXISTS ${LEGACY_TABLE_PREFIX}idx_item_id`);
-        await Zotero.DB.queryAsync(`DROP INDEX IF EXISTS ${LEGACY_TABLE_PREFIX}idx_library_id`);
-        await Zotero.DB.queryAsync(`DROP INDEX IF EXISTS ${LEGACY_TABLE_PREFIX}idx_content_hash`);
-      } catch (e) {
-        // Indexes may not exist or already dropped
-      }
-
-      this.logger.info('Old tables dropped successfully');
-
-      // Run VACUUM to reclaim space in Zotero's main database
-      this.logger.info('Running VACUUM to reclaim space...');
-      try {
-        await Zotero.DB.queryAsync('VACUUM');
-        this.logger.info('VACUUM completed');
-      } catch (e) {
-        this.logger.warn(`VACUUM failed (non-critical): ${e}`);
-      }
-
-      this.logger.info('Migration from old schema completed successfully');
-    } catch (error: any) {
-      this.logger.error(`Migration failed: ${error?.message || error}`);
-      // Don't throw - we can still continue with a fresh database
+      await this.prepareSchema(reconnecting);
+    } catch (error) {
+      // Host maintenance can write SQLite statistics to any attached file.
+      // Release a rejected index immediately, even when startup is retried.
+      await this.detachDatabase();
+      throw error;
     }
   }
 
-  /**
-   * Migrate to schema v4: Add passage-level location columns
-   * These columns enable click-to-source functionality by storing:
-   * - page_number: 1-based page number where the chunk appears
-   * - paragraph_index: 0-based paragraph index within the page
-   * - start_char/end_char: Character offsets in full text
-   * - bbox: Bounding box coordinates as JSON [l, t, r, b]
-   */
-  private async migrateToV4(): Promise<void> {
-    // Check current schema version
-    let currentVersion = 0;
-    try {
-      const versionResult = await Zotero.DB.valueQueryAsync(
-        `SELECT value FROM ${DB_NAME}.metadata WHERE key = 'schema_version'`
-      );
-      currentVersion = parseInt(versionResult, 10) || 0;
-    } catch (e) {
-      this.logger.debug(`Could not read schema version: ${e}`);
+  /** Inspect only the attached database, before writing any schema or metadata.
+   * Older builds could stamp a newer version than the actual tables support. */
+  private async inspectSchema(): Promise<'empty' | 7 | 8 | 9 | 10> {
+    const db = Zotero.DB;
+    const tables = new Set<string>(await db.columnQueryAsync(
+      `SELECT name FROM ${DB_NAME}.sqlite_master WHERE type='table' AND name NOT GLOB 'sqlite_*'`
+    ) || []);
+    if (!tables.size) return 'empty';
+
+    const columns = async (table: 'items' | 'chunks') => {
+      const rows = await db.queryAsync(`PRAGMA ${DB_NAME}.table_info(${table})`);
+      return new Set<string>(rows.map((row: { name: string }) => row.name));
+    };
+    const unsupported = new Error(
+      'Unsupported zotseek.sqlite index. ZotSeek requires schema v7 or later. ' +
+      'Quit Zotero, set the index file aside, then restart and reindex your library.'
+    );
+    if (!tables.has('items') || !tables.has('chunks') || !tables.has('metadata')) throw unsupported;
+    const items = await columns('items');
+    if (!['item_key', 'was_truncated', 'pages_indexed', 'pages_total'].every(c => items.has(c))) {
+      throw unsupported;
     }
-
-    if (currentVersion >= 4) {
-      this.logger.debug('Schema already at v4 or higher, skipping migration');
-      return;
-    }
-
-    this.logger.info(`Migrating schema from v${currentVersion} to v4 (adding location columns)...`);
-
-    try {
-      // Check if columns already exist (in case of partial migration)
-      const tableInfo = await Zotero.DB.queryAsync(
-        `PRAGMA ${DB_NAME}.table_info(embeddings)`
-      );
-      const existingColumns = new Set(tableInfo?.map((col: any) => col.name) || []);
-
-      // Add location columns if they don't exist
-      const columnsToAdd = [
-        { name: 'page_number', type: 'INTEGER' },
-        { name: 'paragraph_index', type: 'INTEGER' },
-        { name: 'start_char', type: 'INTEGER' },
-        { name: 'end_char', type: 'INTEGER' },
-        { name: 'bbox', type: 'TEXT' },  // JSON: [l, t, r, b]
-      ];
-
-      for (const col of columnsToAdd) {
-        if (!existingColumns.has(col.name)) {
-          this.logger.debug(`Adding column: ${col.name}`);
-          await Zotero.DB.queryAsync(
-            `ALTER TABLE ${DB_NAME}.embeddings ADD COLUMN ${col.name} ${col.type}`
-          );
-        } else {
-          this.logger.debug(`Column ${col.name} already exists, skipping`);
-        }
-      }
-
-      // Create index on page_number for efficient location queries
-      await Zotero.DB.queryAsync(`
-        CREATE INDEX IF NOT EXISTS ${DB_NAME}.idx_page_number
-        ON embeddings(page_number)
-      `);
-
-      // Update schema version
-      await Zotero.DB.queryAsync(`
-        INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES ('schema_version', '4')
-      `);
-
-      this.logger.info('Schema migration to v4 completed successfully');
-
-      // Log stats about existing data
-      const totalChunks = await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB_NAME}.embeddings`
-      );
-      this.logger.info(`Existing chunks without location data: ${totalChunks}`);
-      this.logger.info('Re-index your library to populate location data for existing papers');
-    } catch (error: any) {
-      this.logger.error(`Migration to v4 failed: ${error?.message || error}`);
-      // Don't throw - existing functionality should still work
-    }
+    const chunks = await columns('chunks');
+    if (items.has('item_id') && chunks.has('item_id')) return 7;
+    if (!items.has('library_key') || !items.has('item_pk') || !chunks.has('item_pk')) throw unsupported;
+    if (!chunks.has('model_id')) return 8;
+    if (!tables.has('item_models')) throw unsupported;
+    return chunks.has('note_key') ? 10 : 9;
   }
 
-  private async migrateToV5(): Promise<void> {
-    let currentVersion = 0;
-    try {
-      const versionResult = await Zotero.DB.valueQueryAsync(
-        `SELECT value FROM ${DB_NAME}.metadata WHERE key = 'schema_version'`
-      );
-      currentVersion = parseInt(versionResult, 10) || 0;
-    } catch (e) {
-      this.logger.debug(`Could not read schema version: ${e}`);
-    }
-
-    if (currentVersion >= 5) {
-      this.logger.debug('Schema already at v5 or higher, skipping migration');
+  private async prepareSchema(reconnecting: boolean): Promise<void> {
+    const version = await this.inspectSchema();
+    if (version === 'empty') {
+      await Zotero.DB.executeTransaction(() => this.createTables());
       return;
     }
-
-    this.logger.info(`Migrating schema from v${currentVersion} to v5 (base64 embeddings)...`);
-
-    try {
-      // No schema change needed - column stays TEXT
-      // New writes use base64, reads handle both formats
-      // Existing JSON data will be converted to base64 on next re-index
-
-      await Zotero.DB.queryAsync(`
-        INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value)
-        VALUES ('schema_version', '5')
-      `);
-
-      const rowCount = await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB_NAME}.embeddings`
-      );
-      this.logger.info(`Schema migration to v5 completed. ${rowCount} existing chunks use JSON format.`);
-      this.logger.info('Re-index your library to convert to base64 format (~73% embedding size reduction).');
-    } catch (error: any) {
-      this.logger.error(`Migration to v5 failed: ${error?.message || error}`);
+    if (reconnecting && version !== SCHEMA_VERSION) {
+      throw new Error('ZotSeek index changed while disconnected. Restart Zotero to reopen it.');
     }
+    if (version === 7) await this.migrateToV8();
+    if (version <= 8) await this.migrateToV9();
+    else await this.createIndexes();
+    if (version <= 9) await this.migrateToV10();
   }
 
-  /**
-   * Migrate to schema v6: Normalize embeddings into items + chunks tables
-   * Eliminates per-chunk duplication of item-level data (title, abstract, etc.)
-   */
-  private async migrateToV6(): Promise<void> {
-    let currentVersion = 0;
+  /** Backups must report the version detected from the actual columns. */
+  private async backupForMigration(version: 7 | 8): Promise<string> {
+    const path = this.getDbPath();
+    const backup = `${path}.v${version}.bak`;
+    await this.updateSchemaVersion(version);
+    await this.detachDatabase();
+    if (this.attached) throw new Error('Cannot back up the index while it is still attached');
     try {
-      const versionResult = await Zotero.DB.valueQueryAsync(
-        `SELECT value FROM ${DB_NAME}.metadata WHERE key = 'schema_version'`
-      );
-      currentVersion = parseInt(versionResult, 10) || 0;
-    } catch (e) {
-      this.logger.debug(`Could not read schema version: ${e}`);
-    }
-
-    if (currentVersion >= 6) {
-      this.logger.debug('Schema already at v6 or higher, skipping migration');
-      return;
-    }
-
-    // Check if old embeddings table exists (it should if we're migrating)
-    const hasEmbeddings = await this.tableExists('embeddings');
-    if (!hasEmbeddings) {
-      this.logger.debug('No embeddings table found, skipping v6 migration');
-      return;
-    }
-
-    this.logger.info(`Migrating schema from v${currentVersion} to v6 (items + chunks normalization)...`);
-
-    try {
-      await Zotero.DB.executeTransaction(async () => {
-        // 1. Create items table
-        await Zotero.DB.queryAsync(`
-          CREATE TABLE IF NOT EXISTS ${DB_NAME}.items (
-            item_id INTEGER PRIMARY KEY,
-            item_key TEXT NOT NULL,
-            library_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            abstract TEXT,
-            model_id TEXT NOT NULL,
-            indexed_at TEXT NOT NULL,
-            content_hash TEXT NOT NULL
-          )
-        `);
-
-        // 2. Populate items from embeddings (prefer chunk_index=0 for item metadata)
-        await Zotero.DB.queryAsync(`
-          INSERT OR IGNORE INTO ${DB_NAME}.items
-            (item_id, item_key, library_id, title, abstract, model_id, indexed_at, content_hash)
-          SELECT item_id, item_key, library_id, title, abstract, model_id, indexed_at, content_hash
-          FROM ${DB_NAME}.embeddings
-          WHERE chunk_index = 0
-        `);
-
-        // Pick up any items that only have chunk_index > 0 (edge case)
-        await Zotero.DB.queryAsync(`
-          INSERT OR IGNORE INTO ${DB_NAME}.items
-            (item_id, item_key, library_id, title, abstract, model_id, indexed_at, content_hash)
-          SELECT item_id, item_key, library_id, title, abstract, model_id, indexed_at, content_hash
-          FROM ${DB_NAME}.embeddings
-          WHERE item_id NOT IN (SELECT item_id FROM ${DB_NAME}.items)
-          GROUP BY item_id
-        `);
-
-        // 3. Create chunks table
-        await Zotero.DB.queryAsync(`
-          CREATE TABLE IF NOT EXISTS ${DB_NAME}.chunks (
-            item_id INTEGER NOT NULL,
-            chunk_index INTEGER NOT NULL DEFAULT 0,
-            chunk_text TEXT,
-            text_source TEXT NOT NULL,
-            embedding TEXT NOT NULL,
-            page_number INTEGER,
-            paragraph_index INTEGER,
-            start_char INTEGER,
-            end_char INTEGER,
-            bbox TEXT,
-            PRIMARY KEY (item_id, chunk_index)
-          )
-        `);
-
-        // 4. Copy chunk data from embeddings
-        await Zotero.DB.queryAsync(`
-          INSERT OR IGNORE INTO ${DB_NAME}.chunks
-            (item_id, chunk_index, chunk_text, text_source, embedding,
-             page_number, paragraph_index, start_char, end_char, bbox)
-          SELECT item_id, chunk_index, chunk_text, text_source, embedding,
-                 page_number, paragraph_index, start_char, end_char, bbox
-          FROM ${DB_NAME}.embeddings
-        `);
-
-        // 5. Drop old embeddings table
-        await Zotero.DB.queryAsync(`DROP TABLE IF EXISTS ${DB_NAME}.embeddings`);
-
-        // 6. Create indexes on new tables
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX IF NOT EXISTS ${DB_NAME}.idx_items_library_id ON items(library_id)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX IF NOT EXISTS ${DB_NAME}.idx_items_content_hash ON items(content_hash)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX IF NOT EXISTS ${DB_NAME}.idx_chunks_item_id ON chunks(item_id)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX IF NOT EXISTS ${DB_NAME}.idx_chunks_page_number ON chunks(page_number)
-        `);
-
-        // 7. Update schema version
-        await Zotero.DB.queryAsync(`
-          INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES ('schema_version', '6')
-        `);
-      });
-
-      // Log migration stats
-      const itemCount = await Zotero.DB.valueQueryAsync(`SELECT COUNT(*) FROM ${DB_NAME}.items`);
-      const chunkCount = await Zotero.DB.valueQueryAsync(`SELECT COUNT(*) FROM ${DB_NAME}.chunks`);
-      this.logger.info(`Schema migration to v6 completed: ${itemCount} items, ${chunkCount} chunks`);
-    } catch (error: any) {
-      this.logger.error(`Migration to v6 failed: ${error?.message || error}`);
-      // Don't throw - if migration fails, the old embeddings table is still intact
-    }
-  }
-
-  /**
-   * Migrate to schema v7: Add per-item indexing status columns
-   *
-   * Adds three columns to items so the UI can show whether a paper was
-   * fully or partially indexed and how many pages were covered:
-   * - was_truncated:  0/1 — true when maxChunksPerPaper cut off content
-   * - pages_indexed:  count of distinct PDF pages with at least one chunk
-   * - pages_total:    total pages in the PDF (0 when unknown)
-   */
-  private async migrateToV7(): Promise<void> {
-    // Detect v7 by checking for the columns directly, not by reading
-    // schema_version. createTables() unconditionally bumps the version
-    // even when it CREATE TABLE IF NOT EXISTS is a no-op, so the version
-    // marker can lie. The columns are the ground truth.
-    let existing: Set<string>;
-    try {
-      const itemsInfo: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(items)`);
-      existing = new Set((itemsInfo || []).map((r: any) => r.name));
+      await IOUtils.copy(path, backup, { noOverwrite: false });
+      this.logger.info(`Pre-migration backup written to ${backup}`);
+      return backup;
     } catch (e: any) {
-      this.logger.error(`Could not introspect items table for v7 migration: ${e?.message || e}`);
-      return;
-    }
-
-    if (
-      existing.has('was_truncated') &&
-      existing.has('pages_indexed') &&
-      existing.has('pages_total')
-    ) {
-      this.logger.debug('items table already has v7 columns, skipping migration');
-      return;
-    }
-
-    this.logger.info('Migrating items table to v7 (indexing status columns)...');
-
-    try {
-      if (!existing.has('was_truncated')) {
-        await Zotero.DB.queryAsync(
-          `ALTER TABLE ${DB_NAME}.items ADD COLUMN was_truncated INTEGER NOT NULL DEFAULT 0`
-        );
-      }
-      if (!existing.has('pages_indexed')) {
-        await Zotero.DB.queryAsync(
-          `ALTER TABLE ${DB_NAME}.items ADD COLUMN pages_indexed INTEGER NOT NULL DEFAULT 0`
-        );
-      }
-      if (!existing.has('pages_total')) {
-        await Zotero.DB.queryAsync(
-          `ALTER TABLE ${DB_NAME}.items ADD COLUMN pages_total INTEGER NOT NULL DEFAULT 0`
-        );
-      }
-
-      await Zotero.DB.queryAsync(
-        `INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES ('schema_version', '7')`
-      );
-
-      this.logger.info('Schema migration to v7 completed');
-    } catch (error: any) {
-      this.logger.error(`Migration to v7 failed: ${error?.message || error}`);
-      // Non-fatal: if the columns can't be added, the column UI will fall back
-      // to chunk-count-only status and the rest of the plugin still works.
+      throw new Error(`v${version + 1} migration aborted: backup failed (${e?.message || e})`);
+    } finally {
+      await this.attachDatabase();
     }
   }
 
@@ -880,50 +374,10 @@ export class VectorStoreSQLite {
    * database was indexed on this machine OR copied from another. Rows
    * whose `item_key` doesn't resolve to any local Zotero item are moved
    * to the `orphan_items` table (data preserved, not searchable).
-   *
-   * Detection: presence of `library_key` column in items is the ground truth.
-   * The `schema_version` row is unreliable (see CLAUDE.md pitfall #8).
    */
   private async migrateToV8(): Promise<void> {
-    // Detect v8 by column presence
-    let existing: Set<string>;
-    try {
-      const cols: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(items)`);
-      existing = new Set((cols || []).map((c: any) => c.name));
-    } catch (e: any) {
-      this.logger.error(`migrateToV8: could not introspect items table: ${e?.message || e}`);
-      return;
-    }
-
-    if (existing.has('library_key') && existing.has('item_pk')) {
-      this.logger.debug('items table already at v8, skipping migration');
-      return;
-    }
-
-    // Must have a v7 items table to migrate from
-    if (!existing.has('item_id') || !existing.has('item_key')) {
-      this.logger.debug('No v7 items table found, skipping v8 migration');
-      return;
-    }
-
     this.logger.info('Migrating schema from v7 to v8 (stable cross-machine identity)...');
-
-    // === 1. Pre-migration backup ===
-    const dbPath = this.getDbPath();
-    const backupPath = `${dbPath}.v7.bak`;
-    try {
-      // Use IOUtils to copy the file; we need Zotero to flush first.
-      // The simplest safe approach is to DETACH, copy, ATTACH.
-      await this.detachDatabase();
-      await IOUtils.copy(dbPath, backupPath, { noOverwrite: false });
-      this.logger.info(`Pre-migration backup written to ${backupPath}`);
-      await this.attachDatabase();
-    } catch (e: any) {
-      this.logger.error(`Backup failed, aborting migration: ${e?.message || e}`);
-      // Ensure DB is attached so the rest of init doesn't break
-      try { await this.attachDatabase(); } catch { /* ignore */ }
-      throw new Error(`v8 migration aborted: backup failed (${e?.message || e})`);
-    }
+    const backupPath = await this.backupForMigration(7);
 
     // === 2. Resolve identity for every old row ===
     // We read the entire items table into memory (4000-10000 rows is trivial).
@@ -1038,7 +492,7 @@ export class VectorStoreSQLite {
     this.logger.info(`migrateToV8: ${matchedCount} matched, ${orphanCount} orphans`);
 
     // === 2b. Deduplicate by (library_key, item_key) ===
-    // v6/v7 items had `item_id INTEGER PRIMARY KEY` and NO uniqueness on
+    // v7 items had `item_id INTEGER PRIMARY KEY` and NO uniqueness on
     // item_key. Two rows can share the same item_key when an item was deleted
     // and re-added locally (Zotero regenerates item_id but keeps the synced
     // item_key) or after a local DB restore. v8's UNIQUE(library_key, item_key)
@@ -1149,31 +603,16 @@ export class VectorStoreSQLite {
         for (const r of canonicals) {
           const libraryKey = r.library_key || 'orphan';
 
-          if (r.resolved) {
-            await Zotero.DB.queryAsync(`
-              INSERT INTO ${DB_NAME}.items
-                (library_key, item_key, title, abstract, model_id, indexed_at,
-                 content_hash, was_truncated, pages_indexed, pages_total)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `, [
-              libraryKey, r.item_key, r.title, r.abstract, r.model_id, r.indexed_at,
-              r.content_hash, r.was_truncated, r.pages_indexed, r.pages_total
-            ]);
-          } else {
-            // Orphan path: still insert into items so chunks can point at it,
-            // but with a placeholder library_key. We also log to orphan_items
-            // for UI surfacing.
-            await Zotero.DB.queryAsync(`
-              INSERT INTO ${DB_NAME}.items
-                (library_key, item_key, title, abstract, model_id, indexed_at,
-                 content_hash, was_truncated, pages_indexed, pages_total)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `, [
-              'orphan', r.item_key, r.title, r.abstract, r.model_id, r.indexed_at,
-              r.content_hash, r.was_truncated, r.pages_indexed, r.pages_total
-            ]);
-          }
-          const newPk = Number(await Zotero.DB.valueQueryAsync('SELECT last_insert_rowid()'));
+          await Zotero.DB.queryAsync(`
+            INSERT INTO ${DB_NAME}.items
+              (library_key, item_key, title, abstract, model_id, indexed_at,
+               content_hash, was_truncated, pages_indexed, pages_total)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `, [
+            libraryKey, r.item_key, r.title, r.abstract, r.model_id, r.indexed_at,
+            r.content_hash, r.was_truncated, r.pages_indexed, r.pages_total
+          ]);
+          const newPk = await this.insertedItemPk(libraryKey, r.item_key);
           oldIdToNewPk.set(r.item_id, newPk);
           canonicalOldIds.add(r.item_id);
           for (const dupOldId of r.duplicateOldIds) {
@@ -1238,24 +677,7 @@ export class VectorStoreSQLite {
         await Zotero.DB.queryAsync(`DROP TABLE ${DB_NAME}.items_v7_old`);
         await Zotero.DB.queryAsync(`DROP TABLE ${DB_NAME}.chunks_v7_old`);
 
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX ${DB_NAME}.idx_items_identity ON items(library_key, item_key)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX ${DB_NAME}.idx_items_library_key ON items(library_key)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX ${DB_NAME}.idx_items_content_hash ON items(content_hash)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX ${DB_NAME}.idx_chunks_item_pk ON chunks(item_pk)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX ${DB_NAME}.idx_chunks_page_number ON chunks(page_number)
-        `);
-        await Zotero.DB.queryAsync(`
-          CREATE INDEX ${DB_NAME}.idx_orphan_items_identity ON orphan_items(library_key, item_key)
-        `);
+        await this.createIndexes();
 
         // === 7. Update schema version ===
         await Zotero.DB.queryAsync(`
@@ -1296,36 +718,8 @@ export class VectorStoreSQLite {
    * via legacyModelIdToShortId, reading per-item model_id from the items table.
    */
   private async migrateToV9(): Promise<void> {
-    // Detect done-ness by column presence, not the schema-version marker (pitfall #8).
-    let chunkCols: Set<string>;
-    try {
-      const cols: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(chunks)`);
-      chunkCols = new Set((cols || []).map((c: any) => c.name));
-    } catch (e: any) {
-      const msg = e?.message || String(e);
-      this.logger.error(`migrateToV9: cannot introspect chunks: ${msg}`);
-      throw new Error(`v9 migration aborted: cannot introspect chunks (${msg})`);
-    }
-    if (chunkCols.has('model_id')) {
-      this.logger.debug('chunks already at v9, skipping migration');
-      return;
-    }
-
     this.logger.info('Migrating schema from v8 to v9 (per-model embeddings)...');
-
-    // 1. Pre-migration backup (DETACH -> copy -> ATTACH), mirroring migrateToV8.
-    const dbPath = this.getDbPath();
-    const backupPath = `${dbPath}.v8.bak`;
-    try {
-      await this.detachDatabase();
-      await IOUtils.copy(dbPath, backupPath, { noOverwrite: false });
-      this.logger.info(`Pre-migration backup written to ${backupPath}`);
-      await this.attachDatabase();
-    } catch (e: any) {
-      this.logger.error(`v9 backup failed, aborting: ${e?.message || e}`);
-      try { await this.attachDatabase(); } catch { /* ignore */ }
-      throw new Error(`v9 migration aborted: backup failed (${e?.message || e})`);
-    }
+    const backupPath = await this.backupForMigration(8);
 
     try {
       await Zotero.DB.executeTransaction(async () => {
@@ -1397,6 +791,9 @@ export class VectorStoreSQLite {
           FROM ${DB_NAME}.chunks_v8
         `);
         await Zotero.DB.queryAsync(`DROP TABLE ${DB_NAME}.chunks_v8`);
+        // Dropping chunks_v8 releases the old index names. Rebuild them
+        // inside this transaction so the first session can use them.
+        await this.createIndexes();
 
         // 7. Version bump.
         await Zotero.DB.queryAsync(
@@ -1426,147 +823,85 @@ export class VectorStoreSQLite {
    * written before this column existed, which simply open their parent item
    * until the item is re-indexed.
    *
-   * Detection: presence of the column is ground truth. Reading the stored
-   * schema_version would not work, because createTables() bumps that marker
-   * unconditionally, including when its CREATE TABLE IF NOT EXISTS is a no-op.
+   * The column is authoritative on databases opened by older builds.
    */
   private async migrateToV10(): Promise<void> {
-    let chunkCols: Set<string>;
-    try {
-      const cols: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(chunks)`);
-      chunkCols = new Set((cols || []).map((c: any) => c.name));
-    } catch (e: any) {
-      this.logger.error(`migrateToV10: cannot introspect chunks: ${e?.message || e}`);
-      return;
-    }
-    if (chunkCols.size === 0) {
-      // No chunks table yet (very old schema deferring to an earlier migration).
-      return;
-    }
-    if (chunkCols.has('note_key')) {
-      this.logger.debug('chunks already at v10, skipping migration');
-      return;
-    }
-
-    this.logger.info('Migrating schema from v9 to v10 (chunks.note_key)...');
-    try {
+    const cols: any[] = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(chunks)`);
+    if (cols.some(c => c.name === 'note_key')) return;
+    await Zotero.DB.executeTransaction(async () => {
       await Zotero.DB.queryAsync(`ALTER TABLE ${DB_NAME}.chunks ADD COLUMN note_key TEXT`);
-      await Zotero.DB.queryAsync(
-        `INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES ('schema_version', '10')`
-      );
-      this.logger.info('Migrated zotseek DB to schema v10');
-      this.invalidateCache();
-    } catch (error: any) {
-      this.logger.error(`Migration to v10 failed: ${error?.message || error}`);
-      // Non-fatal: without the column a note hit still opens its parent item.
-    }
+      await this.updateSchemaVersion(SCHEMA_VERSION);
+    });
+    this.invalidateCache();
   }
 
-  /**
-   * Check if a table exists in the attached database
-   */
-  private async tableExists(tableName: string): Promise<boolean> {
-    try {
-      const result = await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB_NAME}.sqlite_master WHERE type='table' AND name=?`,
-        [tableName]
-      );
-      return Number(result) > 0;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  /**
-   * Create database schema in the attached database
-   */
+  /** Create the current schema only in a new, empty index. */
   private async createTables(): Promise<void> {
-    // If old embeddings table exists (very old schema), defer to legacy migration.
-    const oldTableExists = await this.tableExists('embeddings');
-    if (oldTableExists) {
-      this.logger.debug('Old embeddings table found, deferring to migration');
-      return;
-    }
+    await Zotero.DB.queryAsync(`
+      CREATE TABLE IF NOT EXISTS ${DB_NAME}.metadata (key TEXT PRIMARY KEY, value TEXT)
+    `);
+    await Zotero.DB.queryAsync(`
+      CREATE TABLE IF NOT EXISTS ${DB_NAME}.items (
+        item_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+        library_key TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        title TEXT NOT NULL,
+        abstract TEXT,
+        model_id TEXT NOT NULL,
+        indexed_at TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        was_truncated INTEGER NOT NULL DEFAULT 0,
+        pages_indexed INTEGER NOT NULL DEFAULT 0,
+        pages_total INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(library_key, item_key)
+      )
+    `);
 
-    // If a v7 items table exists, the v8 migration will recreate the tables.
-    // Skip create here; migrateToV8() handles the transition.
-    const v7ItemsExists = await this.tableExists('items');
-    if (v7ItemsExists) {
-      // Check if it's already v8 (has library_key column)
-      const cols = await Zotero.DB.queryAsync(`PRAGMA ${DB_NAME}.table_info(items)`);
-      const hasLibraryKey = (cols || []).some((c: any) => c.name === 'library_key');
-      if (!hasLibraryKey) {
-        this.logger.debug('v7 items table present, deferring to migrateToV8');
-        return;
-      }
-      // Already v8, fall through to ensure indexes exist
-    } else {
-      // Fresh install: create v8 schema from scratch
-      await Zotero.DB.queryAsync(`
-        CREATE TABLE IF NOT EXISTS ${DB_NAME}.items (
-          item_pk INTEGER PRIMARY KEY AUTOINCREMENT,
-          library_key TEXT NOT NULL,
-          item_key TEXT NOT NULL,
-          title TEXT NOT NULL,
-          abstract TEXT,
-          model_id TEXT NOT NULL,
-          indexed_at TEXT NOT NULL,
-          content_hash TEXT NOT NULL,
-          was_truncated INTEGER NOT NULL DEFAULT 0,
-          pages_indexed INTEGER NOT NULL DEFAULT 0,
-          pages_total INTEGER NOT NULL DEFAULT 0,
-          UNIQUE(library_key, item_key)
-        )
-      `);
+    await Zotero.DB.queryAsync(`
+      CREATE TABLE IF NOT EXISTS ${DB_NAME}.chunks (
+        item_pk INTEGER NOT NULL,
+        chunk_index INTEGER NOT NULL DEFAULT 0,
+        model_id TEXT NOT NULL,
+        chunk_text TEXT,
+        text_source TEXT NOT NULL,
+        embedding TEXT NOT NULL,
+        page_number INTEGER,
+        paragraph_index INTEGER,
+        start_char INTEGER,
+        end_char INTEGER,
+        bbox TEXT,
+        note_key TEXT,
+        PRIMARY KEY (item_pk, chunk_index, model_id),
+        FOREIGN KEY (item_pk) REFERENCES items(item_pk) ON DELETE CASCADE
+      )
+    `);
 
-      await Zotero.DB.queryAsync(`
-        CREATE TABLE IF NOT EXISTS ${DB_NAME}.chunks (
-          item_pk INTEGER NOT NULL,
-          chunk_index INTEGER NOT NULL DEFAULT 0,
-          model_id TEXT NOT NULL,
-          chunk_text TEXT,
-          text_source TEXT NOT NULL,
-          embedding TEXT NOT NULL,
-          page_number INTEGER,
-          paragraph_index INTEGER,
-          start_char INTEGER,
-          end_char INTEGER,
-          bbox TEXT,
-          note_key TEXT,
-          PRIMARY KEY (item_pk, chunk_index, model_id),
-          FOREIGN KEY (item_pk) REFERENCES items(item_pk) ON DELETE CASCADE
-        )
-      `);
+    await Zotero.DB.queryAsync(`
+      CREATE TABLE IF NOT EXISTS ${DB_NAME}.item_models (
+        item_pk INTEGER NOT NULL,
+        model_id TEXT NOT NULL,
+        indexed_at TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        was_truncated INTEGER NOT NULL DEFAULT 0,
+        pages_indexed INTEGER NOT NULL DEFAULT 0,
+        pages_total INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (item_pk, model_id),
+        FOREIGN KEY (item_pk) REFERENCES items(item_pk) ON DELETE CASCADE
+      )
+    `);
 
-      await Zotero.DB.queryAsync(`
-        CREATE TABLE IF NOT EXISTS ${DB_NAME}.item_models (
-          item_pk INTEGER NOT NULL,
-          model_id TEXT NOT NULL,
-          indexed_at TEXT NOT NULL,
-          content_hash TEXT NOT NULL,
-          was_truncated INTEGER NOT NULL DEFAULT 0,
-          pages_indexed INTEGER NOT NULL DEFAULT 0,
-          pages_total INTEGER NOT NULL DEFAULT 0,
-          PRIMARY KEY (item_pk, model_id),
-          FOREIGN KEY (item_pk) REFERENCES items(item_pk) ON DELETE CASCADE
-        )
-      `);
-
-      await Zotero.DB.queryAsync(`
-        CREATE TABLE IF NOT EXISTS ${DB_NAME}.orphan_items (
-          item_pk INTEGER PRIMARY KEY,
-          library_key TEXT NOT NULL,
-          item_key TEXT NOT NULL,
-          detected_at TEXT NOT NULL,
-          reason TEXT NOT NULL
-        )
-      `);
-    }
+    await Zotero.DB.queryAsync(`
+      CREATE TABLE IF NOT EXISTS ${DB_NAME}.orphan_items (
+        item_pk INTEGER PRIMARY KEY,
+        library_key TEXT NOT NULL,
+        item_key TEXT NOT NULL,
+        detected_at TEXT NOT NULL,
+        reason TEXT NOT NULL
+      )
+    `);
 
     await this.createIndexes();
-    await this.updateSchemaVersion();
-
-    this.logger.debug('Tables created successfully (v10)');
+    await this.updateSchemaVersion(SCHEMA_VERSION);
   }
 
   /**
@@ -1609,19 +944,10 @@ export class VectorStoreSQLite {
   /**
    * Update schema version in metadata
    */
-  private async updateSchemaVersion(): Promise<void> {
-    // Ensure metadata table exists
-    await Zotero.DB.queryAsync(`
-      CREATE TABLE IF NOT EXISTS ${DB_NAME}.metadata (
-        key TEXT PRIMARY KEY,
-        value TEXT
-      )
-    `);
-
-    // Set schema version
+  private async updateSchemaVersion(version: number): Promise<void> {
     await Zotero.DB.queryAsync(`
       INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES ('schema_version', ?)
-    `, [String(SCHEMA_VERSION)]);
+    `, [String(version)]);
   }
 
   /**
@@ -1728,8 +1054,6 @@ export class VectorStoreSQLite {
    * Resolve (library_key, item_key) to an existing item_pk, or create a new
    * row in items if absent. Updates item-level metadata on UPSERT.
    *
-   * Uses a manual "SELECT then INSERT" pattern because the version of SQLite
-   * bundled with Zotero 8 doesn't reliably support RETURNING.
    */
   private async getOrCreateItemPk(meta: {
     libraryKey: string;
@@ -1778,8 +1102,18 @@ export class VectorStoreSQLite {
       meta.modelId, meta.indexedAt, meta.contentHash,
       meta.wasTruncated ? 1 : 0, meta.pagesIndexed ?? 0, meta.pagesTotal ?? 0
     ]);
-    const newPk = await Zotero.DB.valueQueryAsync(`SELECT last_insert_rowid()`);
-    return Number(newPk);
+    return this.insertedItemPk(meta.libraryKey, meta.itemKey);
+  }
+
+  /** Zotero's own FTS writes can change the connection's last insert ID
+   * between two awaits. Resolve the row by its unique, stable identity. */
+  private async insertedItemPk(libraryKey: string, itemKey: string): Promise<number> {
+    const pk = Number(await Zotero.DB.valueQueryAsync(
+      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
+      [libraryKey, itemKey]
+    ));
+    if (!Number.isSafeInteger(pk) || pk < 1) throw new Error('Inserted index item could not be resolved');
+    return pk;
   }
 
   /**
@@ -1883,47 +1217,51 @@ export class VectorStoreSQLite {
       throw new Error(`put: embedding missing libraryKey/itemKey identity`);
     }
 
-    const itemPk = await this.getOrCreateItemPk({
-      libraryKey: embedding.libraryKey,
-      itemKey: embedding.itemKey,
-      title: embedding.title,
-      abstract: embedding.abstract,
-      modelId: embedding.modelId,
-      indexedAt: embedding.indexedAt,
-      contentHash: embedding.contentHash,
-      wasTruncated: embedding.wasTruncated,
-      pagesIndexed: embedding.pagesIndexed,
-      pagesTotal: embedding.pagesTotal,
-    });
+    // Separate statements, no transaction: a failure part-way has still written.
+    try {
+      const itemPk = await this.getOrCreateItemPk({
+        libraryKey: embedding.libraryKey,
+        itemKey: embedding.itemKey,
+        title: embedding.title,
+        abstract: embedding.abstract,
+        modelId: embedding.modelId,
+        indexedAt: embedding.indexedAt,
+        contentHash: embedding.contentHash,
+        wasTruncated: embedding.wasTruncated,
+        pagesIndexed: embedding.pagesIndexed,
+        pagesTotal: embedding.pagesTotal,
+      });
 
-    const embeddingStr = this.embeddingToBase64(embedding.embedding);
-    const chunkIndex = embedding.chunkIndex ?? 0;
+      const embeddingStr = this.embeddingToBase64(embedding.embedding);
+      const chunkIndex = embedding.chunkIndex ?? 0;
 
-    await this.upsertItemModel(itemPk, {
-      modelId: embedding.modelId, indexedAt: embedding.indexedAt, contentHash: embedding.contentHash,
-      wasTruncated: embedding.wasTruncated, pagesIndexed: embedding.pagesIndexed, pagesTotal: embedding.pagesTotal,
-    });
+      await this.upsertItemModel(itemPk, {
+        modelId: embedding.modelId, indexedAt: embedding.indexedAt, contentHash: embedding.contentHash,
+        wasTruncated: embedding.wasTruncated, pagesIndexed: embedding.pagesIndexed, pagesTotal: embedding.pagesTotal,
+      });
 
-    await Zotero.DB.queryAsync(`
-      INSERT OR REPLACE INTO ${DB_NAME}.chunks
-      (item_pk, chunk_index, model_id, chunk_text, text_source, embedding,
-       page_number, paragraph_index, start_char, end_char, bbox, note_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [
-      itemPk, chunkIndex, embedding.modelId,
-      embedding.chunkText || null,
-      embedding.textSource,
-      embeddingStr,
-      embedding.pageNumber ?? null,
-      embedding.paragraphIndex ?? null,
-      embedding.startChar ?? null,
-      embedding.endChar ?? null,
-      embedding.bbox ?? null,
-      embedding.noteKey ?? null,
-    ]);
+      await Zotero.DB.queryAsync(`
+        INSERT OR REPLACE INTO ${DB_NAME}.chunks
+        (item_pk, chunk_index, model_id, chunk_text, text_source, embedding,
+         page_number, paragraph_index, start_char, end_char, bbox, note_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [
+        itemPk, chunkIndex, embedding.modelId,
+        embedding.chunkText || null,
+        embedding.textSource,
+        embeddingStr,
+        embedding.pageNumber ?? null,
+        embedding.paragraphIndex ?? null,
+        embedding.startChar ?? null,
+        embedding.endChar ?? null,
+        embedding.bbox ?? null,
+        embedding.noteKey ?? null,
+      ]);
 
-    this.logger.debug(`Stored chunk for (${embedding.libraryKey}, ${embedding.itemKey}) idx=${chunkIndex}`);
-    this.invalidateCache();
+      this.logger.debug(`Stored chunk for (${embedding.libraryKey}, ${embedding.itemKey}) idx=${chunkIndex}`);
+    } finally {
+      this.invalidateCache();
+    }
   }
 
   /**
@@ -1939,6 +1277,8 @@ export class VectorStoreSQLite {
    *   write (a crash, a quit, a dropped ATTACH, a throwing insert) would leave
    *   the item with no chunks at all. `item_models` is deliberately left alone:
    *   the write re-upserts it, so an aborted transaction changes nothing.
+   * @param options.preserveDocument Keep the active model's body passages in
+   *   place while replacing its summary and notes. Collisions abort the batch.
    * @param options.skipItemModelsFor `${libraryKey}|${itemKey}` keys whose
    *   chunks are written without an item_models upsert (#53): an item indexed
    *   for the first time with a failed chunk keeps its good chunks searchable
@@ -1946,7 +1286,7 @@ export class VectorStoreSQLite {
    */
   async putBatch(
     embeddings: PaperEmbedding[],
-    options?: { replaceItems?: boolean; skipItemModelsFor?: ReadonlySet<string> }
+    options?: BatchOptions
   ): Promise<void> {
     await this.ensureInit();
     if (embeddings.length === 0) return;
@@ -1960,94 +1300,104 @@ export class VectorStoreSQLite {
       this.logger.info(`${withLocation}/${embeddings.length} chunks have location data`);
     }
 
-    await Zotero.DB.executeTransaction(async () => {
-      // Resolve all unique items to item_pks (insert-or-update)
-      const pkByIdent = new Map<string, number>();
-      const seen = new Set<string>();
-      for (const e of embeddings) {
-        if (!e.libraryKey || !e.itemKey) {
-          throw new Error('putBatch: embedding missing libraryKey/itemKey');
-        }
-        const key = `${e.libraryKey}|${e.itemKey}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const pk = await this.getOrCreateItemPk({
-          libraryKey: e.libraryKey,
-          itemKey: e.itemKey,
-          title: e.title,
-          abstract: e.abstract,
-          modelId: e.modelId,
-          indexedAt: e.indexedAt,
-          contentHash: e.contentHash,
-          wasTruncated: e.wasTruncated,
-          pagesIndexed: e.pagesIndexed,
-          pagesTotal: e.pagesTotal,
-        });
-        // #53: an item with a failed chunk gets its good chunks but no
-        // item_models row, so it still counts as not indexed and is retried.
-        if (!options?.skipItemModelsFor?.has(key)) {
-          await this.upsertItemModel(pk, {
-            modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,
-            wasTruncated: e.wasTruncated, pagesIndexed: e.pagesIndexed, pagesTotal: e.pagesTotal,
-          });
-        }
-        pkByIdent.set(key, pk);
-      }
-
-      // Re-index: drop the old chunks for every (item, model) pair in the
-      // batch before any new chunk row is written, so the replace is atomic.
-      // Once per unique pair, not once per chunk.
-      if (options?.replaceItems) {
-        const replaced = new Set<string>();
+    try {
+      await Zotero.DB.executeTransaction(async () => {
+        // Resolve all unique items to item_pks (insert-or-update)
+        const pkByIdent = new Map<string, number>();
+        const seenModels = new Set<string>();
         for (const e of embeddings) {
-          const pk = pkByIdent.get(`${e.libraryKey}|${e.itemKey}`);
-          if (!pk) continue;
-          const replaceKey = `${pk}|${e.modelId}`;
-          if (replaced.has(replaceKey)) continue;
-          replaced.add(replaceKey);
-          await Zotero.DB.queryAsync(
-            `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?`,
-            [pk, e.modelId]
-          );
+          if (!e.libraryKey || !e.itemKey) {
+            throw new Error('putBatch: embedding missing libraryKey/itemKey');
+          }
+          const key = `${e.libraryKey}|${e.itemKey}`;
+          // Resolve the identity once, but record coverage for every model
+          // contributing passages to this item in the transaction.
+          const pair = `${key}|${e.modelId}`;
+          if (seenModels.has(pair)) continue;
+          seenModels.add(pair);
+          const pk = pkByIdent.get(key) ?? await this.getOrCreateItemPk({
+            libraryKey: e.libraryKey,
+            itemKey: e.itemKey,
+            title: e.title,
+            abstract: e.abstract,
+            modelId: e.modelId,
+            indexedAt: e.indexedAt,
+            contentHash: e.contentHash,
+            wasTruncated: e.wasTruncated,
+            pagesIndexed: e.pagesIndexed,
+            pagesTotal: e.pagesTotal,
+          });
+          // #53: an item with a failed chunk gets its good chunks but no
+          // item_models row, so it still counts as not indexed and is retried.
+          if (!options?.skipItemModelsFor?.has(key)) {
+            await this.upsertItemModel(pk, {
+              modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,
+              wasTruncated: e.wasTruncated, pagesIndexed: e.pagesIndexed, pagesTotal: e.pagesTotal,
+            });
+          }
+          pkByIdent.set(key, pk);
         }
-      }
 
-      // Write chunks
-      for (const embedding of embeddings) {
-        const key = `${embedding.libraryKey}|${embedding.itemKey}`;
-        const itemPk = pkByIdent.get(key);
-        if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`); // defensive
-        const embeddingStr = this.embeddingToBase64(embedding.embedding);
-        const chunkIndex = embedding.chunkIndex ?? 0;
+        // Delete only the rows being replaced, once per item and model.
+        if (options?.replaceItems) {
+          const replaced = new Set<string>();
+          for (const e of embeddings) {
+            const pk = pkByIdent.get(`${e.libraryKey}|${e.itemKey}`);
+            if (!pk) continue;
+            const replaceKey = `${pk}|${e.modelId}`;
+            if (replaced.has(replaceKey)) continue;
+            replaced.add(replaceKey);
+            const keep = options.preserveDocument;
+            await Zotero.DB.queryAsync(
+              `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
+               ${keep ? `AND text_source NOT IN (${DOCUMENT_PARAMS})` : ''}`,
+              [pk, e.modelId, ...(keep ? DOCUMENT_SOURCES : [])]
+            );
+          }
+        }
 
-        await Zotero.DB.queryAsync(`
-          INSERT OR REPLACE INTO ${DB_NAME}.chunks
-          (item_pk, chunk_index, model_id, chunk_text, text_source, embedding,
-           page_number, paragraph_index, start_char, end_char, bbox, note_key)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [
-          itemPk, chunkIndex, embedding.modelId,
-          embedding.chunkText || null,
-          embedding.textSource,
-          embeddingStr,
-          embedding.pageNumber ?? null,
-          embedding.paragraphIndex ?? null,
-          embedding.startChar ?? null,
-          embedding.endChar ?? null,
-          embedding.bbox ?? null,
-          embedding.noteKey ?? null,
-        ]);
-      }
-    });
+        // Keep the entire replacement atomic. Bound each statement to 480
+        // parameters and encode only the batch about to be written.
+        for (let start = 0; start < embeddings.length; start += 40) {
+          const batch = embeddings.slice(start, start + 40);
+          const params = batch.flatMap(e => {
+            const key = `${e.libraryKey}|${e.itemKey}`;
+            const itemPk = pkByIdent.get(key);
+            if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`);
+            return [
+              itemPk, e.chunkIndex ?? 0, e.modelId, e.chunkText || null,
+              e.textSource, this.embeddingToBase64(e.embedding), e.pageNumber ?? null,
+              e.paragraphIndex ?? null, e.startChar ?? null, e.endChar ?? null,
+              e.bbox ?? null, e.noteKey ?? null,
+            ];
+          });
+          // On a partial replacement, a collision with a retained passage
+          // must roll back the checkpoint, including the metadata changes.
+          const insert = options?.preserveDocument ? 'INSERT' : 'INSERT OR REPLACE';
+          await Zotero.DB.queryAsync(
+            `${insert} INTO ${DB_NAME}.chunks
+             (item_pk, chunk_index, model_id, chunk_text, text_source, embedding,
+              page_number, paragraph_index, start_char, end_char, bbox, note_key)
+             VALUES ${batch.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',')}`,
+            params);
+        }
+      });
+      this.logger.info(`Stored ${embeddings.length} embeddings`);
+    } finally {
+      this.invalidateCache();
+    }
+  }
 
-    this.logger.info(`Stored ${embeddings.length} embeddings`);
-
-    // Verification log only — not a correctness check
-    const verifyRows = await Zotero.DB.queryAsync(
-      `SELECT COUNT(*) as count FROM ${DB_NAME}.chunks`
-    );
-    this.logger.info(`Table now has ${verifyRows?.[0]?.count || 0} total embedding chunks`);
-    this.invalidateCache();
+  /**
+   * Zotero's queryAsync does not wait for an open transaction, so a load can read
+   * deletions before they commit. Invalidate even on rollback, or it is kept.
+   */
+  private async invalidatingTransaction(body: () => Promise<void>): Promise<void> {
+    try {
+      await Zotero.DB.executeTransaction(body);
+    } finally {
+      this.invalidateCache();
+    }
   }
 
   /**
@@ -2070,7 +1420,7 @@ export class VectorStoreSQLite {
       return;
     }
 
-    await Zotero.DB.executeTransaction(async () => {
+    await this.invalidatingTransaction(async () => {
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
         [Number(pk)]
@@ -2090,7 +1440,6 @@ export class VectorStoreSQLite {
     });
 
     this.logger.debug(`Deleted item (${libraryKey}, ${itemKey})`);
-    this.invalidateCache();
   }
 
   /**
@@ -2106,7 +1455,7 @@ export class VectorStoreSQLite {
       [libraryKey, itemKey]
     );
     if (!pk || Number(pk) <= 0) return;
-    await Zotero.DB.executeTransaction(async () => {
+    await this.invalidatingTransaction(async () => {
       if (modelId) {
         await Zotero.DB.queryAsync(
           `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?`, [Number(pk), modelId]);
@@ -2125,7 +1474,6 @@ export class VectorStoreSQLite {
         );
       }
     });
-    this.invalidateCache();
   }
 
   /** @deprecated Use deleteItem(libraryKey, itemKey). Resolves identity via the resolver. */
@@ -2150,10 +1498,15 @@ export class VectorStoreSQLite {
     return this.deleteChunksForItem(id.libraryKey, id.itemKey, modelId);
   }
 
-  /**
-   * Return items in the store that have no coverage for the given modelId.
-   * Uses parallel columnQueryAsync calls (Zotero multi-column quirk).
-   */
+  /** Read related columns in one statement together. */
+  private async readRows(
+    sql: string, params: (number | string)[], visit: (column: (index: number) => any) => void,
+  ): Promise<void> {
+    await Zotero.DB.queryAsync(sql, params, {
+      onRow: (row: any) => visit(index => row.getResultByIndex(index)),
+    });
+  }
+
   /**
    * What the store holds for one item under one model: the hash it was
    * indexed at and its chunks counted by text_source. Null when the item has
@@ -2162,57 +1515,46 @@ export class VectorStoreSQLite {
    */
   async getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<StoredItemProfile | null> {
     await this.ensureInit();
-    const [pk, hash] = await Promise.all([
-      Zotero.DB.valueQueryAsync(
-        `SELECT im.item_pk FROM ${DB_NAME}.item_models im JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
-          WHERE i.library_key = ? AND i.item_key = ? AND im.model_id = ?`,
-        [libraryKey, itemKey, modelId]),
-      Zotero.DB.valueQueryAsync(
-        `SELECT im.content_hash FROM ${DB_NAME}.item_models im JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
-          WHERE i.library_key = ? AND i.item_key = ? AND im.model_id = ?`,
-        [libraryKey, itemKey, modelId]),
-    ]);
-    if (!pk || Number(pk) <= 0) return null;
-
-    // Parallel single-column reads: queryAsync() can return no rows for a
-    // multi-column SELECT in Zotero 8.
-    const groupSql = (col: string) =>
-      `SELECT ${col} FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
-        GROUP BY text_source ORDER BY text_source`;
-    const [sources, counts, nullNoteKeys] = await Promise.all([
-      Zotero.DB.columnQueryAsync(groupSql('text_source'), [Number(pk), modelId]).then((r: any) => r || []),
-      Zotero.DB.columnQueryAsync(groupSql('COUNT(*)'), [Number(pk), modelId]).then((r: any) => r || []),
-      Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB_NAME}.chunks
-          WHERE item_pk = ? AND model_id = ? AND text_source = 'note' AND note_key IS NULL`,
-        [Number(pk), modelId]),
-    ]);
     const sourceCounts: Record<string, number> = {};
+    let contentHash: string | null = null;
+    let found = false;
     let chunkCount = 0;
-    (sources as any[]).forEach((source: any, i: number) => {
-      const n = Number((counts as any[])[i]) || 0;
-      sourceCounts[String(source ?? '')] = n;
-      chunkCount += n;
-    });
-    return {
-      contentHash: hash ? String(hash) : null,
-      chunkCount,
-      sourceCounts,
-      nullNoteKeyCount: Number(nullNoteKeys) || 0,
-    };
+    let nullNoteKeyCount = 0;
+    await this.readRows(
+      `SELECT im.content_hash, c.text_source, COUNT(c.chunk_index),
+              SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END)
+       FROM ${DB_NAME}.items i
+       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+       WHERE i.library_key = ? AND i.item_key = ?
+       GROUP BY im.content_hash, c.text_source`,
+      [modelId, libraryKey, itemKey], column => {
+        found = true;
+        contentHash = column(0) || null;
+        if (column(1) === null) return;
+        const count = Number(column(2));
+        sourceCounts[column(1)] = count;
+        chunkCount += count;
+        nullNoteKeyCount += Number(column(3));
+      });
+    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount } : null;
   }
 
   /** Every item with an item_models row for the model, in insertion order. */
   async listIndexedIdentities(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>> {
+    return this.identitiesByCoverage(modelId, true);
+  }
+
+  private async identitiesByCoverage(modelId: string, covered: boolean) {
     await this.ensureInit();
-    const sql = (col: string) =>
-      `SELECT i.${col} FROM ${DB_NAME}.items i JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk
-        WHERE im.model_id = ? AND i.library_key != 'orphan' ORDER BY i.item_pk`;
-    const [libraryKeys, itemKeys] = await Promise.all([
-      Zotero.DB.columnQueryAsync(sql('library_key'), [modelId]).then((r: any) => r || []),
-      Zotero.DB.columnQueryAsync(sql('item_key'), [modelId]).then((r: any) => r || []),
-    ]);
-    return (libraryKeys as string[]).map((lk: string, i: number) => ({ libraryKey: lk, itemKey: (itemKeys as string[])[i] }));
+    const rows: Array<{ libraryKey: string; itemKey: string }> = [];
+    await this.readRows(
+      `SELECT i.library_key, i.item_key FROM ${DB_NAME}.items i
+       WHERE i.library_key != 'orphan' AND ${covered ? '' : 'NOT'} EXISTS (
+         SELECT 1 FROM ${DB_NAME}.item_models im WHERE im.item_pk = i.item_pk AND im.model_id = ?
+       ) ORDER BY i.item_pk`,
+      [modelId], column => rows.push({ libraryKey: column(0), itemKey: column(1) }));
+    return rows;
   }
 
   /**
@@ -2245,20 +1587,7 @@ export class VectorStoreSQLite {
   }
 
   async getItemsMissingModel(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>> {
-    await this.ensureInit();
-    const [libraryKeys, itemKeys] = await Promise.all([
-      Zotero.DB.columnQueryAsync(`
-        SELECT i.library_key FROM ${DB_NAME}.items i
-        WHERE i.library_key != 'orphan'
-          AND NOT EXISTS (SELECT 1 FROM ${DB_NAME}.item_models im WHERE im.item_pk = i.item_pk AND im.model_id = ?)
-        ORDER BY i.item_pk`, [modelId]).then((r: any) => r || []),
-      Zotero.DB.columnQueryAsync(`
-        SELECT i.item_key FROM ${DB_NAME}.items i
-        WHERE i.library_key != 'orphan'
-          AND NOT EXISTS (SELECT 1 FROM ${DB_NAME}.item_models im WHERE im.item_pk = i.item_pk AND im.model_id = ?)
-        ORDER BY i.item_pk`, [modelId]).then((r: any) => r || []),
-    ]);
-    return (libraryKeys as string[]).map((lk: string, i: number) => ({ libraryKey: lk, itemKey: (itemKeys as string[])[i] }));
+    return this.identitiesByCoverage(modelId, false);
   }
 
   /**
@@ -2279,66 +1608,48 @@ export class VectorStoreSQLite {
    * find_similar source vectors always match the candidate model.
    */
   async getItemChunksByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding[]> {
-    await this.ensureInit();
-    const pk = await Zotero.DB.valueQueryAsync(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [libraryKey, itemKey]
-    );
-    if (!pk) return [];
-
-    const activeModelId = getActiveModelId();
-    const rawChunkIdxs = await Zotero.DB.columnQueryAsync(
-      `SELECT chunk_index FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ? ORDER BY chunk_index`,
-      [Number(pk), activeModelId]
-    );
-    const chunkIndexes: number[] = (rawChunkIdxs || []).map((v: any) => Number(v));
-
-    const chunks = await Promise.all(
-      chunkIndexes.map((ci: number) => this.getChunkByPk(Number(pk), ci))
-    );
-    return chunks.filter((c): c is PaperEmbedding => c !== undefined);
+    return this.readEmbeddings('i.library_key = ? AND i.item_key = ? AND c.model_id = ?',
+      [libraryKey, itemKey, getActiveModelId()]);
   }
 
-  /**
-   * Chunk text to embedding, for one item and one model, in a single round
-   * trip. getItemChunksByIdentity fans out into one getChunkByPk per chunk,
-   * which is ~101 queries for a 100-chunk item; reuse runs on every re-index,
-   * so it reads the two columns it needs directly.
-   */
+  /** Reuse the active model's document in place, even with its PDF offline.
+   * Only the passage order, text (for change detection) and coverage are needed. */
+  async getStoredDocument(libraryKey: string, itemKey: string, modelId: string): Promise<StoredDocument | null> {
+    await this.ensureInit();
+    const passages: StoredDocument['passages'] = [];
+    let status: Omit<StoredDocument, 'passages'> | undefined;
+    await this.readRows(
+      `SELECT c.chunk_index, c.chunk_text, im.was_truncated, im.pages_indexed, im.pages_total
+       FROM ${DB_NAME}.items i JOIN ${DB_NAME}.chunks c USING(item_pk)
+       LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = c.item_pk AND im.model_id = c.model_id
+       WHERE i.library_key = ? AND i.item_key = ? AND c.model_id = ?
+         AND c.text_source IN (${DOCUMENT_PARAMS}) ORDER BY c.chunk_index`,
+      [libraryKey, itemKey, modelId, ...DOCUMENT_SOURCES], col => {
+        status ??= { wasTruncated: !!col(2), pagesIndexed: Number(col(3)), pagesTotal: Number(col(4)) };
+        passages.push({ index: Number(col(0)), text: col(1) ?? '' });
+      });
+    return status ? { ...status, passages } : null;
+  }
+
+  /** Re-indexing needs only the stored text and its matching vector. */
   async getChunkTextEmbeddings(
     libraryKey: string,
     itemKey: string,
-    modelId: string
+    modelId: string,
+    omitDocument = false
   ): Promise<Map<string, number[]>> {
     await this.ensureInit();
     const out = new Map<string, number[]>();
-
-    const pk = await Zotero.DB.valueQueryAsync(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [libraryKey, itemKey]
-    );
-    if (!pk) return out;
-
-    // Two single-column reads: Zotero.DB.queryAsync() can return empty results
-    // for multi-column SELECTs on Zotero 8, so every read path here uses
-    // parallel columnQueryAsync() calls instead as a workaround.
-    const texts = await Zotero.DB.columnQueryAsync(
-      `SELECT chunk_text FROM ${DB_NAME}.chunks
-        WHERE item_pk = ? AND model_id = ? ORDER BY chunk_index`,
-      [Number(pk), modelId]
-    );
-    const embeddings = await Zotero.DB.columnQueryAsync(
-      `SELECT embedding FROM ${DB_NAME}.chunks
-        WHERE item_pk = ? AND model_id = ? ORDER BY chunk_index`,
-      [Number(pk), modelId]
-    );
-    if (!texts || !embeddings || texts.length !== embeddings.length) return out;
-
-    for (let i = 0; i < texts.length; i++) {
-      const text = texts[i];
-      if (typeof text !== 'string' || text === '') continue;
-      out.set(text, this.base64ToEmbedding(embeddings[i]));
-    }
+    await this.readRows(
+      `SELECT c.chunk_text, c.embedding FROM ${DB_NAME}.items i
+       JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
+       WHERE i.library_key = ? AND i.item_key = ? AND c.model_id = ?
+         ${omitDocument ? `AND c.text_source NOT IN (${DOCUMENT_PARAMS})` : ''}
+       ORDER BY c.chunk_index`,
+      [libraryKey, itemKey, modelId, ...(omitDocument ? DOCUMENT_SOURCES : [])], column => {
+        const text = column(0);
+        if (typeof text === 'string' && text) out.set(text, this.base64ToEmbedding(column(1)));
+      });
     return out;
   }
 
@@ -2359,110 +1670,45 @@ export class VectorStoreSQLite {
    * lowest-indexed chunk when no chunk_index=0 row exists.
    */
   async getByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding | undefined> {
-    await this.ensureInit();
-
-    const pk = await Zotero.DB.valueQueryAsync(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [libraryKey, itemKey]
-    );
-    if (!pk || Number(pk) <= 0) return undefined;
-
-    // Prefer summary chunk (chunk_index=0); otherwise pick the smallest index
-    let chunkIndex = 0;
-    const hasZero = await Zotero.DB.valueQueryAsync(
-      `SELECT 1 FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = 0 LIMIT 1`,
-      [Number(pk)]
-    );
-    if (hasZero !== 1) {
-      const firstChunk = await Zotero.DB.valueQueryAsync(
-        `SELECT chunk_index FROM ${DB_NAME}.chunks WHERE item_pk = ? ORDER BY chunk_index LIMIT 1`,
-        [Number(pk)]
-      );
-      if (firstChunk == null) return undefined;
-      chunkIndex = Number(firstChunk);
-    }
-
-    return this.getChunkByPk(Number(pk), chunkIndex);
+    const rows = await this.readEmbeddings('i.library_key = ? AND i.item_key = ? AND c.model_id = ?',
+      [libraryKey, itemKey, getActiveModelId()], true);
+    return rows[0];
   }
 
-  /**
-   * Get a specific chunk for an item by local Zotero item ID.
-   * @deprecated Use getChunkByPk for internal callers, or getByIdentity for external callers.
-   */
+  /** @deprecated Use getItemChunksByIdentity for identity-keyed lookups. */
   async getChunk(itemId: number, chunkIndex: number): Promise<PaperEmbedding | undefined> {
     const item = Zotero.Items.get(itemId);
-    if (!item) return undefined;
-    const id = identityFromItem(item);
+    const id = item && identityFromItem(item);
     if (!id) return undefined;
-    const pk = await Zotero.DB.valueQueryAsync(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [id.libraryKey, id.itemKey]
-    );
-    if (!pk) return undefined;
-    return this.getChunkByPk(Number(pk), chunkIndex);
+    const rows = await this.readEmbeddings(
+      'i.library_key = ? AND i.item_key = ? AND c.model_id = ? AND c.chunk_index = ?',
+      [id.libraryKey, id.itemKey, getActiveModelId(), chunkIndex]);
+    return rows[0];
   }
 
-  /**
-   * Internal: fetch a chunk by item_pk + chunk_index, joined with items.
-   * Uses parallel valueQueryAsync calls - most reliable method in Zotero 8.
-   *
-   * All chunk-table reads are scoped to the ACTIVE model so that find_similar
-   * source vectors always come from the same model as the candidate set.
-   * If the active-model chunk does not exist, returns undefined (the item has
-   * not been indexed with the active model yet).
-   */
-  private async getChunkByPk(itemPk: number, chunkIndex: number): Promise<PaperEmbedding | undefined> {
+  /** Full records for source items and diagnostics. Search candidates use the lean cache. */
+  private async readEmbeddings(
+    where: string, params: (number | string)[], firstOnly = false,
+  ): Promise<PaperEmbedding[]> {
     await this.ensureInit();
-    try {
-      const activeModelId = getActiveModelId();
-      const [
-        library_key, item_key, title, indexed_at, content_hash, abstract,
-        text_source, chunk_text, embedding,
-        page_number, paragraph_index, start_char, end_char, bbox, note_key
-      ] = await Promise.all([
-        Zotero.DB.valueQueryAsync(`SELECT library_key FROM ${DB_NAME}.items WHERE item_pk = ?`, [itemPk]),
-        Zotero.DB.valueQueryAsync(`SELECT item_key FROM ${DB_NAME}.items WHERE item_pk = ?`, [itemPk]),
-        Zotero.DB.valueQueryAsync(`SELECT title FROM ${DB_NAME}.items WHERE item_pk = ?`, [itemPk]),
-        Zotero.DB.valueQueryAsync(`SELECT indexed_at FROM ${DB_NAME}.items WHERE item_pk = ?`, [itemPk]),
-        Zotero.DB.valueQueryAsync(`SELECT content_hash FROM ${DB_NAME}.items WHERE item_pk = ?`, [itemPk]),
-        Zotero.DB.valueQueryAsync(`SELECT abstract FROM ${DB_NAME}.items WHERE item_pk = ?`, [itemPk]),
-        Zotero.DB.valueQueryAsync(`SELECT text_source FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT chunk_text FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT embedding FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT page_number FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT paragraph_index FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT start_char FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT end_char FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT bbox FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-        Zotero.DB.valueQueryAsync(`SELECT note_key FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ? AND model_id = ?`, [itemPk, chunkIndex, activeModelId]),
-      ]);
-
-      if (!library_key || !item_key || !embedding) return undefined;
-
-      return this.rowToEmbedding({
-        itemPk,
-        libraryKey: library_key,
-        itemKey: item_key,
-        title: title || '',
-        abstract,
-        modelId: activeModelId,
-        indexedAt: indexed_at || '',
-        contentHash: content_hash || '',
-        chunkIndex,
-        chunkText: chunk_text,
-        textSource: text_source || 'abstract',
-        embedding,
-        pageNumber: page_number,
-        paragraphIndex: paragraph_index,
-        startChar: start_char,
-        endChar: end_char,
-        bbox,
-        noteKey: note_key,
+    const rows: PaperEmbedding[] = [];
+    await this.readRows(
+      `SELECT i.item_pk, i.library_key, i.item_key, i.title, i.abstract, i.indexed_at, i.content_hash,
+              c.model_id, c.chunk_index, c.chunk_text, c.text_source, c.embedding, c.page_number,
+              c.paragraph_index, c.start_char, c.end_char, c.bbox, c.note_key
+       FROM ${DB_NAME}.items i JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
+       WHERE ${where}
+       ORDER BY c.item_pk, c.chunk_index, c.model_id ${firstOnly ? 'LIMIT 1' : ''}`,
+      params, col => {
+        rows.push(this.rowToEmbedding({
+          itemPk: Number(col(0)), libraryKey: col(1), itemKey: col(2), title: col(3) || '',
+          abstract: col(4), indexedAt: col(5), contentHash: col(6), modelId: col(7),
+          chunkIndex: Number(col(8)), chunkText: col(9), textSource: col(10), embedding: col(11),
+          pageNumber: col(12), paragraphIndex: col(13), startChar: col(14), endChar: col(15),
+          bbox: col(16), noteKey: col(17),
+        }));
       });
-    } catch (e) {
-      this.logger.error(`getChunkByPk(${itemPk}, ${chunkIndex}): ${e}`);
-      return undefined;
-    }
+    return rows;
   }
 
   /**
@@ -2498,10 +1744,6 @@ export class VectorStoreSQLite {
     const patterns = terms.map(escapeLikePattern);
     const model = modelId || getActiveModelId();
 
-    // Identical WHERE/ORDER/LIMIT across three single-column reads: multi-column
-    // SELECTs can come back empty on Zotero 8 (see the DB notes in the dev
-    // guide), and the composite (item_pk, chunk_index) ordering is total, so the
-    // three columns line up row for row.
     const where =
       `WHERE model_id = ? AND item_pk IN (${pks.map(() => '?').join(',')})` +
       ` AND (${patterns.map(() => `chunk_text LIKE ? ESCAPE '\\'`).join(' OR ')})`;
@@ -2509,22 +1751,12 @@ export class VectorStoreSQLite {
     const params = [model, ...pks, ...patterns];
 
     try {
-      const [itemPkCol, chunkIndexCol, textCol] = await Promise.all([
-        Zotero.DB.columnQueryAsync(`SELECT item_pk ${tail}`, params),
-        Zotero.DB.columnQueryAsync(`SELECT chunk_index ${tail}`, params),
-        Zotero.DB.columnQueryAsync(`SELECT chunk_text ${tail}`, params),
-      ]);
-
-      const pkList: any[] = itemPkCol || [];
-      const idxList: any[] = chunkIndexCol || [];
-      const textList: any[] = textCol || [];
-      const rows = Math.min(pkList.length, idxList.length, textList.length);
-      for (let i = 0; i < rows; i++) {
-        const text = textList[i];
-        if (typeof text === 'string' && text.length > 0) {
-          out.set(`${pkList[i]}:${idxList[i]}`, text);
-        }
-      }
+      let rows = 0;
+      await this.readRows(`SELECT item_pk, chunk_index, chunk_text ${tail}`, params, col => {
+        rows++;
+        const text = col(2);
+        if (typeof text === 'string' && text) out.set(`${col(0)}:${col(1)}`, text);
+      });
       if (rows >= MAX_TERM_MATCH_CHUNKS) {
         this.logger.debug(`getChunkTextsContaining(): hit the ${MAX_TERM_MATCH_CHUNKS}-chunk cap`);
       }
@@ -2539,7 +1771,9 @@ export class VectorStoreSQLite {
   }
 
   /**
-   * Batch-fetch chunk text for a set of (item_pk, chunk_index) pairs.
+   * Batch-fetch chunk text for a set of (item_pk, chunk_index) pairs, under one
+   * model (the active one by default): each model cuts its passages differently,
+   * so the pair alone does not identify a passage.
    *
    * Returns a map keyed by `${itemPk}:${chunkIndex}` -> chunk_text. Used to
    * enrich the small set of visible search results with a snippet, without
@@ -2547,365 +1781,143 @@ export class VectorStoreSQLite {
    * are simply absent from the returned map.
    */
   async getChunkTexts(
-    pairs: Array<{ itemPk: number; chunkIndex: number }>
+    pairs: Array<{ itemPk: number; chunkIndex: number }>,
+    modelId?: string
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (pairs.length === 0) return out;
     await this.ensureInit();
+    const model = modelId || getActiveModelId();
 
     // De-duplicate pairs (same chunk can back several results in some modes).
     const unique = new Map<string, { itemPk: number; chunkIndex: number }>();
     for (const p of pairs) unique.set(`${p.itemPk}:${p.chunkIndex}`, p);
 
-    // Parallel single-value queries dodge the Zotero 8 multi-column SELECT quirk
-    // (see CLAUDE.md). The batch is bounded by topK (~20-50), so this is cheap.
     const entries = Array.from(unique.values());
-    const texts = await Promise.all(
-      entries.map(p =>
-        Zotero.DB.valueQueryAsync(
-          `SELECT chunk_text FROM ${DB_NAME}.chunks WHERE item_pk = ? AND chunk_index = ?`,
-          [p.itemPk, p.chunkIndex]
-        ).catch(() => null)
-      )
-    );
-
-    entries.forEach((p, i) => {
-      const t = texts[i];
-      if (typeof t === 'string' && t.length > 0) {
-        out.set(`${p.itemPk}:${p.chunkIndex}`, t);
-      }
-    });
+    // Each pair probes the complete primary key. 801 parameters at most.
+    for (let start = 0; start < entries.length; start += 400) {
+      const batch = entries.slice(start, start + 400);
+      await this.readRows(
+        `SELECT c.item_pk, c.chunk_index, c.chunk_text
+         FROM (VALUES ${batch.map(() => '(?, ?)').join(',')}) AS wanted
+         JOIN ${DB_NAME}.chunks c ON c.item_pk = wanted.column1 AND c.chunk_index = wanted.column2
+         WHERE c.model_id = ?`,
+        [...batch.flatMap(p => [p.itemPk, p.chunkIndex]), model], col => {
+          const text = col(2);
+          if (typeof text === 'string' && text) out.set(`${col(0)}:${col(1)}`, text);
+        });
+    }
     return out;
   }
 
-  /**
-   * Get all embeddings with in-memory caching
-   * Returns cached data if available, otherwise fetches from DB and caches
-   */
-  async getAllCached(): Promise<Array<{
-    itemPk: number;
-    libraryKey: string;
-    itemKey: string;
-    /** @deprecated Compatibility field: current local Zotero ID, or -1 for orphans. */
-    itemId?: number;
-    chunkIndex: number;
-    title: string;
-    textSource: TextSourceType;
-    modelId: string;
-    embedding: Float32Array;
-    pageNumber?: number;
-    paragraphIndex?: number;
-    noteKey?: string;
-  }>> {
+  /** Search supplies its model. A no-argument call still serves all-model diagnostics. */
+  async getAllCached(libraryId?: number, modelId?: string): Promise<CachedEmbedding[]> {
+    const libraryKey = libraryId === undefined ? undefined : libraryKeyFromLocalID(libraryId);
+    if (libraryKey === null) return [];
     await this.ensureInit();
+    // Read failures must be distinguishable from a successful empty index.
+    return this.cache.get({ modelId, libraryKey });
+  }
 
-    // Check if cache is valid (less than 5 minutes old)
-    const now = Date.now();
-    if (this.cache && (now - this.cache.validAt) < 5 * 60 * 1000) {
-      this.logger.debug(`getAllCached(): Cache hit! Returning ${this.cache.data.length} cached embeddings`);
-      return this.cache.data;
-    }
+  /** Stream only the metadata and vectors required by the requested scope. */
+  private async loadForCache({ modelId, libraryKey }: CacheScope): Promise<CachedEmbedding[]> {
+    this.logger.debug('loadForCache(): reading the index...');
+    const decoder = new VectorDecoder();
+    const rows: CachedEmbedding[] = [];
+    let unreadable = 0;
+    let paper: Pick<CachedEmbedding, 'itemPk' | 'libraryKey' | 'itemKey' | 'itemId' | 'title'> | undefined;
 
-    this.logger.debug('getAllCached(): Cache miss, fetching from database...');
-
-    // Fetch all embeddings using the reliable getAll method
-    const embeddings = await this.getAll();
-
-    // Convert to cached format with Float32Array and pre-normalized vectors
-    const cachedData = embeddings.map(e => {
-      // Convert to Float32Array
-      const float32Embedding = new Float32Array(e.embedding);
-
-      // Normalize the vector for faster similarity computation
-      let norm = 0;
-      for (let i = 0; i < float32Embedding.length; i++) {
-        norm += float32Embedding[i] * float32Embedding[i];
+    const onRow = (row: any) => {
+      const column = (index: number) => row.getResultByIndex(index);
+      const itemPk = Number(column(0));
+      // Passages of one paper arrive together: resolve it and keep its strings once.
+      if (paper?.itemPk !== itemPk) {
+        const identity = { libraryKey: column(1), itemKey: column(2) };
+        paper = {
+          itemPk,
+          ...identity,
+          itemId: localItemIDFromIdentity(identity) ?? -1,
+          title: column(3) || '',
+        };
       }
-      norm = Math.sqrt(norm);
-      if (norm > 0) {
-        for (let i = 0; i < float32Embedding.length; i++) {
-          float32Embedding[i] /= norm;
-        }
-      }
-
-      return {
-        itemPk: e.itemPk!,
-        libraryKey: e.libraryKey,
-        itemKey: e.itemKey,
-        itemId: e.itemId ?? -1,
-        chunkIndex: e.chunkIndex,
-        title: e.title,
-        textSource: e.textSource,
-        modelId: e.modelId,
-        embedding: float32Embedding,
-        pageNumber: e.pageNumber,
-        paragraphIndex: e.paragraphIndex,
-        noteKey: e.noteKey,
-      };
-    });
-
-    // Cache the data
-    this.cache = {
-      data: cachedData,
-      validAt: now,
+      const embedding = decoder.decode(column(7));
+      if (embedding.length === 0) unreadable++;
+      const pageNumber = column(8);
+      const paragraphIndex = column(9);
+      rows.push({
+        ...paper,
+        chunkIndex: Number(column(4)),
+        textSource: (column(5) as TextSourceType) || 'abstract',
+        modelId: column(6) || '',
+        embedding,
+        pageNumber: pageNumber != null ? Number(pageNumber) : undefined,
+        paragraphIndex: paragraphIndex != null ? Number(paragraphIndex) : undefined,
+        noteKey: column(10) || undefined,
+      });
     };
 
-    this.logger.debug(`getAllCached(): Cached ${cachedData.length} embeddings`);
-    return cachedData;
+    // Follow the existing composite primary key. Include model_id in the cursor
+    // because two models can share both the item and the passage number.
+    const filters = ["i.library_key != 'orphan'"];
+    const params: (number | string)[] = [];
+    if (modelId !== undefined) { filters.push('c.model_id = ?'); params.push(modelId); }
+    if (libraryKey !== undefined) { filters.push('i.library_key = ?'); params.push(libraryKey); }
+    const key = 'c.item_pk, c.chunk_index, c.model_id';
+    // For a library use its item index as the outer loop, then visit each
+    // item's chunks in PK order. This avoids re-sorting the remaining library
+    // on every page. Global loads can seek directly in the chunk index.
+    const scoped = libraryKey !== undefined;
+    const from = scoped
+      ? `${DB_NAME}.items i CROSS JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk`
+      : `${DB_NAME}.chunks c JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk`;
+    const order = scoped ? 'i.item_pk, c.chunk_index, c.model_id' : key;
+    for (let page = 1; ; page++) {
+      const start = rows.length;
+      const last = rows[start - 1];
+      const bindings = [...params];
+      let cursor = '';
+      if (last) {
+        if (scoped) {
+          cursor = ' AND i.item_pk >= ?';
+          bindings.push(last.itemPk);
+        }
+        cursor += ` AND (${key}) > (?, ?, ?)`;
+        bindings.push(last.itemPk, last.chunkIndex, last.modelId);
+      }
+      // onRow keeps columns together when the normal
+      // multi-column result array may be empty.
+      await Zotero.DB.queryAsync(
+        `SELECT c.item_pk, i.library_key, i.item_key, i.title, c.chunk_index, c.text_source,
+                c.model_id, c.embedding, c.page_number, c.paragraph_index, c.note_key
+         FROM ${from}
+         WHERE ${filters.join(' AND ')}${cursor}
+         ORDER BY ${order} LIMIT ${CACHE_PAGE_ROWS}`,
+        bindings,
+        { onRow },
+      );
+      if (rows.length - start < CACHE_PAGE_ROWS) break;
+      if (page % CACHE_PAGES_PER_GC === 0 && typeof Components !== 'undefined') {
+        await new Promise<void>((resolve) => Components.utils.schedulePreciseGC(resolve));
+      }
+    }
+
+    if (unreadable > 0) this.logger.warn(`loadForCache(): ${unreadable} unreadable embeddings`);
+    this.logger.debug(`loadForCache(): ${rows.length} passages`);
+    return rows;
   }
 
   /**
    * Invalidate the in-memory cache
    */
   invalidateCache(): void {
-    if (this.cache) {
-      this.logger.debug('invalidateCache(): Cache invalidated');
-      this.cache = null;
-    }
+    // Also when nothing is loaded yet: a load may be under way, and it must not be kept.
+    this.cache.invalidate();
+    this.logger.debug('invalidateCache(): Cache invalidated');
   }
 
-  /**
-   * Get all embeddings (all chunks) by joining items+chunks on item_pk.
-   * Orphans (library_key='orphan') are excluded from results, even though
-   * they remain in the database.
-   *
-   * Local Zotero IDs are bulk-resolved at read time via the identity resolver.
-   */
+  /** All model partitions except the orphan bucket, for diagnostics. */
   async getAll(): Promise<PaperEmbedding[]> {
-    await this.ensureInit();
-
-    // Fetch all chunks joined with items in one go using parallel column queries
-    // (Zotero 8 DB wrapper workaround - multi-column SELECTs are unreliable).
-    let pks: number[] = [];
-    let libraryKeys: string[] = [];
-    let itemKeys: string[] = [];
-    let titles: string[] = [];
-    let abstracts: (string | null)[] = [];
-    let modelIds: string[] = [];
-    let indexedAts: string[] = [];
-    let contentHashes: string[] = [];
-    let chunkIndexes: number[] = [];
-    let chunkTexts: (string | null)[] = [];
-    let textSources: string[] = [];
-    let embeddings: string[] = [];
-    let pageNumbers: (number | null)[] = [];
-    let paragraphIndexes: (number | null)[] = [];
-    let startChars: (number | null)[] = [];
-    let endChars: (number | null)[] = [];
-    let bboxes: (string | null)[] = [];
-    let noteKeys: (string | null)[] = [];
-
-    try {
-      [
-        pks, libraryKeys, itemKeys, titles, abstracts, modelIds, indexedAts, contentHashes,
-        chunkIndexes, chunkTexts, textSources, embeddings,
-        pageNumbers, paragraphIndexes, startChars, endChars, bboxes, noteKeys
-      ] = await Promise.all([
-        Zotero.DB.columnQueryAsync(`SELECT c.item_pk FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => (r || []).map(Number)),
-        Zotero.DB.columnQueryAsync(`SELECT i.library_key FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT i.item_key FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT i.title FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT i.abstract FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.model_id FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT i.indexed_at FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT i.content_hash FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.chunk_index FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => (r || []).map(Number)),
-        Zotero.DB.columnQueryAsync(`SELECT c.chunk_text FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.text_source FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.embedding FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.page_number FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.paragraph_index FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.start_char FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.end_char FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.bbox FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(`SELECT c.note_key FROM ${DB_NAME}.chunks c INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan' ORDER BY c.item_pk, c.chunk_index`).then((r: any) => r || []),
-      ]);
-    } catch (e) {
-      this.logger.error(`getAll(): batch failed: ${e}`);
-      return [];
-    }
-
-    if (pks.length === 0) {
-      this.logger.debug('getAll(): No embeddings found');
-      return [];
-    }
-
-    // Bulk-resolve local Zotero IDs for the embedded rows
-    const identities = pks.map((_, i) => ({
-      libraryKey: libraryKeys[i],
-      itemKey: itemKeys[i],
-    }));
-    const idMap = bulkResolve(identities);
-
-    const results: PaperEmbedding[] = [];
-    for (let i = 0; i < pks.length; i++) {
-      const lookupKey = `${libraryKeys[i]}|${itemKeys[i]}`;
-      results.push({
-        itemPk: pks[i],
-        libraryKey: libraryKeys[i],
-        itemKey: itemKeys[i],
-        itemId: idMap.get(lookupKey),
-        libraryId: localLibraryIDFromKey(libraryKeys[i]) ?? undefined,
-        chunkIndex: chunkIndexes[i],
-        title: titles[i] || '',
-        abstract: abstracts[i] || undefined,
-        chunkText: chunkTexts[i] || undefined,
-        textSource: (textSources[i] as TextSourceType) || 'abstract',
-        embedding: this.base64ToEmbedding(embeddings[i]),
-        modelId: modelIds[i] || '',
-        indexedAt: indexedAts[i] || '',
-        contentHash: contentHashes[i] || '',
-        pageNumber: pageNumbers[i] != null ? Number(pageNumbers[i]) : undefined,
-        paragraphIndex: paragraphIndexes[i] != null ? Number(paragraphIndexes[i]) : undefined,
-        startChar: startChars[i] != null ? Number(startChars[i]) : undefined,
-        endChar: endChars[i] != null ? Number(endChars[i]) : undefined,
-        bbox: bboxes[i] || undefined,
-        noteKey: noteKeys[i] || undefined,
-      });
-    }
-
-    this.logger.debug(`getAll(): returning ${results.length} embeddings`);
-    return results;
-  }
-
-  /**
-   * Get all chunk keys (item_id, chunk_index pairs)
-   * Uses robust fallback strategy for Zotero 8 DB wrapper quirks
-   */
-  private async getAllChunkKeys(): Promise<Array<{ itemId: number; chunkIndex: number }>> {
-    // Try the batch query first
-    const rows = await Zotero.DB.queryAsync(`
-      SELECT item_id, chunk_index FROM ${DB_NAME}.chunks ORDER BY item_id, chunk_index
-    `);
-
-    if (rows && rows.length > 0) {
-      return rows.map((r: any) => ({ itemId: r.item_id, chunkIndex: r.chunk_index }));
-    }
-
-    // Fallback: Get item IDs first using columnQueryAsync, then get chunk indexes per item
-    this.logger.debug('getAllChunkKeys(): Batch query returned empty, using fallback...');
-
-    const itemIds = await this.getItemIdsSafe();
-    if (itemIds.length === 0) {
-      this.logger.debug('getAllChunkKeys(): No item IDs found');
-      return [];
-    }
-
-    this.logger.debug(`getAllChunkKeys(): Found ${itemIds.length} item IDs, fetching chunk indexes...`);
-    const results: Array<{ itemId: number; chunkIndex: number }> = [];
-
-    for (const itemId of itemIds) {
-      try {
-        // Try columnQueryAsync first for chunk indexes of this item
-        let chunkIndexes: number[] = [];
-
-        try {
-          if (Zotero.DB.columnQueryAsync) {
-            const indexes = await Zotero.DB.columnQueryAsync(
-              `SELECT chunk_index FROM ${DB_NAME}.chunks WHERE item_id = ? ORDER BY chunk_index`,
-              [itemId]
-            );
-            if (indexes && indexes.length > 0) {
-              chunkIndexes = indexes.map((v: any) => Number(v)).filter((n: number) => Number.isFinite(n));
-            }
-          }
-        } catch (e) {
-          this.logger.debug(`getAllChunkKeys(): columnQueryAsync failed for item ${itemId}: ${e}`);
-        }
-
-        // Fallback: try valueQueryAsync for single chunk (most items have chunk_index = 0)
-        if (chunkIndexes.length === 0) {
-          const singleIndex = await Zotero.DB.valueQueryAsync(
-            `SELECT chunk_index FROM ${DB_NAME}.chunks WHERE item_id = ? LIMIT 1`,
-            [itemId]
-          );
-          if (singleIndex !== null && singleIndex !== undefined) {
-            chunkIndexes = [Number(singleIndex)];
-          }
-        }
-
-        // Add to results
-        for (const chunkIndex of chunkIndexes) {
-          results.push({ itemId, chunkIndex });
-        }
-      } catch (e) {
-        this.logger.error(`getAllChunkKeys(): Error getting chunk indexes for item ${itemId}: ${e}`);
-      }
-    }
-
-    this.logger.debug(`getAllChunkKeys(): Fallback found ${results.length} chunks`);
-    return results;
-  }
-
-  /**
-   * Get chunk keys for a specific library (item_id, chunk_index pairs)
-   * Uses robust fallback strategy for Zotero 8 DB wrapper quirks
-   */
-  private async getChunkKeysByLibrary(libraryId: number): Promise<Array<{ itemId: number; chunkIndex: number }>> {
-    // Try the batch query first - join chunks with items for library_id filter
-    const rows = await Zotero.DB.queryAsync(`
-      SELECT c.item_id, c.chunk_index FROM ${DB_NAME}.chunks c
-      INNER JOIN ${DB_NAME}.items i ON c.item_id = i.item_id
-      WHERE i.library_id = ? ORDER BY c.item_id, c.chunk_index
-    `, [libraryId]);
-
-    if (rows && rows.length > 0) {
-      return rows.map((r: any) => ({ itemId: r.item_id, chunkIndex: r.chunk_index }));
-    }
-
-    // Fallback: Get item IDs first, then get chunk indexes per item
-    this.logger.debug(`getChunkKeysByLibrary(${libraryId}): Batch query returned empty, using fallback...`);
-
-    const itemIds = await this.getItemIdsSafe('WHERE library_id = ?', [libraryId]);
-    if (itemIds.length === 0) {
-      this.logger.debug(`getChunkKeysByLibrary(${libraryId}): No item IDs found`);
-      return [];
-    }
-
-    this.logger.debug(`getChunkKeysByLibrary(${libraryId}): Found ${itemIds.length} item IDs, fetching chunk indexes...`);
-    const results: Array<{ itemId: number; chunkIndex: number }> = [];
-
-    for (const itemId of itemIds) {
-      try {
-        // Try columnQueryAsync first for chunk indexes of this item
-        let chunkIndexes: number[] = [];
-
-        try {
-          if (Zotero.DB.columnQueryAsync) {
-            const indexes = await Zotero.DB.columnQueryAsync(
-              `SELECT chunk_index FROM ${DB_NAME}.chunks WHERE item_id = ? ORDER BY chunk_index`,
-              [itemId]
-            );
-            if (indexes && indexes.length > 0) {
-              chunkIndexes = indexes.map((v: any) => Number(v)).filter((n: number) => Number.isFinite(n));
-            }
-          }
-        } catch (e) {
-          this.logger.debug(`getChunkKeysByLibrary(): columnQueryAsync failed for item ${itemId}: ${e}`);
-        }
-
-        // Fallback: try valueQueryAsync for single chunk
-        if (chunkIndexes.length === 0) {
-          const singleIndex = await Zotero.DB.valueQueryAsync(
-            `SELECT chunk_index FROM ${DB_NAME}.chunks WHERE item_id = ? LIMIT 1`,
-            [itemId]
-          );
-          if (singleIndex !== null && singleIndex !== undefined) {
-            chunkIndexes = [Number(singleIndex)];
-          }
-        }
-
-        // Add to results
-        for (const chunkIndex of chunkIndexes) {
-          results.push({ itemId, chunkIndex });
-        }
-      } catch (e) {
-        this.logger.error(`getChunkKeysByLibrary(): Error getting chunk indexes for item ${itemId}: ${e}`);
-      }
-    }
-
-    this.logger.debug(`getChunkKeysByLibrary(${libraryId}): Fallback found ${results.length} chunks`);
-    return results;
+    return this.readEmbeddings("i.library_key != 'orphan'", []);
   }
 
   /**
@@ -2915,31 +1927,13 @@ export class VectorStoreSQLite {
    */
   async getUniqueItemIds(): Promise<number[]> {
     await this.ensureInit();
-
-    let libraryKeys: string[] = [];
-    let itemKeys: string[] = [];
-    try {
-      [libraryKeys, itemKeys] = await Promise.all([
-        Zotero.DB.columnQueryAsync(
-          `SELECT library_key FROM ${DB_NAME}.items WHERE library_key != 'orphan' ORDER BY item_pk`
-        ).then((r: any) => r || []),
-        Zotero.DB.columnQueryAsync(
-          `SELECT item_key FROM ${DB_NAME}.items WHERE library_key != 'orphan' ORDER BY item_pk`
-        ).then((r: any) => r || []),
-      ]);
-    } catch (e) {
-      this.logger.error(`getUniqueItemIds(): ${e}`);
-      return [];
-    }
-
     const result: number[] = [];
-    for (let i = 0; i < libraryKeys.length; i++) {
-      const localID = localItemIDFromIdentity({
-        libraryKey: libraryKeys[i],
-        itemKey: itemKeys[i]
+    await this.readRows(
+      `SELECT library_key, item_key FROM ${DB_NAME}.items WHERE library_key != 'orphan' ORDER BY item_pk`,
+      [], col => {
+        const id = localItemIDFromIdentity({ libraryKey: col(0), itemKey: col(1) });
+        if (id !== null) result.push(id);
       });
-      if (localID !== null) result.push(localID);
-    }
     return result;
   }
 
@@ -2953,17 +1947,10 @@ export class VectorStoreSQLite {
     return this.getByLibraryKey(libraryKey);
   }
 
-  /**
-   * Get embeddings for a specific library by stable library_key.
-   *
-   * Note: Implemented as a filter on getAll() for code simplicity and correctness.
-   * Acceptable for libraries with <50k chunks. If profiling shows this is a
-   * bottleneck, inline a library-filtered version of the getAll JOIN.
-   */
+  /** Full records for a specific library only. */
   async getByLibraryKey(libraryKey: string): Promise<PaperEmbedding[]> {
-    await this.ensureInit();
-    const all = await this.getAll();
-    return all.filter(e => e.libraryKey === libraryKey);
+    if (libraryKey === 'orphan') return [];
+    return this.readEmbeddings('i.library_key = ?', [libraryKey]);
   }
 
   /** @deprecated Use isIndexedByIdentity(libraryKey, itemKey). */
@@ -3031,125 +2018,97 @@ export class VectorStoreSQLite {
    * - Items with no `item_models` row for the active model are absent from the map
    *   (not yet indexed with this model).
    *
-   * Items not in the index at all are absent from the map. Batched in groups of 200
-   * using a composite OR-clause because SQLite cannot match tuples via IN.
+   * Items not in the index at all are absent from the map.
    */
   async getIndexStatusByIdentity(
     identities: Array<{ libraryKey: string; itemKey: string }>
   ): Promise<Map<string, ItemIndexStatus>> {
-    await this.ensureInit();
     const result = new Map<string, ItemIndexStatus>();
-    if (identities.length === 0) return result;
-
-    const activeModelId = getActiveModelId();
-    const CHUNK = 200;
-    try {
-      for (let start = 0; start < identities.length; start += CHUNK) {
-        const batch = identities.slice(start, start + CHUNK);
-
-        // SQLite cannot match tuples via IN, and Zotero 8's DB wrapper
-        // returns mozIStorageRow objects for multi-column SELECTs that don't
-        // expose named properties. Workaround: parallel columnQueryAsync per
-        // column, anchored by a stable ORDER BY (item_pk).
-        const placeholders = batch.map(() => '(library_key = ? AND item_key = ?)').join(' OR ');
-        const params: any[] = [];
-        for (const id of batch) { params.push(id.libraryKey, id.itemKey); }
-
-        const baseWhere = `WHERE ${placeholders} ORDER BY item_pk`;
-        const [pks, libKeys, itemKeys] = await Promise.all([
-          Zotero.DB.columnQueryAsync(`SELECT item_pk FROM ${DB_NAME}.items ${baseWhere}`, params),
-          Zotero.DB.columnQueryAsync(`SELECT library_key FROM ${DB_NAME}.items ${baseWhere}`, params),
-          Zotero.DB.columnQueryAsync(`SELECT item_key FROM ${DB_NAME}.items ${baseWhere}`, params),
-        ]);
-
-        const pkArr: number[] = (pks || []).map((v: any) => Number(v));
-        if (pkArr.length === 0) continue;
-
-        // Read per-(item, model) status from item_models for the active model.
-        const imPlaceholders = pkArr.map(() => '?').join(',');
-        const imParams = [...pkArr, activeModelId];
-        const [imPks, imIndexedAts, imTruncs, imPIdx, imPTot] = await Promise.all([
-          Zotero.DB.columnQueryAsync(
-            `SELECT item_pk FROM ${DB_NAME}.item_models WHERE item_pk IN (${imPlaceholders}) AND model_id = ? ORDER BY item_pk`,
-            imParams
-          ),
-          Zotero.DB.columnQueryAsync(
-            `SELECT indexed_at FROM ${DB_NAME}.item_models WHERE item_pk IN (${imPlaceholders}) AND model_id = ? ORDER BY item_pk`,
-            imParams
-          ),
-          Zotero.DB.columnQueryAsync(
-            `SELECT was_truncated FROM ${DB_NAME}.item_models WHERE item_pk IN (${imPlaceholders}) AND model_id = ? ORDER BY item_pk`,
-            imParams
-          ),
-          Zotero.DB.columnQueryAsync(
-            `SELECT pages_indexed FROM ${DB_NAME}.item_models WHERE item_pk IN (${imPlaceholders}) AND model_id = ? ORDER BY item_pk`,
-            imParams
-          ),
-          Zotero.DB.columnQueryAsync(
-            `SELECT pages_total FROM ${DB_NAME}.item_models WHERE item_pk IN (${imPlaceholders}) AND model_id = ? ORDER BY item_pk`,
-            imParams
-          ),
-        ]);
-
-        // Build a map: item_pk -> active-model status.
-        const itemModelMap = new Map<number, {
-          indexedAt: string; wasTruncated: boolean; pagesIndexed: number; pagesTotal: number;
-        }>();
-        for (let i = 0; i < (imPks || []).length; i++) {
-          itemModelMap.set(Number(imPks[i]), {
-            indexedAt: String(imIndexedAts?.[i] ?? ''),
-            wasTruncated: Number(imTruncs?.[i] ?? 0) === 1,
-            pagesIndexed: Number(imPIdx?.[i] ?? 0),
-            pagesTotal: Number(imPTot?.[i] ?? 0),
-          });
-        }
-
-        // Build chunk-count map keyed by item_pk, scoped to the active model.
-        // Only query item_pks that have an item_models row (others are un-indexed for this model).
-        const coveredPkArr = pkArr.filter(pk => itemModelMap.has(pk));
-        const chunkCountMap = new Map<number, number>();
-        if (coveredPkArr.length > 0) {
-          const chunkPlaceholders = coveredPkArr.map(() => '?').join(',');
-          const chunkParams = [...coveredPkArr, activeModelId];
-          const [cPks, cCounts] = await Promise.all([
-            Zotero.DB.columnQueryAsync(
-              `SELECT item_pk FROM ${DB_NAME}.chunks WHERE item_pk IN (${chunkPlaceholders}) AND model_id = ? GROUP BY item_pk ORDER BY item_pk`,
-              chunkParams
-            ),
-            Zotero.DB.columnQueryAsync(
-              `SELECT COUNT(*) FROM ${DB_NAME}.chunks WHERE item_pk IN (${chunkPlaceholders}) AND model_id = ? GROUP BY item_pk ORDER BY item_pk`,
-              chunkParams
-            ),
-          ]);
-          for (let i = 0; i < (cPks || []).length; i++) {
-            chunkCountMap.set(Number(cPks[i]), Number(cCounts[i]) || 0);
-          }
-        }
-
-        for (let i = 0; i < pkArr.length; i++) {
-          const pk = pkArr[i];
-          const modelStatus = itemModelMap.get(pk);
-          // No item_models row for this model -> item not covered -> skip.
-          if (!modelStatus) continue;
-          const lk = String(libKeys?.[i] ?? '');
-          const ik = String(itemKeys?.[i] ?? '');
-          const key = `${lk}|${ik}`;
-          result.set(key, {
-            libraryKey: lk,
-            itemKey: ik,
-            indexedAt: modelStatus.indexedAt,
-            wasTruncated: modelStatus.wasTruncated,
-            pagesIndexed: modelStatus.pagesIndexed,
-            pagesTotal: modelStatus.pagesTotal,
-            chunkCount: chunkCountMap.get(pk) ?? 0,
-          });
-        }
-      }
-    } catch (e) {
-      this.logger.error(`getIndexStatusByIdentity(): ${e}`);
-    }
-
+    await this.readCoverage(identities, getActiveModelId(), result);
     return result;
+  }
+
+  /** Read the active model's summary and notes, even if a different model
+   * updated the shared items row last. Never load body text or vectors here. */
+  async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
+    await this.ensureInit();
+    const rows = new Map<string, IndexedInput>();
+    if (!identities.length) return rows;
+    await this.readRows(
+      `SELECT i.library_key, i.item_key, i.title, i.abstract, im.was_truncated,
+              c.text_source, c.chunk_text, c.note_key
+       FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
+       JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
+       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+         AND c.text_source IN ('summary','note')
+       ORDER BY i.item_pk, c.chunk_index`,
+      [...identities.flatMap(id => [id.libraryKey, id.itemKey]), getActiveModelId()], col => {
+        const key = `${col(0)}|${col(1)}`;
+        let row = rows.get(key);
+        if (!row) {
+          row = { title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [] };
+          rows.set(key, row);
+        }
+        if (col(5) === 'summary') row.summary.push(col(6) ?? '');
+        if (col(5) === 'note') row.notes.push({ text: col(6) ?? '', noteKey: col(7) ?? undefined });
+      });
+    return rows;
+  }
+
+  /** Keyword scope is independent of the selected model. Stop at the first
+   * covered item per requested library, ignoring unindexed item shells. */
+  async getIndexedLibraryKeys(keys: string[]): Promise<Set<string>> {
+    const covered = new Set<string>();
+    if (!keys.length) return covered;
+    await this.ensureInit();
+    for (let i = 0; i < keys.length; i += 200) {
+      const batch = keys.slice(i, i + 200);
+      const rows = await Zotero.DB.columnQueryAsync(
+        `WITH wanted(key) AS (VALUES ${batch.map(() => '(?)').join(',')})
+         SELECT key FROM wanted WHERE EXISTS (
+           SELECT 1 FROM ${DB_NAME}.items i
+           JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk
+           WHERE i.library_key = wanted.key
+         )`, batch);
+      for (const key of rows) covered.add(key);
+    }
+    return covered;
+  }
+
+  /** Coverage lookup for callers that only need the active model's keys. */
+  async getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>> {
+    return this.readCoverage(identities, getActiveModelId());
+  }
+
+  private async readCoverage(
+    identities: Array<{ libraryKey: string; itemKey: string }>,
+    modelId: string,
+    status?: Map<string, ItemIndexStatus>,
+  ): Promise<Set<string>> {
+    await this.ensureInit();
+    const covered = new Set<string>();
+    const details = status ? `, im.indexed_at, im.was_truncated, im.pages_indexed, im.pages_total,
+      (SELECT COUNT(*) FROM ${DB_NAME}.chunks c WHERE c.item_pk = im.item_pk AND c.model_id = im.model_id)` : '';
+    for (let start = 0; start < identities.length; start += 400) {
+      const batch = identities.slice(start, start + 400);
+      await this.readRows(
+        `SELECT i.library_key, i.item_key${details}
+         FROM (VALUES ${batch.map(() => '(?, ?)').join(',')}) AS wanted
+         JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
+         JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?`,
+        [...batch.flatMap(id => [id.libraryKey, id.itemKey]), modelId], col => {
+          const libraryKey = col(0);
+          const itemKey = col(1);
+          const key = `${libraryKey}|${itemKey}`;
+          covered.add(key);
+          status?.set(key, {
+            libraryKey, itemKey, indexedAt: col(2), wasTruncated: Number(col(3)) === 1,
+            pagesIndexed: Number(col(4)), pagesTotal: Number(col(5)), chunkCount: Number(col(6)),
+          });
+        });
+    }
+    return covered;
   }
 
   /** @deprecated Use needsReindexByIdentity. */
@@ -3162,6 +2121,28 @@ export class VectorStoreSQLite {
     return this.needsReindexByIdentity(id.libraryKey, id.itemKey, contentHash);
   }
 
+  /** Only the migration bucket is purgeable. Unsynced live libraries stay intact. */
+  async countOrphans(): Promise<number> {
+    await this.ensureInit();
+    return Number(await Zotero.DB.valueQueryAsync(
+      `SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key = 'orphan'`)) || 0;
+  }
+
+  /** Delete coverage explicitly as Zotero may disable foreign key cascades. */
+  async purgeOrphans(): Promise<number> {
+    await this.ensureInit();
+    const orphans = `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = 'orphan'`;
+    let count = 0;
+    await this.invalidatingTransaction(async () => {
+      count = await this.countOrphans();
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.chunks WHERE item_pk IN (${orphans})`);
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models WHERE item_pk IN (${orphans})`);
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.orphan_items WHERE library_key = 'orphan'`);
+      await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.items WHERE library_key = 'orphan'`);
+    });
+    return count;
+  }
+
   /**
    * Clear all embeddings (v9 schema): empties chunks, item_models, items, and orphan_items,
    * and resets the autoincrement counter so item_pk starts back at 1.
@@ -3169,7 +2150,7 @@ export class VectorStoreSQLite {
   async clear(): Promise<void> {
     await this.ensureInit();
 
-    await Zotero.DB.executeTransaction(async () => {
+    await this.invalidatingTransaction(async () => {
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.chunks`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.items`);
@@ -3185,7 +2166,6 @@ export class VectorStoreSQLite {
         this.logger.warn(`clear(): could not reset sqlite_sequence: ${e}`);
       }
     });
-    this.invalidateCache();
     this.logger.info('Cleared all embeddings (v9 schema)');
   }
 
@@ -3224,41 +2204,33 @@ export class VectorStoreSQLite {
     }
   }
 
-  /**
-   * Return coverage for a specific model: how many non-orphan items have at
-   * least one chunk indexed by that model vs. total non-orphan items.
-   */
+  /** Read coverage and total at the same revision, excluding orphan items. */
   async getCoverage(modelId: string): Promise<{ covered: number; total: number }> {
     await this.ensureInit();
-    const total = Number(await Zotero.DB.valueQueryAsync(
-      `SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key != 'orphan'`));
-    const covered = Number(await Zotero.DB.valueQueryAsync(
-      `SELECT COUNT(DISTINCT im.item_pk) FROM ${DB_NAME}.item_models im
-       JOIN ${DB_NAME}.items i ON im.item_pk = i.item_pk
-       WHERE i.library_key != 'orphan' AND im.model_id = ?`, [modelId]));
-    return { covered, total };
+    const counts = { covered: 0, total: 0 };
+    await this.readRows(
+      `SELECT COUNT(im.item_pk), COUNT(*) FROM ${DB_NAME}.items i
+       LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       WHERE i.library_key != 'orphan'`, [modelId], col => {
+        counts.covered = Number(col(0));
+        counts.total = Number(col(1));
+      });
+    return counts;
   }
 
-  /**
-   * Per-model index statistics: for every model that has embeddings stored,
-   * the number of items and chunks and the approximate embedding storage (bytes).
-   * Uses a per-model loop (small model set) to avoid the Zotero multi-column
-   * SELECT quirk.
-   */
+  /** Per-model counts and approximate storage, including partially indexed items. */
   async getPerModelStats(): Promise<Array<{ modelId: string; items: number; chunks: number; storageBytes: number }>> {
     await this.ensureInit();
-    const modelIds: string[] = (await Zotero.DB.columnQueryAsync(
-      `SELECT DISTINCT model_id FROM ${DB_NAME}.chunks ORDER BY model_id`)) || [];
     const out: Array<{ modelId: string; items: number; chunks: number; storageBytes: number }> = [];
-    for (const modelId of modelIds) {
-      const chunks = Number(await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB_NAME}.chunks WHERE model_id = ?`, [modelId]));
-      const items = Number(await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(DISTINCT item_pk) FROM ${DB_NAME}.chunks WHERE model_id = ?`, [modelId]));
-      const storageBytes = Number(await Zotero.DB.valueQueryAsync(
-        `SELECT SUM(LENGTH(embedding)) FROM ${DB_NAME}.chunks WHERE model_id = ?`, [modelId])) || 0;
-      out.push({ modelId, items, chunks, storageBytes });
-    }
+    // Compute lengths before grouping so the sorter only holds keys and sizes.
+    // The subquery LIMIT prevents SQLite from flattening it into the aggregate.
+    await this.readRows(
+      `SELECT model_id, COUNT(DISTINCT item_pk), COUNT(*), SUM(bytes)
+       FROM (SELECT model_id, item_pk, LENGTH(CAST(embedding AS BLOB)) AS bytes
+             FROM ${DB_NAME}.chunks LIMIT -1)
+       GROUP BY model_id ORDER BY model_id`, [], col => {
+        out.push({ modelId: col(0), items: Number(col(1)), chunks: Number(col(2)), storageBytes: Number(col(3)) });
+      });
     return out;
   }
 
@@ -3269,70 +2241,46 @@ export class VectorStoreSQLite {
   async deleteModelEmbeddings(modelId: string): Promise<number> {
     await this.ensureInit();
     let deleted = 0;
-    await Zotero.DB.executeTransaction(async () => {
+    await this.invalidatingTransaction(async () => {
       deleted = Number(await Zotero.DB.valueQueryAsync(
         `SELECT COUNT(*) FROM ${DB_NAME}.chunks WHERE model_id = ?`, [modelId]));
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.chunks WHERE model_id = ?`, [modelId]);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models WHERE model_id = ?`, [modelId]);
     });
-    this.invalidateCache();
     return deleted;
   }
 
-  /**
-   * Get store statistics
-   * Uses robust fallbacks for Zotero 8 DB wrapper quirks
-   */
+  /** Read counts and active-model coverage from one SQLite snapshot. Each
+   * identity contributes at most one paper, regardless of models or passages.
+   * Incomplete passages remain in the physical counts but only a committed
+   * item_models row counts towards coverage, as in getCoverage(). */
   async getStats(): Promise<VectorStoreStats> {
     await this.ensureInit();
-
-    this.logger.debug('getStats(): Fetching statistics...');
-
-    // Count total chunks (excluding chunks owned by orphan items so the
-    // user-visible totals match what search actually returns).
-    let chunkCount = 0;
-    try {
-      const countResult = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.chunks c
-        INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
-        WHERE i.library_key != 'orphan'
-      `);
-      chunkCount = Number(countResult) || 0;
-      this.logger.debug(`getStats(): Total chunks = ${chunkCount}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to count chunks: ${e}`);
-    }
-
-    // Count unique items (papers), excluding orphans.
-    let itemCount = 0;
-    try {
-      const itemCountResult = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key != 'orphan'
-      `);
-      itemCount = Number(itemCountResult) || 0;
-      this.logger.debug(`getStats(): Unique items = ${itemCount}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to count items: ${e}`);
-    }
-
-    // Report the currently active model (from preferences), not a stale
-    // items.model_id value which holds the legacy hfPath string.
     const modelId = getActiveModelId();
-    this.logger.debug(`getStats(): Model = ${modelId}`);
-
-    // Get last indexed date among live (non-orphan) items.
+    let totalPapers = 0, indexedPapers = 0, totalChunks = 0, chunksWithLocation = 0, covered = 0;
     let lastIndexed: Date | null = null;
-    try {
-      const lastResult = await Zotero.DB.valueQueryAsync(`
-        SELECT MAX(indexed_at) FROM ${DB_NAME}.items WHERE library_key != 'orphan'
-      `);
-      if (lastResult) {
-        lastIndexed = new Date(String(lastResult));
-      }
-      this.logger.debug(`getStats(): Last indexed = ${lastIndexed}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to get last indexed: ${e}`);
-    }
+    await this.readRows(
+      `SELECT COUNT(*), COUNT(NULLIF(passages, 0)), COALESCE(SUM(passages), 0),
+              COALESCE(SUM(located), 0), COUNT(active_pk),
+              MAX(CASE WHEN passages > 0 THEN indexed_at END)
+         FROM (
+           SELECT i.indexed_at, im.item_pk AS active_pk,
+                  COUNT(c.item_pk) AS passages, COUNT(c.page_number) AS located
+             FROM ${DB_NAME}.items i
+             LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+             LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
+            WHERE i.library_key != 'orphan'
+            GROUP BY i.item_pk
+         )`,
+      [modelId], col => {
+        totalPapers = Number(col(0));
+        indexedPapers = Number(col(1));
+        totalChunks = Number(col(2));
+        chunksWithLocation = Number(col(3));
+        covered = Number(col(4));
+        if (col(5)) lastIndexed = new Date(String(col(5)));
+      },
+    );
 
     // Get actual storage size from file
     let storageUsedBytes = 0;
@@ -3343,44 +2291,16 @@ export class VectorStoreSQLite {
     } catch (e) {
       // Fallback to estimation if file stat fails
       this.logger.warn(`getStats(): Could not stat database file: ${e}`);
-      storageUsedBytes = chunkCount * (768 * 4 + 200);
+      storageUsedBytes = totalChunks * (768 * 4 + 200);
     }
-    const avgChunksPerPaper = itemCount > 0 ? chunkCount / itemCount : 0;
-
-    // Count chunks with location data (v4 feature), excluding orphans so the
-    // coverage percent matches the chunkCount denominator above.
-    let chunksWithLocation = 0;
-    try {
-      const locationResult = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.chunks c
-        INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
-        WHERE c.page_number IS NOT NULL AND i.library_key != 'orphan'
-      `);
-      chunksWithLocation = Number(locationResult) || 0;
-      this.logger.debug(`getStats(): Chunks with location = ${chunksWithLocation}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to count chunks with location: ${e}`);
-    }
-
-    const locationCoveragePercent = chunkCount > 0
-      ? Math.round((chunksWithLocation / chunkCount) * 100)
-      : 0;
-
-    const stats: VectorStoreStats = {
-      totalPapers: 0,
-      indexedPapers: itemCount,
-      totalChunks: chunkCount,
-      avgChunksPerPaper: Math.round(avgChunksPerPaper * 10) / 10,
-      modelId,
-      lastIndexed,
-      storageUsedBytes,
-      // Location coverage (v4)
-      chunksWithLocation,
-      locationCoveragePercent,
+    return {
+      totalPapers, indexedPapers, totalChunks,
+      avgChunksPerPaper: indexedPapers ? Math.round(totalChunks * 10 / indexedPapers) / 10 : 0,
+      modelId, activeModel: modelId,
+      coverage: { covered, total: totalPapers },
+      lastIndexed, storageUsedBytes, chunksWithLocation,
+      locationCoveragePercent: totalChunks ? Math.round(chunksWithLocation * 100 / totalChunks) : 0,
     };
-
-    this.logger.debug(`getStats(): Returning stats: ${JSON.stringify({...stats, lastIndexed: stats.lastIndexed?.toISOString()})}`);
-    return stats;
   }
 
   /**
@@ -3389,16 +2309,16 @@ export class VectorStoreSQLite {
   async getMetadata(key: string): Promise<any> {
     await this.ensureInit();
 
-    const rows = await Zotero.DB.queryAsync(`
+    // Read the single scalar directly. On Zotero 11, rows[0].value can be
+    // undefined even when the metadata row contains a non-empty string.
+    const value = await Zotero.DB.valueQueryAsync(`
       SELECT value FROM ${DB_NAME}.metadata WHERE key = ?
     `, [key]);
-
-    if (!rows || rows.length === 0) return undefined;
-
+    if (value === false || value == null) return undefined;
     try {
-      return JSON.parse(rows[0].value);
+      return JSON.parse(value);
     } catch {
-      return rows[0].value;
+      return value;
     }
   }
 
@@ -3418,7 +2338,7 @@ export class VectorStoreSQLite {
   /**
    * Ensure store is initialized
    */
-  private async ensureInit(): Promise<void> {
+  protected async ensureInit(): Promise<void> {
     if (!this.initialized) {
       await this.init();
       return;
@@ -3514,6 +2434,7 @@ export class VectorStoreSQLite {
    * Should be called after detaching the database
    */
   async deleteDatabase(): Promise<void> {
+    this.invalidateCache();
     const dbPath = this.getDbPath();
     this.logger.info(`Deleting database file: ${dbPath}`);
 

@@ -31,17 +31,8 @@ describe('collection context menu visibility (issue #61)', () => {
     assert.equal(shouldShowCollectionMenu({}), false);
   });
 
-  test('prefers the plural getter, because the singular one throws on Zotero 10', () => {
-    const pane = {
-      getCollectionTreeRows: () => [collection],
-      getCollectionTreeRow: () => { throw new Error('getCollectionTreeRow() is no longer supported'); },
-    };
-    assert.deepEqual(getSelectedCollectionTreeRows(pane), [collection]);
-  });
-
-  test('falls back to the singular getter on Zotero 8/9', () => {
-    assert.deepEqual(getSelectedCollectionTreeRows({ getCollectionTreeRow: () => collection }), [collection]);
-    assert.deepEqual(getSelectedCollectionTreeRows({ getCollectionTreeRow: () => null }), []);
-    assert.equal(shouldShowCollectionMenu({ getCollectionTreeRow: () => library }), false);
+  test('reads the complete selection in order', () => {
+    assert.deepEqual(getSelectedCollectionTreeRows({ getCollectionTreeRows: () => [library, collection] }),
+      [library, collection]);
   });
 });

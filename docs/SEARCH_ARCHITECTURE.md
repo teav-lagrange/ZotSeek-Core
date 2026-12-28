@@ -7,6 +7,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
 ## Table of Contents
 
 1. [Overview](#overview)
+   - [Shared search and indexing](#shared-search-and-indexing)
 2. [Search Modes](#search-modes)
 3. [Hybrid Search with RRF](#hybrid-search-with-rrf)
    - [The Similarity Threshold](#the-similarity-threshold)
@@ -33,10 +34,10 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
 8. [Performance Optimizations](#performance-optimizations)
    - [Embedding Reuse on Re-Index](#embedding-reuse-on-re-index)
 9. [Embedding Model Registry](#embedding-model-registry)
-   - [Curated Model Set](#curated-model-set)
-   - [Partitioned Search by Model](#partitioned-search-by-model)
-   - [Switching Models](#switching-models)
-   - [Server-Backed Embeddings](#server-backed-embeddings)
+    - [Curated Model Set](#curated-model-set)
+    - [Partitioned Search by Model](#partitioned-search-by-model)
+    - [Switching Models](#switching-models)
+    - [Server-Backed Embeddings](#server-backed-embeddings)
 10. [Database Schema](#database-schema)
     - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
     - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
@@ -49,7 +50,89 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
 
 ## Overview
 
-The plugin offers three search modes, each optimized for different use cases:
+### Shared search and indexing
+
+The main plugin owns one search service and one indexing engine. The two
+dialog scripts run in separate JavaScript contexts. They call
+`Zotero.ZotSeek.api` and import only types from the engines. Importing a
+runtime engine value in a dialog can create another worker and a private copy
+of the vector cache.
+
+| Caller | Entry point in the main plugin | Responsibility |
+| --- | --- | --- |
+| Search window and reader text selection | `searchService.searchQueries` | Select semantic, keyword or hybrid mode, apply weights, combine queries, exclude the source and group passages |
+| Similar Documents window | `searchService.findSimilar` | Resolve a local ID and score the indexed source against other items |
+| REST and MCP | `http-tools.ts` → `searchQueries` or `findSimilarByIdentity` | Validate input, resolve scope, map scores and links to the existing wire format |
+| JavaScript | `api.search`, `api.findSimilar`, `api.searchQueries` | Preserve semantic search options, including `candidateFilter`, and expose the same query combinations as the dialog |
+| Selection, collection, library, reader prompt, JavaScript and resume | `indexingEngine` with `bulk` or `backfill` | Select eligible items and report progress, pause and cancellation |
+| Notifications, missing model coverage and repair | `indexingEngine` with `auto`, `model` or `repair` | Use the same checkpoints and write rules with operation-specific selection and extraction |
+
+`src/core/search-service.ts` uses one `HybridSearchEngine` backed by the same
+semantic `SearchEngine` that scores similar documents. Keyword-only queries
+can start without loading a model. A dialog can reuse its last displayed
+results only while its query, settings, model and index generation still match.
+HTTP callers retain their own result limit and response schema.
+
+`src/core/search-scope.ts` resolves a collection to its library before either
+branch runs. An incompatible library filter yields no results. Unscoped native
+keyword searches cover the personal library and accessible groups with any
+model coverage. The store checks group keys using indexed lookups without
+reading vectors. Each library contributes up to 5,000 resolved keyword
+candidates, ranked together. A failure to run a search propagates to the
+caller. A successful search with no matches returns an empty list.
+
+Book exclusion uses live Zotero item IDs before SIMD or JavaScript ranks
+candidates, including similar documents. The keyword branch checks the
+owning item's type. Each branch can supply at least the requested result
+limit. In passage view, fusion assigns keyword evidence to the semantic
+passages of the same item. Only items absent from the semantic branch need
+a separate keyword row and an excerpt lookup.
+
+`src/core/indexing-engine.ts` admits one writer at a time. It collects automatic
+changes received while busy, resolves the latest items by ID and drops deleted
+items before replay. `process()` handles batches of up to ten items. Each
+batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or
+generate vectors, check the active model and item identities, and commit
+through a single `putBatch()` call. Each insert binds up to 40 passages
+(480 parameters). All inserts and any replacements share one transaction.
+Only a completed transaction advances
+the recorded item count. Repair reads the original extraction policy in
+`src/core/index-repair.ts`.
+
+When automatic indexing or note backfill runs in abstract mode, it reads the
+active model's stored body text and chunk numbers for change detection. It
+keeps those rows, vectors and page coverage in place, even with the PDF offline.
+New summary and note chunks use free slots. A collision rolls back the batch.
+The store resolves each inserted item by its unique library and item keys so
+an unrelated full-text write on the same connection cannot change its identity.
+
+The index starts at schema v10 for an empty file. Upgrades start at v7 and
+use the actual columns to determine the version. The v7 and v8 backups carry
+the source version. The v9 migration recreates both passage indexes in the
+same transaction as the table replacement. Earlier files require a new index.
+The plugin never imports or drops legacy tables in Zotero's own database.
+
+The bulk and automatic controllers in `src/ui/` translate engine events into
+progress messages. `src/core/indexing-resume.ts` validates the saved scope and
+resolves it against the current library before prompting. Resumed rebuilds
+select missing items without clearing the index again. A notes backfill uses
+the original library IDs. Repair markers apply only to the active model.
+
+`src/core/index-cleanup-observer.ts` captures the identity of a deleted or
+trashed item before the host can forget it. The engine drains deferred
+deletions before replaying automatic changes, including when a writer fails.
+Leaving a group invalidates local IDs and preserves its embeddings. An
+explicit orphan purge removes chunks, model coverage and item rows in one
+transaction for the reserved `orphan` library key.
+
+Normal indexing and searches share the existing embedding pipeline and
+SQLite store. Maintenance operations, including switching models and
+compacting the database, wait for active queries to finish before admitting
+new ones. A requested rebuild checks its scope and initializes the model
+before clearing the old index. The refactor requires no schema migration
+or automatic rebuild.
+
+The plugin offers three search modes.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -347,6 +430,19 @@ ZotSeek supports combining up to 4 search queries with AND/OR logic to find pape
 
 ### AND/OR Combination
 
+For each input, the semantic branch applies the user's threshold and keeps
+the highest scoring passage per paper. A combined search considers up to
+`max(100, finalTopK)` papers per input. The final limit applies after combining
+and sorting. A single input in passage view still returns distinct passages.
+
+The combination uses cosine similarity for semantic matches and normalized
+keyword relevance for literal-only matches. A missing keyword score falls
+back to the fusion score for ranking. Neither the fusion score nor a cosine
+computed only to choose a keyword excerpt is tested against the threshold.
+`combinedScore` drives display and sorting. `queryScores` describes each input,
+using zero for a missing match. Membership is tracked separately so AND can
+distinguish a missing input from an eligible zero score.
+
 | Operator | Behavior | Result Set |
 |----------|----------|------------|
 | **AND** | Paper must match ALL queries | Intersection - stricter, fewer results |
@@ -417,20 +513,11 @@ When using AND mode, three formulas are available for combining scores:
 ### Implementation Details
 
 ```typescript
-// Parallel search execution
-const searchPromises = queries.map(query =>
-  hybridSearch.search(query, options)
+const { results } = await Zotero.ZotSeek.api.searchQueries(
+  ['soil erosion', 'river banks'],
+  { mode: 'hybrid', operator: 'and', andFormula: 'min', finalTopK: 20 }
 );
-const allResults = await Promise.all(searchPromises);
-
-// Score combination
-const combinedScore = operator === 'and'
-  ? applyAndFormula(scores, formula)  // min, product, or average
-  : Math.max(...scores);               // OR uses max
-
-// Per-query scores stored for display
-result.queryScores = [0.85, 0.72, 0.68];  // Individual scores
-result.semanticScore = 0.68;              // Combined score
+// Each result has a combined score and the per-query scores in queryScores.
 ```
 
 ### Display Format
@@ -541,7 +628,11 @@ The matched passage is fetched lazily, only for the rows the user will actually 
     4. result.chunkText is now set → UI shows it on hover
 ```
 
-`getChunkTexts()` issues one `valueQueryAsync` per `(item_pk, chunk_index)` pair in parallel (bounded by `topK`), following the Zotero 8 single-column query convention. No schema change is involved: `chunk_text` has been stored in the `chunks` table since the v6 normalization.
+`getChunkTexts()` deduplicates the requested pairs and joins a bound
+`VALUES` list to the primary key of `chunks`. Each statement reads up to
+400 exact pairs for one model. Missing or empty text leaves the snippet
+unset. `getChunkTextsContaining()` reads matching keys and text together
+in one statement with the existing term limit and literal escaping.
 
 The UI (`SearchResultsTable`) renders `chunkText` as a floating tooltip on row hover, windowed around the first matched query term and with those terms highlighted (keyword/hybrid modes only).
 
@@ -719,8 +810,8 @@ item.getNotes() → [noteId, ...]
 noteHtmlToText(note.getNote())     block tags (<p>, <li>, <div>, ...) → "\n\n"
         │                          <img> stripped; entities unescaped after tags
         ▼
-chunkNotes(title, [{key, text}, ...], options)
-        │      └─ chunkNoteText() once per note (same paragraph-based splitter
+chunkNotesEx(title, [{key, text}, ...], options)
+        │      └─ Split each note separately (same paragraph-based splitter
         │         as the main content), then indices re-based across the
         │         combined set and maxChunksPerPaper applied to that set
         ▼
@@ -732,7 +823,7 @@ One note per chunking call, rather than one call over the joined text, for two r
 
 Because note chunks are appended before `hashContent()` runs, editing a note's text changes the item's content hash exactly like editing the PDF would, which is what makes silent re-indexing pick up note edits.
 
-Note chunks do **not** share the main content's `maxChunksPerPaper` budget — `chunkNotes()` applies its own `maxChunks` cap across **all** of the item's notes together (`src/utils/chunker.ts`), and the result is concatenated after whatever the document chunker already produced. The cap sits at that level, not inside `chunkNoteText()`, so five notes cannot claim five budgets; `chunkNoteText()` keeps its own slice as a bound on the work a single runaway note can cause, which cannot change the combined result. An item that fills the ceiling with PDF text and also has note-heavy notes can end up with roughly double `maxChunksPerPaper` chunks in total. Note overflow also does not set `wasTruncated`: that flag is computed from the main-content chunker's result alone, before `collectNoteChunks()` runs, so a note that hits its own cap is truncated silently — it does not surface through the partial-indexing glyph or the progress-window warning described below.
+The notes share a separate per-item budget. `chunkNotesEx()` splits each passage at the worker's 8,000 UTF-16 unit limit before applying the budget. The worker rejects oversized document input. Query shortening remains independent. A note suffix omitted by the budget sets the partial-coverage flag.
 
 Note chunks carry **no location data**. `pageNumber`, `paragraphIndex`, `startChar` and `endChar` are cleared by `chunkNoteText()`: the shared splitter estimates a page number from character offset, which is meaningful for PDF text and fiction for a note (it would climb one "page" per ~3000 characters of note text). Those fields are persisted and consumed — the Location column in the results table, opening a hit at a page in the PDF reader, and the MCP payload — so a note hit shows an empty Location and never opens the PDF at a page.
 
@@ -770,9 +861,9 @@ indexItems(candidates, { type: 'notes-backfill', libraryIds })
 
 | Behaviour | Ordinary bulk run | Notes backfill |
 |-----------|-------------------|----------------|
-| Already-indexed filter in phase 1 | applied | **skipped**; that filter is what makes the backfill necessary |
-| `embedChunksWithReuse({ knownUnindexed })` | `true` (every lookup would miss) | **`false`**; every item has chunks under the active model, and only the note chunks are new |
-| `filterReindexTargets()` after extraction | not run (nothing to overwrite) | **run**; same two guards as the auto-index path |
+| Selection | New or changed items | Indexed items with notes |
+| Vector reuse | Checkpoints containing updates | All checkpoints |
+| Replacement guards | Changed items | All items |
 
 The reuse switch is what makes backfilling a whole library affordable. A candidate's document chunks come back from extraction byte-identical, so `splitReusable()` matches them against the stored embeddings by chunk text and only the note chunks reach the model. Extraction itself is not saved: in Full Document mode each candidate PDF is read again, which is also what lets the unchanged-content guard detect items whose notes are already indexed.
 
@@ -787,7 +878,7 @@ Two consequences worth knowing:
 
 Until 1.23.0 an item with a chunk that failed to embed was written with the chunks that did embed and an `item_models` row carrying the content hash of the **full** extracted text (#53). Every later run then skipped it: bulk indexing because the item was present, auto-index because the hash matched. The missing passages were never retried and nothing showed it.
 
-`embedChunks()` now reports failures per item (`failedItemIds`, from the `${itemId}_${chunkIndex}` chunk id; an empty pipeline result counts as a failure, it used to drop the chunk silently), and the three write paths (bulk `indexItems`, auto-index `indexItemsSilent`, model switch `reindexForActiveModel`) build their rows through one function, `buildBatchWrite()`, which applies `planBatchWrites()` from `src/core/index-integrity.ts`:
+All indexing modes use `writeIndexBatch()` and `planBatchWrites()`. A local embedding failure after retry marks the affected item. A failed server request aborts the batch. The table shows how the engine handles individual failed chunks.
 
 | Item | Chunks written | `item_models` row |
 |------|----------------|-------------------|
@@ -802,7 +893,7 @@ The last row means a failed re-index never leaves an item worse than it was befo
 Three problems shared one cause, that an indexed item is never looked at again unless its text changes: partial writes from before the rule above (#53), note chunks written before schema v10 with `note_key IS NULL` (#52), and items chunked before the references fix (#68). One pass covers all three, because the content hash is computed from the chunk texts and embedding reuse matches stored chunk text exactly: re-extracting an item and comparing it with what is stored finds every case, and rewriting it re-embeds only chunk text that is new.
 
 ```
-runIndexRepair({ modelId })                       (src/index.ts)
+runIndexRepair(context, invalidate)          (src/core/index-repair.ts)
         │   stops at once, and between items, if getActiveModelId() !== modelId
         ▼
 listIndexedIdentities(modelId)                     every item with an item_models row,
@@ -1008,33 +1099,56 @@ See [Chunking Strategy](#chunking-strategy) for detailed trade-offs. Summary:
 
 ### Embedding Cache
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                      CACHING ARCHITECTURE                            │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  FIRST SEARCH (cache miss):                                         │
-│  ┌──────────┐     ┌──────────┐     ┌──────────┐                    │
-│  │  Query   │ ──► │  SQLite  │ ──► │  Cache   │                    │
-│  │          │     │  (disk)  │     │  (RAM)   │                    │
-│  └──────────┘     └──────────┘     └──────────┘                    │
-│       │                                  │                          │
-│       │         ~200ms load              │                          │
-│       └──────────────────────────────────┘                          │
-│                                                                      │
-│  SUBSEQUENT SEARCHES (cache hit):                                   │
-│  ┌──────────┐     ┌──────────┐                                     │
-│  │  Query   │ ──► │  Cache   │  ──► Results in <50ms               │
-│  │          │     │  (RAM)   │                                      │
-│  └──────────┘     └──────────┘                                     │
-│                                                                      │
-│  CACHE CONTENTS:                                                    │
-│  • Pre-normalized Float32Arrays (ready for dot product)            │
-│  • Item metadata (title, authors, year)                            │
-│  • ~75MB for 1000 papers                                           │
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
-```
+The main store owns one cache and one pending load. All interfaces use
+`getAllCached(libraryId, modelId)` with the active model. The no-argument
+form is reserved for diagnostics that need every model. An unresolved
+library ID returns no candidates. A cold library request restricts the
+SQL query, while a warm model-wide cache can serve any library by filtering.
+
+Compatible callers share a load. An incompatible request waits, rechecks
+its scope and releases the previous cache before loading another partition.
+There is no timer. Index writes and database reattachment advance a shared
+generation. A load overtaken by a write retries once. A second invalidation
+or a failed read reports an error. The next search can load again. A
+successful empty index can be cached. The search engine also checks the
+generation around excerpt retrieval so stale scores cannot gain new text.
+
+`loadForCache()` reads at most 1,024 passages per statement. Its cursor is
+`(item_pk, chunk_index, model_id)`, including when the page ends inside a
+paper. A library request scans the library's items first. The global path
+can seek directly in the chunk primary key. Both use `onRow` and request
+collection every two full pages in Gecko. The decoder writes normalized
+`Float32Array` vectors into shared blocks. Each entry holds the stable
+identity, local item ID, title, passage index, source, model and location.
+Text and abstracts stay in SQLite until needed.
+
+### SIMD scoring and JavaScript fallback
+
+Semantic search, the vector part of hybrid search and Similar Documents
+use the embedded WebAssembly kernel for 768 and 1,024 dimensions.
+Keyword-only search bypasses vector scoring. The kernel processes at most
+512 candidates at a time and shares only compiled code across requests.
+Each request has private working memory. Large scans yield between blocks.
+
+The SIMD scan produces a shortlist. A conservative rounding allowance
+protects the threshold and both sides of the Kth score. A sample of up to
+16,384 candidates bounds the selection cost. It counts distinct documents
+for MaxSim and separate passages for location results. JavaScript computes
+every reported score in the original order. Signed query scores, the zero
+floor for Similar Documents, tied documents and matched passages retain
+their existing semantics.
+
+Set the global Zotero preference `zotseek.simd.enabled` to `false` to
+force JavaScript. The default is `true`. Missing WebAssembly support,
+unsupported or inconsistent vector lengths and kernel failures route the
+entire scan through JavaScript. This preference controls search scoring
+independently of ONNX Runtime and WebGPU.
+
+The kernel and score bound derive from
+[ZotSeek Lagrange at 70e1fcd](https://github.com/teav-lagrange/ZotSeek/tree/70e1fcdb4fc70cf83d2d01f8b32e2f26e3f9b422/src/core).
+The cache design uses the model, library and generation checks discussed in
+[project 11, issue 34](https://github.com/teav-lagrange/ZotSeek-Supervision/issues/34#issuecomment-8133103660).
+These changes keep the existing SQLite schema and stored vectors.
 
 ### Embedding Reuse on Re-Index
 
@@ -1048,7 +1162,7 @@ Extract + chunk item  ──►  new chunk texts, per item
         │
         ▼
 getChunkTextEmbeddings(libraryKey, itemKey, activeModelId)
-        │   two single-column reads per item (not one query per chunk):
+        │   one streamed, two-column read per item
         │   chunk text → stored embedding, for the ACTIVE model only
         ▼
 splitReusable(candidates, stored, activeModelId)
@@ -1072,14 +1186,14 @@ Clearing the item's existing chunks for the active model before writing the merg
 
 The delete lives **inside** `putBatch`'s transaction rather than in the caller, because this path now replaces chunks instead of only adding them, and it runs unattended. A caller-side delete leaves a window in which the old chunks are gone and the new ones are not yet written; a crash, a quit, a dropped database ATTACH or a throwing insert in that window would destroy the chunks of every item in the batch. `item_models` is deliberately never deleted — the same transaction re-upserts it — so an aborted transaction leaves the item exactly as it was.
 
-The two paths that **replace** an already-indexed item's chunks, the auto-index path and the notes backfill, additionally refuse to write in two cases, both of which drop the item rather than write part of it:
+The shared indexing engine protects previously indexed items during automatic updates, manual updates and notes backfill.
 
 | Condition | Why |
 |-----------|-----|
 | The content hash for the active model is unchanged | The write would produce byte-identical chunks. Most note notifications land here, because Zotero fires `modify` on saves that do not change a note's text. |
 | Full mode produced no document body (`methods`/`findings`/`content`) although the item has a PDF attachment | The PDF is unreachable (linked file on an unmounted volume, download-as-needed) or extraction failed. Writing would replace a fully indexed paper with a single summary chunk — invisible damage, since `item_models` survives, the status column still shows a full tick, and every bulk path skips the item afterwards. |
 
-Neither guard applies to an ordinary bulk run: it only ever writes items with no chunks under the active model, so it has nothing to overwrite, and abstract-only chunks for a scanned image-only PDF are better than nothing. That same fact lets it skip the reuse lookup entirely (`knownUnindexed: true`), because every lookup would be a guaranteed miss. The notes backfill inverts both: it is the one bulk run whose items are all already indexed, so it runs the guards and takes the reuse path. See [Note Backfill for Already-Indexed Items](#note-backfill-for-already-indexed-items).
+First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. A full update retains the previous index if an existing PDF yields no text.
 
 ### Performance Benchmarks
 
@@ -1090,7 +1204,7 @@ Tested on MacBook Pro M3:
 | Model loading | ~1.5 seconds |
 | Index 1 chunk | ~3 seconds |
 | Index 10 papers (40 chunks) | ~2 minutes |
-| First search | ~200ms |
+| First search | ~200ms on a small library (see [Embedding Cache](#embedding-cache) for a large one) |
 | Subsequent searches | <50ms |
 | Hybrid search | ~150ms |
 
@@ -1149,14 +1263,23 @@ When the user changes the active model (`zotseek.embeddingModel` pref), the work
    └── Results show only items indexed with the new model
 ```
 
-Items indexed with the previous model retain their embeddings. Switching back to that model restores its full result set instantly without re-indexing.
+Switching back to a previously indexed model reloads its stored partition without re-indexing.
 
 ### Model-Aware Indexing and find_similar
 
-All read paths that gate or drive indexing work are model-aware via `item_models`:
+Manual updates compare the active model's summary and note text in groups
+of 200 identities. Only new or changed papers reach extraction and embedding.
+A resumed run repeats the comparison without clearing the index. Scoped jobs
+share one preference. They can clear only the matching marker, including when
+fewer than 25 items remain. Interrupted jobs keep the marker for a retry.
 
-- **`isIndexedByIdentity(libraryKey, itemKey, modelId)`** — used by auto-index, manual "Index Library," and the "Index remaining" button. An item counts as covered only when a row exists in `item_models` for the active `model_id`. The result is that "Index Library" backfills items not yet covered by the active model, rather than skipping everything that was ever indexed.
-- **`getItemChunksByIdentity(libraryKey, itemKey, modelId)`** and **`getChunkByPk(itemPk, chunkIndex, modelId)`** — used by `find_similar` / "Find Related Documents." They filter `chunks` by `model_id`, so the source item's embedding and all candidate embeddings come from the same model's vector space. Switching the active model changes which partition similarity is computed in.
+Zotero loads item data for each requested library before the engine checks tags
+or reads fields. Semantic and similar searches load metadata for the libraries
+represented in their top results. Concurrent loads share a promise.
+
+`getItemChunksByIdentity()` retrieves all passages for the source paper and
+active model in one ordered statement. Similar Documents scores them against
+candidates from the same model partition, including single-passage sources.
 
 Three model-aware triggers can re-index the library, all preserving embeddings from other models:
 1. The prompt shown immediately after switching to a new model.
@@ -1190,18 +1313,22 @@ Issue #42 adds a second `runtime` to `ModelConfig` alongside the in-process Chro
              │                              of 32 chunks/request
              └──────────────────┬───────────────────┘
                                 ▼
-                    embedChunks() (src/index.ts)
+                    embedChunks() (src/core/indexing-batch.ts)
                     shared by indexLibrary, auto-index,
                     and reindexForActiveModel
 ```
 
-**Request batching:** the server runtime groups chunks into requests of `SERVER_EMBED_GROUP = 32` (`embedChunks()` in `src/index.ts`), one HTTP round-trip per group, rather than one request per chunk as the ONNX path does internally. This amortizes HTTP overhead across chunks; the response array is re-sorted by the `index` field the OpenAI embeddings API returns, so out-of-order responses cannot misalign chunk IDs with vectors.
+**Request batching:** the server runtime groups chunks into requests of `SERVER_EMBED_GROUP = 32` (`embedChunks()` in `src/core/indexing-batch.ts`), one HTTP round-trip per group, rather than one request per chunk as the ONNX path does internally. This amortizes HTTP overhead across chunks; the response array is re-sorted by the `index` field the OpenAI embeddings API returns, so out-of-order responses cannot misalign chunk IDs with vectors.
 
-**Model ID namespacing:** every server model is added under an id produced by `sanitizeServerModelId(serverModelName)`, which slugifies the server's model name and prefixes it: `server:<slug>` (e.g. `server:nomic-embed-text-v1.5`). This guarantees a server-backed model never collides with a same-named bundled or Hugging Face model in the `chunks.model_id` partition, even though the underlying weights may be identical: a `server:` id is always its own vector space, requiring its own one-time index pass. Previous indexes (ONNX or other server models) are retained untouched, exactly like switching between any two models (see "Switching Models" above).
+**Server model IDs**
+
+The preferences pane uses the same loopback origin and optional bearer token for discovery and the embedding probe. Changing either invalidates the probe. ZotSeek identifies a registration by its exact server model name, server origin and embedding dimensions. Updating a registration retains its ID, so a change of credentials preserves the `chunks.model_id` partition.
+
+For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If another registration owns that ID, ZotSeek appends the first available numeric suffix starting at `-2`. Existing IDs keep their original spelling and suffix, even if a shorter ID becomes available later.
 
 **Prefix handling:** ZotSeek applies task prefixes (`search_query: ` / `search_document: ` style instruction strings), not the server. `inferServerPrefixes(serverModelName)` guesses sensible defaults from the model name (`nomic` → Nomic-style prefixes, `e5` → E5-style prefixes, otherwise none) at Add-model time in Settings, and the fields are editable before confirming. The chosen prefixes are stored on the `ServerModelEntry` and applied client-side via the same `applyPrefix()` helper used for ONNX models, so the server always receives already-prefixed text and never needs to know about prefixes itself. The family-to-prefix table lives entirely in `inferServerPrefixes()` in `model-registry.ts`; it is a simple name-substring heuristic, not a lookup against real model metadata, so it can guess wrong for unlisted families, which is why the Settings UI always allows a manual override before Add.
 
-**Failure semantics:** `ServerEmbeddingClient.embed()` retries network errors, timeouts and 5xx responses with a bounded backoff of 2s, 5s, then 15s; a 4xx response fails immediately (a configuration problem that retrying cannot fix). After the retry budget is exhausted, the client throws `ServerUnavailableError`, which propagates out of `embedChunks()` to the caller's outer catch and stops the run cleanly, the same way a cancellation does. There is deliberately **no fallback to the in-process ONNX model**: silently switching runtimes mid-run would mix two different vector spaces under one `model_id`. Update Index resumes from the same checkpoint mechanism used for any interrupted run once the server is back.
+**Server failures.** The client retries network failures and HTTP 5xx responses after 2, 5 and 15 seconds. The timeout is 30 seconds or 2 seconds per input, whichever is longer, up to 64 seconds. A slow group is halved until it succeeds or a group of eight or fewer still times out. HTTP 400, 413 and 422 trigger a split down to the rejected passages. Authentication errors and unavailable servers stop the run. The indexing engine keeps the original model and commits healthy items under the usual partial-write rules.
 
 **Dimension-mismatch guard:** `initServerClient()` calls `client.probe()` (a one-text `/v1/embeddings` call) on every pipeline init and compares the returned vector length against the `dimensions` recorded on the `ModelConfig` when the model was added. A mismatch (the server operator swapped the model behind that name) throws immediately, before any chunk is embedded, rather than silently writing wrong-length vectors into the `chunks` table. The error message tells the user to remove and re-add the model in Settings, which re-probes and records the new dimension count (a re-index is then required, since the old vectors are no longer comparable).
 
@@ -1391,6 +1518,7 @@ Maximum: 1.00 (100%)
 | `hybridSearch.semanticWeightPercent` | `50` | Balance (0=keyword, 100=semantic) |
 | `hybridSearch.rrfK` | `60` | RRF constant (higher = more weight to top ranks) |
 | `hybridSearch.autoAdjustWeights` | `true` | Auto-adjust based on query analysis |
+| `minSimilarityPercent` | `30` | Minimum similarity of semantic matches |
 
 ### Chunking Settings
 

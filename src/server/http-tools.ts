@@ -7,17 +7,15 @@
  *
  * All operations are read-only adapters over the existing search engines.
  */
-import { searchEngine, SearchResult } from '../core/search-engine';
-import { HybridSearchEngine, HybridSearchResult, SearchMode } from '../core/hybrid-search';
-import { getVectorStore } from '../core/storage-factory';
-import { getActiveModelId } from '../core/model-registry';
+import { getZoteroServerPort } from '../utils/zotero-helper';
+import { searchService } from '../core/search-service';
+import type { SearchResult } from '../core/search-engine';
+import type { HybridSearchResult, SearchMode } from '../core/hybrid-search';
+import { getVectorStore, type IVectorStore } from '../core/storage-factory';
 import { identityFromItem } from '../core/identity-resolver';
 import { OPEN_PATH } from './open-endpoint';
 
 declare const Zotero: any;
-
-// One engine instance for all HTTP-facing searches (same wrapping the UI uses)
-const hybridEngine = new HybridSearchEngine(searchEngine);
 
 export interface MatchedChunk {
   snippet?: string;
@@ -90,26 +88,6 @@ function clampFloat(value: any, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, n));
 }
 
-/** The user's minimum-similarity preference, as the UI reads it. */
-function prefMinSimilarity(): number {
-  try {
-    const pct = Zotero.Prefs.get('zotseek.minSimilarityPercent', true);
-    if (typeof pct === 'number' && pct >= 0 && pct <= 100) return pct / 100;
-  } catch {
-    // fall through to default
-  }
-  return 0.3;
-}
-
-/** The auto-adjust-weights preference, as the UI reads it (default true). */
-function prefAutoAdjustWeights(): boolean {
-  try {
-    return Zotero.Prefs.get('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights', true) !== false;
-  } catch {
-    return true;
-  }
-}
-
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
@@ -175,7 +153,7 @@ async function buildLinks(
   if (libraryKey !== 'user' && !isGroup) return undefined; // orphan/unknown: no stable link
   const prefix = isGroup ? `groups/${libraryKey!.slice('group:'.length)}` : 'library';
   // http launcher base for clients that don't linkify zotero:// URIs
-  const port = Zotero.Server?.port || 23119;
+  const port = getZoteroServerPort() || 23119;
   const openBase = `http://localhost:${port}${OPEN_PATH}`;
   const libParam = isGroup ? `&library=${encodeURIComponent(libraryKey!)}` : '';
   const links: ResultLinks = {
@@ -266,31 +244,23 @@ function resolveLibraryId(libraryKey: string | undefined): number | undefined {
   throw new Error(`search: library_key must be "user" or "group:<groupID>", got "${libraryKey}"`);
 }
 
-export async function runSearchTool(args: SearchToolArgs): Promise<{ results: ToolResultItem[] }> {
+export async function runSearchTool(
+  args: SearchToolArgs,
+  service: Pick<typeof searchService, 'searchQueries' | 'searchPreferences'> = searchService,
+): Promise<{ results: ToolResultItem[] }> {
   if (!args || typeof args.query !== 'string' || !args.query.trim()) {
     throw new Error('search: "query" is required and must be a non-empty string');
   }
   const finalTopK = clampInt(args.max_results, 1, 100, 10);
   const mode: SearchMode = args.mode && VALID_MODES.includes(args.mode) ? args.mode : 'hybrid';
   const returnAllChunks = args.granularity === 'passages';
-  const minSimilarity =
-    args.min_similarity !== undefined
-      ? clampFloat(args.min_similarity, 0, 1, prefMinSimilarity())
-      : prefMinSimilarity();
+  const minSimilarity = args.min_similarity === undefined ? undefined
+    : clampFloat(args.min_similarity, 0, 1, service.searchPreferences().minSimilarity);
   const libraryId = resolveLibraryId(args.library_key);
-  const options: any = { mode, finalTopK, returnAllChunks, minSimilarity };
-  if (libraryId !== undefined) {
-    options.libraryId = libraryId;
-  }
-  // Mirror the UI (search-dialog-vtable): hybrid mode with the auto-adjust
-  // pref uses smartSearch, which analyzes the query and tunes the
-  // semantic/keyword weight. Without this, MCP/REST hybrid ran a fixed
-  // 50/50 fusion and ranked differently from the ZotSeek dialog (#38).
-  const query = args.query.trim();
-  const results =
-    mode === 'hybrid' && prefAutoAdjustWeights()
-      ? await hybridEngine.smartSearch(query, options)
-      : await hybridEngine.search(query, options);
+  const { raw: results } = await service.searchQueries([args.query.trim()], {
+    mode, finalTopK, returnAllChunks, libraryId,
+    ...(minSimilarity === undefined ? {} : { minSimilarity }),
+  });
   return { results: await Promise.all(results.map(mapHybridResult)) };
 }
 
@@ -301,28 +271,21 @@ export async function runFindSimilarTool(args: FindSimilarToolArgs): Promise<{ r
   }
   const libraryKey = typeof args.library_key === 'string' && args.library_key.trim() ? args.library_key.trim() : 'user';
   const topK = clampInt(args.max_results, 1, 100, 10);
-  const results = await searchEngine.findSimilarByIdentity(libraryKey, key, { topK });
+  const results = await searchService.findSimilarByIdentity(libraryKey, key, { topK });
   return { results: await Promise.all(results.map(mapSearchResult)) };
 }
 
-export async function runIndexStatusTool(): Promise<object> {
-  const store = getVectorStore();
-  if (!store.isReady()) {
-    await store.init();
-  }
+export async function runIndexStatusTool(store: Pick<IVectorStore, 'getStats'> = getVectorStore()) {
   const stats = await store.getStats();
-  const activeModel = getActiveModelId();
-  const coverage = await store.getCoverage(activeModel);
   return {
-    // "Will searches return meaningful results?" — the embedding pipeline
-    // lazy-loads on first search, so readiness is about the index itself.
-    ready: stats.indexedPapers > 0,
+    // Partial coverage permits semantic search. A warm pipeline alone does not.
+    ready: stats.coverage.covered > 0,
     modelLoaded: Zotero.ZotSeek?.api?.isReady?.() ?? false,
     indexedPapers: stats.indexedPapers,
     totalChunks: stats.totalChunks,
     modelId: stats.modelId,
-    activeModel,
-    coverage,
+    activeModel: stats.activeModel,
+    coverage: stats.coverage,
     lastIndexed: stats.lastIndexed,
     storageUsedBytes: stats.storageUsedBytes,
   };

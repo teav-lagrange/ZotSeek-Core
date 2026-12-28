@@ -4,7 +4,7 @@
  */
 
 import { Logger } from '../utils/logger';
-import { searchEngine, SearchResult } from '../core/search-engine';
+import type { SearchResult } from '../core/search-engine';
 import { ZoteroAPI } from '../utils/zotero-api';
 import { getZotero } from '../utils/zotero-helper';
 
@@ -68,7 +68,7 @@ export class ZotSeekDialogWithVTable {
    * @param initialQuery - Optional query to pre-fill and auto-search (e.g., from PDF text selection)
    * @param excludeItemId - Optional item ID to exclude from results (e.g., the paper being read)
    */
-  public open(initialQuery?: string, excludeItemId?: number): void {
+  public open(initialQuery?: string, excludeItemId?: number, owner?: Window | null): void {
     try {
       if (this.isWindowOpen()) {
         // Raise the existing window rather than opening a second one.
@@ -105,7 +105,7 @@ export class ZotSeekDialogWithVTable {
 
       // Open dialog window with VirtualizedTable version
       // Pass initialQuery and excludeItemId as window arguments
-      this.window = Z.getMainWindow().openDialog(
+      this.window = (owner ?? Z.getMainWindow()).openDialog(
         'chrome://zotseek/content/searchDialogVTable.xhtml',
         'zotseek-dialog-vtable',
         'chrome,centerscreen,resizable,dialog=no',

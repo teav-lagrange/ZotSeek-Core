@@ -93,18 +93,20 @@ selfTest.register('task-53-store', async () => {
     // the guard the second ATTACH failed with "database zotseek is already in
     // use". A fresh instance with attachDatabase stubbed to fail fast touches
     // no database and registers no hook.
-    const store: any = new VectorStoreSQLite();
-    let attaches = 0;
-    store.attachDatabase = async () => {
-      attaches++;
-      await Zotero.Promise.delay(50);
-      throw new Error('task-53 stop');
-    };
+    class FailingStore extends VectorStoreSQLite {
+      attaches = 0;
+      protected override async attachDatabase() {
+        this.attaches++;
+        await Zotero.Promise.delay(50);
+        throw new Error('task-53 stop');
+      }
+    }
+    const store = new FailingStore();
     const settled = await Promise.allSettled([store.init(), store.init()]);
-    assertEq(attaches, 1, 'one attach for two concurrent callers');
+    assertEq(store.attaches, 1, 'one attach for two concurrent callers');
     assertTrue(settled.every((r) => r.status === 'rejected'), 'both callers see the failure');
     await store.init().catch(() => undefined);
-    assertEq(attaches, 2, 'a failed attempt is not cached: a later call retries');
+    assertEq(store.attaches, 2, 'a failed attempt is not cached: a later call retries');
   }));
 
   try {

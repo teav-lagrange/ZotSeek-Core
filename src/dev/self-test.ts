@@ -1,7 +1,7 @@
 /**
  * ZotSeek Self-Test Harness
  *
- * Mounted only when `extensions.zotseek.devMode` is true. Exposes a
+ * Mounted only in a development build with `zotseek.devMode` enabled. Exposes a
  * runner that executes named test suites and returns a deterministic
  * JSON result. Each suite corresponds to one task in the v8 refactor plan.
  *

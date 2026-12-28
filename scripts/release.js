@@ -1,36 +1,33 @@
 const fs = require('fs');
 const path = require('path');
-const { createWriteStream } = require('fs');
-const archiver = require('archiver');
+const { createXpi } = require('./package-xpi');
+const { verifyBundledModel } = require('./bundled-model');
 const { spawnSync } = require('child_process');
 
 const rootDir = path.resolve(__dirname, '..');
-const buildDir = path.resolve(rootDir, 'build');
 const manifestPath = path.resolve(rootDir, 'manifest.json');
 const updateJsonPath = path.resolve(rootDir, 'update.json');
 
-// GitHub repo info for update URLs
-const GITHUB_OWNER = 'introfini';
-const GITHUB_REPO = 'ZotSeek';
-
-/**
- * Generate update.json from manifest.json version
- */
+/** Keep both update URLs on the placeholder host for manual installations. */
 function generateUpdateJson(version) {
   // Read the compatibility gate from manifest.json rather than hardcoding it.
   // The update manifest has its own gate, and it is what decides whether an
   // update is offered at all: if it lags behind the manifest, users on a new
   // Zotero major stay disabled and never receive the build that fixes them.
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-  const { strict_min_version, strict_max_version } = manifest.applications.zotero;
+  const { id, update_url, strict_min_version, strict_max_version } = manifest.applications.zotero;
+  const feed = new URL(update_url);
+  if (feed.protocol !== 'https:' || !feed.hostname.endsWith('.invalid')) {
+    throw new Error('ZotSeek-Core requires an HTTPS update placeholder under .invalid.');
+  }
 
   const updateJson = {
     addons: {
-      'zotseek@zotero.org': {
+      [id]: {
         updates: [
           {
-            version: version,
-            update_link: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/zotseek-${version}.xpi`,
+            version,
+            update_link: `${feed.origin}/releases/download/v${version}/zotseek-${version}.xpi`,
             applications: {
               zotero: {
                 strict_min_version,
@@ -57,34 +54,8 @@ function syncManifestVersion(version) {
   console.log(`Updated manifest.json to v${version}`);
 }
 
-/**
- * Create XPI package
- */
-async function createXpi(version) {
-  const xpiName = `zotseek-${version}.xpi`;
-  const xpiPath = path.resolve(rootDir, xpiName);
-
-  console.log(`\nPackaging ${xpiName}...`);
-
-  await new Promise((resolve, reject) => {
-    const output = createWriteStream(xpiPath);
-    const archive = archiver('zip', { zlib: { level: 9 } });
-
-    output.on('close', () => {
-      console.log(`Created ${xpiName} (${(archive.pointer() / 1024 / 1024).toFixed(2)} MB)`);
-      resolve();
-    });
-
-    archive.on('error', reject);
-    archive.pipe(output);
-    archive.directory(buildDir, false);
-    archive.finalize();
-  });
-
-  return xpiPath;
-}
-
 async function release() {
+  await verifyBundledModel(rootDir);
   console.log('ZotSeek Release\n');
 
   // Step 1: Run bumpp to get new version. Interactive by default; pass an
@@ -130,7 +101,7 @@ async function release() {
 
   // Step 4: Package XPI
   console.log('\nStep 4: Package XPI');
-  const xpiPath = await createXpi(version);
+  const xpiPath = await createXpi(rootDir, version);
 
   // Summary
   console.log('\n' + '='.repeat(50));
@@ -149,7 +120,9 @@ async function release() {
   console.log('  5. Create GitHub release and upload the XPI');
 }
 
-release().catch(err => {
+if (process.argv.includes('--manifest-only')) {
+  generateUpdateJson(require('../package.json').version);
+} else release().catch(err => {
   console.error('Release failed:', err);
   process.exit(1);
 });

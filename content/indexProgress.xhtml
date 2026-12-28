@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
+<?xml-stylesheet href="chrome://zotseek/content/indexProgress.css" type="text/css"?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+        xmlns:html="http://www.w3.org/1999/xhtml"
+        title="ZotSeek" width="510" height="370" windowtype="zotseek:progress">
+  <html:main>
+    <html:header>
+      <html:img src="chrome://zotseek/content/icons/icon-toolbar.svg" alt="" />
+      <html:h1 id="headline">ZotSeek</html:h1>
+      <html:span id="percent"/>
+    </html:header>
+    <html:progress id="meter" max="100" aria-labelledby="headline"/>
+    <html:div id="status" role="status"/>
+    <html:div id="detail"/>
+    <html:section id="history" tabindex="0">
+      <html:div id="lines"/>
+      <html:div id="checkpoints"/>
+    </html:section>
+    <html:footer>
+      <html:button id="pause" type="button" hidden="hidden"/>
+      <html:button id="cancel" type="button" hidden="hidden"/>
+      <html:button id="dismiss" type="button" hidden="hidden"/>
+    </html:footer>
+  </html:main>
+</window>

@@ -1,10 +1,10 @@
 {
   "manifest_version": 2,
-  "name": "ZotSeek | AI-Powered Semantic Search & MCP Server",
-  "version": "1.23.1",
-  "description": "AI-powered semantic search for your Zotero library, with a built-in MCP server for AI agents. Find similar papers by meaning, not just keywords.",
-  "author": "José Fernandes",
-  "homepage_url": "https://github.com/introfini/zotseek",
+  "name": "ZotSeek-Core | AI-Powered Semantic Search & MCP Server (fork of ZotSeek)",
+  "version": "2.1.0-alpha-1",
+  "description": "Search your Zotero library by meaning and discover related papers. Connect AI agents through the built-in REST API and MCP server.",
+  "author": "Lagrange (by TEAV Inc.), José Fernandes (original author of ZotSeek)",
+  "homepage_url": "https://github.com/teav-lagrange/ZotSeek-Core",
   "icons": {
     "48": "content/icons/favicon@0.5x.png",
     "96": "content/icons/favicon.png"
@@ -12,8 +12,8 @@
   "applications": {
     "zotero": {
       "id": "zotseek@zotero.org",
-      "update_url": "https://raw.githubusercontent.com/introfini/zotseek/main/update.json",
-      "strict_min_version": "7.999",
+      "update_url": "https://updates.zotseek-core.invalid/update.json",
+      "strict_min_version": "11.0",
       "strict_max_version": "11.*"
     }
   }

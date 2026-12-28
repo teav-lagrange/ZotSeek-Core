@@ -1,3 +1,4 @@
+import { nativeLog } from '../utils/logger';
 /**
  * Similar Documents Dialog with VirtualizedTableHelper
  * 
@@ -5,10 +6,11 @@
  */
 
 import { SearchResultsTable } from './results-table';
-import { searchEngine, SearchResult } from '../core/search-engine';
+import type { SearchAPI } from '../core/search-service';
+import type { SearchResult } from '../core/search-engine';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
-import { itemDate, itemTitle } from '../utils/item-metadata';
+import { itemTitle } from '../utils/item-metadata';
 import { getString } from '../utils/locale';
 import { exportItemsToNewCollection } from './collection-export';
 
@@ -16,7 +18,6 @@ class SimilarDocumentsDialog {
   private logger: Logger;
   private resultsTable: SearchResultsTable | null = null;
   private results: SearchResult[] = [];
-  private enrichedData: Map<number, any> = new Map();
   private sourceItemId: number | null = null;
   private sourceTitle: string | null = null;
 
@@ -45,7 +46,7 @@ class SimilarDocumentsDialog {
           ? windowArgs.sourceItemId
           : parseInt(windowArgs.sourceItemId, 10);
         this.sourceTitle = windowArgs.sourceTitle || null;
-        this.logger.debug('Source item ID:', this.sourceItemId, 'Title:', this.sourceTitle);
+        this.logger.debug('Source item ID:', this.sourceItemId);
       }
 
       // Initialize the results table
@@ -122,13 +123,7 @@ class SimilarDocumentsDialog {
         throw new Error('Zotero not available');
       }
 
-      // Initialize search engine if needed
-      if (searchEngine && !searchEngine.isReady()) {
-        this.logger.debug('Search engine not ready, initializing...');
-        this.setStatus(getString('similar-loadingModel'), 'loading');
-        await searchEngine.init();
-        this.logger.debug('Search engine initialized');
-      }
+      const api: SearchAPI = Z.ZotSeek.api;
 
       // Set source document title (passed as primitive, no cross-window access needed)
       if (this.sourceTitle) {
@@ -151,21 +146,9 @@ class SimilarDocumentsDialog {
       this.setStatus(getString('similar-searching'), 'loading');
       this.logger.debug('Source item ID:', this.sourceItemId);
 
-      // Read result-limit preferences (set from the preferences pane)
-      const topKPref = Z?.Prefs?.get('zotseek.topK', true);
-      const minSimPref = Z?.Prefs?.get('zotseek.minSimilarityPercent', true);
-      const topK = (typeof topKPref === 'number' && topKPref > 0) ? Math.floor(topKPref) : 20;
-      const minSimilarity = (typeof minSimPref === 'number' && minSimPref >= 0 && minSimPref <= 100)
-        ? minSimPref / 100
-        : 0.3;
-
-      // findSimilar always excludes the source item from results internally,
-      // so no excludeSelf flag is needed.
-      const results = await searchEngine.findSimilar(this.sourceItemId, {
-        topK,
-        minSimilarity,
-      });
-
+      const { topK, minSimilarity } = api.searchPreferences();
+      const results = await api.findSimilar(this.sourceItemId, { topK, minSimilarity });
+      if (window.closed) return;
       if (results.length === 0) {
         this.setStatus(getString('similar-noResults'), 'info');
         this.results = [];
@@ -176,11 +159,7 @@ class SimilarDocumentsDialog {
       // Store results
       this.results = results;
 
-      // Enrich results with Zotero metadata
-      await this.enrichResults();
-
-      // Update table
-      await this.resultsTable?.setResults(this.results, this.enrichedData);
+      await this.resultsTable?.setResults(this.results);
 
       // Update status
       this.setStatus(getString('similar-found', { count: results.length }), 'success');
@@ -201,90 +180,6 @@ class SimilarDocumentsDialog {
         this.logger.error('Error stack:', error.stack);
       }
     }
-  }
-
-  /**
-   * Enrich search results with Zotero metadata
-   */
-  private async enrichResults(): Promise<void> {
-    const Z = getZotero();
-    if (!Z) return;
-
-    this.enrichedData.clear();
-    
-    for (const result of this.results) {
-      const localId = result.itemId;
-      if (localId === undefined) {
-        // Orphan: item not in current Zotero library, skip enrichment.
-        this.logger.debug(`Skipping enrichment for orphan result (${result.libraryKey}, ${result.itemKey})`);
-        continue;
-      }
-      try {
-        const item = await Z.Items.getAsync(localId);
-        if (item) {
-          const enriched: any = {
-            title: itemTitle(item) || result.title || 'Untitled',
-            authors: [],
-            year: undefined,
-          };
-
-          // Get year from date field
-          const dateStr = itemDate(item);
-          if (dateStr) {
-            const yearMatch = dateStr.match(/\d{4}/);
-            if (yearMatch) {
-              enriched.year = parseInt(yearMatch[0]);
-            }
-          }
-
-          // Get authors
-          const creators = item.getCreators();
-          this.logger.debug(`Item ${localId} has ${creators.length} creators`);
-
-          enriched.authors = creators
-            .filter((c: any) => c.creatorType === 'author' || c.creatorType === 1)
-            .map((c: any) => {
-              if (c.lastName && c.firstName) {
-                return `${c.lastName}, ${c.firstName.charAt(0)}.`;
-              } else if (c.lastName) {
-                return c.lastName;
-              } else if (c.name) {
-                return c.name;
-              } else {
-                return '';
-              }
-            })
-            .filter((name: string) => name);
-
-          // Fallback for authors
-          if (enriched.authors.length === 0) {
-            try {
-              const firstCreator = item.getCreator(0);
-              if (firstCreator && firstCreator.lastName) {
-                const name = firstCreator.firstName
-                  ? `${firstCreator.lastName}, ${firstCreator.firstName.charAt(0)}.`
-                  : firstCreator.lastName;
-                enriched.authors = [name];
-              }
-            } catch (e) {
-              this.logger.debug(`No creators for item ${localId}`);
-            }
-          }
-
-          this.logger.debug(`Item ${localId} authors: ${enriched.authors.join(', ')}`);
-          this.enrichedData.set(localId, enriched);
-
-          // Also update the result object
-          result.authors = enriched.authors;
-          result.year = enriched.year;
-        }
-      } catch (e) {
-        this.logger.warn(`Failed to get metadata for item ${localId}:`, e);
-      }
-    }
-
-    // Re-render table with enriched data
-    await this.resultsTable?.render();
   }
 
   /**
@@ -377,7 +272,7 @@ class SimilarDocumentsDialog {
       const zp = Z.getActiveZoteroPane();
       if (zp && zp.selectItem) {
         zp.selectItem(localId);
-        this.logger.info(`Opened item: ${result.title}`);
+        this.logger.info(`Opened item: ${result.itemId}`);
         
         // Close dialog after opening
         this.close();
@@ -458,7 +353,6 @@ class SimilarDocumentsDialog {
     this.resultsTable?.destroy();
     this.resultsTable = null;
     this.results = [];
-    this.enrichedData.clear();
     this.sourceItemId = null;
     this.sourceTitle = null;
     this.logger.debug('Dialog cleaned up');
@@ -482,8 +376,8 @@ async function init() {
   } catch (error: any) {
     const message = error?.message || error?.toString() || 'Unknown error';
     const stack = error?.stack || '';
-    Zotero.debug(`[ZotSeek] Failed to initialize similar documents dialog: ${message}`);
-    if (stack) Zotero.debug(`[ZotSeek] Stack: ${stack}`);
+    nativeLog.debug(`Failed to initialize similar documents dialog: ${message}`);
+    if (stack) nativeLog.debug(`Stack: ${stack}`);
   }
 }
 

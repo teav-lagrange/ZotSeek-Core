@@ -5,13 +5,13 @@
  * Runs in a ChromeWorker thread with privileged access.
  */
 
-declare const self: any;
+import { MAX_EMBEDDING_CHARS as MAX_CHARS } from '../utils/embedding-limits';
+
 declare const postMessage: (data: any) => void;
 declare const addEventListener: (type: string, handler: (event: any) => void) => void;
 
 // Set up globals that Transformers.js expects
-(globalThis as any).self = globalThis;
-(globalThis as any).window = globalThis;
+if (typeof window === 'undefined') (globalThis as any).window = globalThis;
 if (typeof navigator === 'undefined') {
   (globalThis as any).navigator = {
     userAgent: 'Zotero ChromeWorker',
@@ -29,7 +29,9 @@ let useWebGPU = false; // Will be set after actual GPU adapter check
 import { pipeline, env } from '@huggingface/transformers';
 
 // CRITICAL: Configure wasmPaths BEFORE any pipeline initialization
-env.backends.onnx.wasm.wasmPaths = 'chrome://zotseek/content/wasm/';
+const wasm = env.backends.onnx.wasm;
+if (!wasm) throw new Error('The bundled ONNX Runtime has no WebAssembly backend');
+wasm.wasmPaths = 'chrome://zotseek/content/wasm/';
 
 // Configure for local/bundled operation
 env.allowRemoteModels = false;
@@ -40,8 +42,8 @@ env.useBrowserCache = false;
 (env as any).useCache = false;
 
 // Use multiple threads for faster embedding
-// ChromeWorker supports SharedArrayBuffer in Zotero 8+'s privileged context (Firefox 140+)
-env.backends.onnx.wasm.numThreads = navigator.hardwareConcurrency || 4;
+// ChromeWorker supports SharedArrayBuffer in Zotero's privileged context
+wasm.numThreads = navigator.hardwareConcurrency || 4;
 
 // Log configuration
 postMessage({
@@ -49,9 +51,9 @@ postMessage({
   level: 'info',
   message: 'Transformers.js v3 environment configured',
   data: {
-    wasmPaths: env.backends.onnx.wasm.wasmPaths,
+    wasmPaths: wasm.wasmPaths,
     webGPUDetected: hasWebGPU,
-    numThreads: env.backends.onnx.wasm.numThreads,
+    numThreads: wasm.numThreads,
   }
 });
 
@@ -81,13 +83,6 @@ const MODEL_OPTIONS = {
   dtype: 'q8' as const,
   local_files_only: true,  // Only use local bundled files
 };
-
-// PERFORMANCE OPTIMIZATION: Smaller chunks = much faster embedding
-// Embedding time scales ~O(n²) with sequence length due to attention
-// - 24000 chars (~8000 tokens): ~45 seconds (too slow!)
-// - 8000 chars (~2000 tokens): ~3-5 seconds (acceptable)
-// The chunker now creates smaller chunks, this is a safety limit.
-const MAX_CHARS = 8000;
 
 /**
  * Check if WebGPU is actually available and working
@@ -276,7 +271,11 @@ async function generateEmbedding(jobId: string, text: string, kind: 'query' | 'd
   try {
     const startTime = Date.now();
 
-    // Truncate if needed (should be rare with 8K context)
+    // A stored passage must correspond to the entire input that produced
+    // its vector. Only search queries may be shortened at this boundary.
+    if (kind === 'doc' && text.length > MAX_CHARS) {
+      throw new Error(`Document passage exceeds the ${MAX_CHARS} character limit`);
+    }
     let processedText = text.length > MAX_CHARS ? text.substring(0, MAX_CHARS) : text;
 
     // Add instruction prefix based on whether this is a query or document

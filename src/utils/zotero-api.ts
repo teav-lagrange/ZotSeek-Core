@@ -5,7 +5,8 @@
  * Reference: https://windingwind.github.io/doc-for-zotero-plugin-dev/main/item-operations.html
  */
 
-import { TextSourceType } from '../core/vector-store-sqlite';
+import type { TextSourceType } from '../core/text-source-type';
+import { waitForLibraryItems } from './library-items';
 import { itemDate, itemTitle } from './item-metadata';
 
 declare const Zotero: any;
@@ -54,12 +55,8 @@ export interface ZoteroCollection {
   getChildItems(includeDeleted?: boolean): ZoteroItem[];
 }
 
-// Helper to log with Zotero.debug
-function debug(msg: string): void {
-  if (typeof Zotero !== 'undefined' && Zotero.debug) {
-    Zotero.debug(`[ZoteroAPI] ${msg}`);
-  }
-}
+import { Logger } from './logger';
+const logger = new Logger('ZoteroAPI');
 
 /**
  * Wrapper for Zotero API access
@@ -74,7 +71,7 @@ export class ZoteroAPI {
       if (!pane) return [];
       return pane.getSelectedItems() || [];
     } catch (error) {
-      debug(`Failed to get selected items: ${error}`);
+      logger.debug(`Failed to get selected items: ${error}`);
       return [];
     }
   }
@@ -87,6 +84,7 @@ export class ZoteroAPI {
     try {
       const s = new Zotero.Search();
       s.libraryID = libraryId || Zotero.Libraries.userLibraryID;
+      await waitForLibraryItems([s.libraryID]);
       s.addCondition('collectionID', 'is', collectionId);
       s.addCondition('recursive', 'true');  // Include subcollections
       s.addCondition('itemType', 'isNot', 'attachment');
@@ -101,8 +99,8 @@ export class ZoteroAPI {
       const itemIDs = await s.search();
       return Zotero.Items.getAsync(itemIDs);
     } catch (error) {
-      debug(`Failed to get collection items: ${error}`);
-      return [];
+      logger.debug(`Failed to get collection items: ${error}`);
+      throw error;
     }
   }
 
@@ -113,6 +111,7 @@ export class ZoteroAPI {
     try {
       const s = new Zotero.Search();
       s.libraryID = libraryId || Zotero.Libraries.userLibraryID;
+      await waitForLibraryItems([s.libraryID]);
       s.addCondition('itemType', 'isNot', 'attachment');
       s.addCondition('itemType', 'isNot', 'note');
 
@@ -125,8 +124,8 @@ export class ZoteroAPI {
       const itemIDs = await s.search();
       return Zotero.Items.getAsync(itemIDs);
     } catch (error) {
-      debug(`Failed to get library items: ${error}`);
-      return [];
+      logger.debug(`Failed to get library items: ${error}`);
+      throw error;
     }
   }
 
@@ -145,8 +144,8 @@ export class ZoteroAPI {
           groupID: lib.groupID,
         }));
     } catch (error) {
-      debug(`Failed to get all libraries: ${error}`);
-      return [];
+      logger.debug(`Failed to get all libraries: ${error}`);
+      throw error;
     }
   }
 
@@ -157,13 +156,10 @@ export class ZoteroAPI {
     const libraries = this.getAllLibraries();
     const allItems: ZoteroItem[] = [];
     for (const lib of libraries) {
-      try {
-        const items = await this.getLibraryItems(lib.libraryID);
-        debug(`Got ${items.length} items from library ${lib.name} (${lib.libraryType})`);
-        allItems.push(...items);
-      } catch (error) {
-        debug(`Failed to get items for library ${lib.name}: ${error}`);
-      }
+      // Abort an incomplete scope before a rebuild can clear the index.
+      const items = await this.getLibraryItems(lib.libraryID);
+      logger.debug(`Got ${items.length} items from library ${lib.libraryID} (${lib.libraryType})`);
+      allItems.push(...items);
     }
     return allItems;
   }
@@ -175,7 +171,7 @@ export class ZoteroAPI {
     try {
       return Zotero.Items.get(itemId);
     } catch (error) {
-      debug(`Failed to get item ${itemId}: ${error}`);
+      logger.debug(`Failed to get item ${itemId}: ${error}`);
       return null;
     }
   }
@@ -187,7 +183,7 @@ export class ZoteroAPI {
     try {
       return Zotero.Items.getAsync(itemIds);
     } catch (error) {
-      debug(`Failed to get items: ${error}`);
+      logger.debug(`Failed to get items: ${error}`);
       return [];
     }
   }
@@ -218,7 +214,7 @@ export class ZoteroAPI {
 
       return fulltext.join('\n\n') || null;
     } catch (error) {
-      debug(`Failed to get full text for item ${itemId}: ${error}`);
+      logger.debug(`Failed to get full text for item ${itemId}: ${error}`);
       return null;
     }
   }
@@ -245,7 +241,7 @@ export class ZoteroAPI {
         const totalPages = pageInfo.total;
         const pages: Array<{ pageNumber: number; text: string }> = [];
 
-        debug(`Extracting ${totalPages} pages for item ${itemId}`);
+        logger.debug(`Extracting ${totalPages} pages for item ${itemId}`);
 
         // Extract text page by page
         // Note: PDFWorker uses \n for paragraph breaks and \f for page breaks
@@ -259,20 +255,20 @@ export class ZoteroAPI {
               });
             }
           } catch (pageError) {
-            debug(`Error extracting page ${pageIndex + 1}: ${pageError}`);
+            logger.debug(`Error extracting page ${pageIndex + 1}: ${pageError}`);
             // Continue with other pages
           }
         }
 
         if (pages.length > 0) {
-          debug(`Extracted ${pages.length} pages for item ${itemId}`);
+          logger.debug(`Extracted ${pages.length} pages for item ${itemId}`);
           return pages;
         }
       }
 
       return null;
     } catch (error) {
-      debug(`Failed to get page-by-page text for item ${itemId}: ${error}`);
+      logger.debug(`Failed to get page-by-page text for item ${itemId}: ${error}`);
       return null;
     }
   }
@@ -318,7 +314,7 @@ export class ZoteroAPI {
     await itemA.saveTx();
     itemB.addRelatedItem(itemA);
     await itemB.saveTx();
-    debug(`Set items ${itemA.id} and ${itemB.id} as related`);
+    logger.debug(`Set items ${itemA.id} and ${itemB.id} as related`);
   }
 
   /**
@@ -358,7 +354,7 @@ export class ZoteroAPI {
         await pane.selectItem(itemId);
       }
     } catch (error) {
-      debug(`Failed to select item ${itemId}: ${error}`);
+      logger.debug(`Failed to select item ${itemId}: ${error}`);
     }
   }
 
@@ -372,7 +368,7 @@ export class ZoteroAPI {
         await pane.selectItems(itemIds);
       }
     } catch (error) {
-      debug(`Failed to select items: ${error}`);
+      logger.debug(`Failed to select items: ${error}`);
     }
   }
 
@@ -392,14 +388,14 @@ export class ZoteroAPI {
           // Use Zotero's Fulltext API to get page count
           const pages = await Zotero.Fulltext.getPages(id);
           if (pages && pages.total > 0) {
-            debug(`Item ${itemId}: ${pages.total} pages (${pages.indexedPages} indexed)`);
+            logger.debug(`Item ${itemId}: ${pages.total} pages (${pages.indexedPages} indexed)`);
             return pages.total;
           }
         }
       }
       return null;
     } catch (error) {
-      debug(`Failed to get page count for item ${itemId}: ${error}`);
+      logger.debug(`Failed to get page count for item ${itemId}: ${error}`);
       return null;
     }
   }
@@ -435,7 +431,7 @@ export class ZoteroAPI {
           .trim()
           .substring(0, 100); // Use first 100 chars for matching
 
-        debug(`Searching for snippet in ${totalPages} pages: "${normalizedSnippet.substring(0, 50)}..."`);
+        logger.debug(`Searching for snippet in ${totalPages} pages: "${normalizedSnippet.substring(0, 50)}..."`);
 
         // Search each page using PDFWorker with specific page indices
         for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
@@ -449,21 +445,21 @@ export class ZoteroAPI {
                 .replace(/\s+/g, ' ');
 
               if (normalizedPageText.includes(normalizedSnippet)) {
-                debug(`Found snippet on page ${pageIndex + 1}`);
+                logger.debug(`Found snippet on page ${pageIndex + 1}`);
                 return pageIndex + 1; // Return 1-based page number
               }
             }
           } catch (pageError) {
-            debug(`Error extracting page ${pageIndex}: ${pageError}`);
+            logger.debug(`Error extracting page ${pageIndex}: ${pageError}`);
           }
         }
 
-        debug(`Snippet not found in any page`);
+        logger.debug(`Snippet not found in any page`);
         return null;
       }
       return null;
     } catch (error) {
-      debug(`Failed to find exact page for item ${itemId}: ${error}`);
+      logger.debug(`Failed to find exact page for item ${itemId}: ${error}`);
       return null;
     }
   }
@@ -481,7 +477,7 @@ export class ZoteroAPI {
 
       await Zotero.Reader.open(attachment.id);
     } catch (error) {
-      debug(`Failed to open PDF for item ${itemId}: ${error}`);
+      logger.debug(`Failed to open PDF for item ${itemId}: ${error}`);
     }
   }
 
@@ -501,10 +497,10 @@ export class ZoteroAPI {
       // Convert 1-based page to 0-based pageIndex
       const location = { pageIndex: pageNumber - 1 };
 
-      debug(`Opening PDF for item ${itemId} to page ${pageNumber}`);
+      logger.debug(`Opening PDF for item ${itemId} to page ${pageNumber}`);
       await Zotero.Reader.open(attachment.id, location);
     } catch (error) {
-      debug(`Failed to open PDF to page for item ${itemId}: ${error}`);
+      logger.debug(`Failed to open PDF to page for item ${itemId}: ${error}`);
     }
   }
 

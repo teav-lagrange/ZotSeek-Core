@@ -6,10 +6,12 @@
  * the repair on just those items and checks it put them back. Every damage is
  * one the repair itself undoes, and a final pass re-runs it as a safety net.
  *
- * runIndexRepair lives in index.ts (it needs the embedding helpers there), so
- * it is reached through Zotero.ZotSeek._runIndexRepair rather than imported.
+ * The same writer lock protects repair commands and test scenarios.
  */
 
+import { maybeOfferRepair as offer, invalidateItems } from '../../index';
+import { runIndexRepair, type RepairContext } from '../../core/index-repair';
+import { indexingEngine } from '../../core/indexing-engine';
 import { selfTest, scenario, assertEq, assertTrue, Scenario } from '../self-test';
 import { getActiveModelId } from '../../core/model-registry';
 import { textExtractor } from '../../core/text-extractor';
@@ -78,8 +80,6 @@ const OFFERED_PREF = 'zotseek.repair.offered';
  */
 async function offerScenario(modelId: string): Promise<Scenario> {
   return scenario('the repair is offered once per model', async () => {
-    const offer = Zotero.ZotSeek?._maybeOfferRepair;
-    assertTrue(typeof offer === 'function', 'Zotero.ZotSeek._maybeOfferRepair is not a function');
     const saved = [DONE_PREF, OFFERED_PREF].map((k) => Zotero.Prefs.get(k, true));
     const reset = () => { for (const k of [DONE_PREF, OFFERED_PREF]) Zotero.Prefs.clear(k, true); };
     const read = (k: string) => JSON.parse(Zotero.Prefs.get(k, true) || '{}');
@@ -105,7 +105,7 @@ async function offerScenario(modelId: string): Promise<Scenario> {
       indexing = false;
 
       reset();
-      const emptyStore = { countIndexedItems: async () => 0 };
+      const emptyStore = { countIndexedItems: async () => 0, countIndexedItemsWithDocumentText: async () => 0 };
       assertEq(await offer(plugin, emptyStore, () => true), 'marked-done', 'an empty model is not asked');
       assertEq(read(DONE_PREF)[modelId], 1, 'and is marked done');
     } finally {
@@ -119,15 +119,9 @@ async function offerScenario(modelId: string): Promise<Scenario> {
 
 selfTest.register('task-53-repair', async () => {
   const modelId = getActiveModelId();
-  const run = Zotero.ZotSeek?._runIndexRepair;
-  if (typeof run !== 'function') {
-    // Fail without touching any data.
-    return [await scenario('runIndexRepair is exposed', async () => {
-      throw new Error('Zotero.ZotSeek._runIndexRepair is not a function');
-    })];
-  }
-  const repair = (items: any[], model = modelId) =>
-    run({ store: vectorStoreSQLite, logger: { info() {}, warn() {}, debug() {} }, modelId: model, items });
+  const run = (ctx: RepairContext) => indexingEngine.run(() => runIndexRepair(ctx, invalidateItems));
+  const repair = (items: any[], model = modelId, filesPresent?: () => Promise<boolean[]>) =>
+    run({ store: vectorStoreSQLite, logger: { info() {}, warn() {}, debug() {} }, modelId: model, items, filesPresent });
 
   const pool = await findUntouched(modelId, 60);
   const full = pool.find((c) => c.full && c.distinct && c.count >= 5 && c.notes === 0);
@@ -202,23 +196,18 @@ selfTest.register('task-53-repair', async () => {
     results.push(await scenario('a Full Document item whose file is not on this computer is kept as is', async () => {
       assertTrue(!!offline, 'needs an untouched full-mode item with 3+ chunks and no notes');
       // A linked PDF on a disconnected drive: the file is gone, Zotero's
-      // full-text cache is not. Simulated on the cached attachment objects.
+      // full-text cache is not. Supply only the availability result.
       const atts = (offline!.item.getAttachments() as number[]).map((id) => Zotero.Items.get(id))
         .filter((a: any) => a && (a.isPDFAttachment() || a.isSnapshotAttachment()));
       assertTrue(atts.length > 0, 'needs a PDF or snapshot attachment');
-      try {
-        for (const a of atts) a.fileExists = async () => false;
-        await Zotero.DB.queryAsync(
-          `DELETE FROM ${DB}.chunks WHERE item_pk = ? AND model_id = ?
-             AND chunk_index = (SELECT MAX(chunk_index) FROM ${DB}.chunks WHERE item_pk = ? AND model_id = ?)`,
-          [offline!.pk, modelId, offline!.pk, modelId]);
-        const { summary } = await repair([offline!.item]);
-        assertEq(summary.keptUnreachable, 1, 'kept as unreachable');
-        assertEq(summary.repaired, 0, 'not rewritten from the cache');
-        assertEq(await chunkCount(offline!.pk, modelId), offline!.count - 1, 'chunks untouched');
-      } finally {
-        for (const a of atts) delete a.fileExists;
-      }
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${DB}.chunks WHERE item_pk = ? AND model_id = ?
+           AND chunk_index = (SELECT MAX(chunk_index) FROM ${DB}.chunks WHERE item_pk = ? AND model_id = ?)`,
+        [offline!.pk, modelId, offline!.pk, modelId]);
+      const { summary } = await repair([offline!.item], modelId, async () => atts.map(() => false));
+      assertEq(summary.keptUnreachable, 1, 'kept as unreachable');
+      assertEq(summary.repaired, 0, 'not rewritten from the cache');
+      assertEq(await chunkCount(offline!.pk, modelId), offline!.count - 1, 'chunks untouched');
     }));
 
     results.push(await scenario('an auto-index batch that arrives during a run is indexed when it ends', async () => {
@@ -229,14 +218,10 @@ selfTest.register('task-53-repair', async () => {
       await Zotero.DB.queryAsync(
         `UPDATE ${DB}.item_models SET content_hash = 'task-53-stale' WHERE item_pk = ? AND model_id = ?`,
         [deferred!.pk, modelId]);
-      plugin.indexing = true;
-      try {
+      await indexingEngine.run(async () => {
         await plugin.indexItemsSilent([deferred!.item]);
-      } finally {
-        plugin.indexing = false;
-      }
-      assertEq(await hash(), 'task-53-stale', 'nothing indexed while the run holds the indexer');
-      await plugin.runRepairWithProgress(modelId, [plain!.item]);
+        assertEq(await hash(), 'task-53-stale', 'nothing indexed while the run holds the indexer');
+      });
       for (let i = 0; i < 60 && (await hash()) === 'task-53-stale'; i++) await Zotero.Promise.delay(500);
       assertTrue((await hash()) !== 'task-53-stale', 'the deferred item was indexed after the run');
     }));

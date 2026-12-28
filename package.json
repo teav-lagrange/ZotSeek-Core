@@ -1,13 +1,13 @@
 {
   "name": "zotseek",
-  "version": "1.23.1",
-  "description": "ZotSeek - Semantic Search for Zotero using local AI embeddings",
-  "author": "José Fernandes",
+  "version": "2.1.0-alpha-1",
+  "description": "Search your Zotero library by meaning and discover related papers. Connect AI agents through the built-in REST API and MCP server.",
+  "author": "Lagrange (by TEAV Inc.), José Fernandes (original author of ZotSeek)",
   "license": "MIT",
   "scripts": {
     "build": "node scripts/build.js",
     "build:dev": "node scripts/build.js --dev",
-    "typecheck": "node scripts/typecheck.js",
+    "typecheck": "tsc --noEmit --project tsconfig.test.json",
     "test": "node scripts/test.js",
     "check:versions": "node scripts/check-versions.js",
     "watch": "node scripts/build.js --watch",
@@ -15,18 +15,19 @@
     "dev:status": "node scripts/dev-install.js --status",
     "start": "npm run build && npm run start:zotero",
     "start:zotero": "open -a Zotero --args -purgecaches -ZoteroDebugText -jsconsole",
+    "package:xpi": "node scripts/package-xpi.js",
     "release": "node scripts/release.js"
   },
   "devDependencies": {
     "@types/node": "^20.10.0",
-    "archiver": "^7.0.1",
     "bumpp": "^10.4.0",
-    "esbuild": "^0.19.8",
-    "typescript": "^5.3.2"
+    "esbuild": "0.28.2",
+    "typescript": "^5.3.2",
+    "yazl": "3.3.1"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",
-    "zotero-plugin-toolkit": "^5.1.0-beta.13"
+    "zotero-plugin-toolkit": "7.0.0"
   },
   "engines": {
     "node": ">=18.0.0"

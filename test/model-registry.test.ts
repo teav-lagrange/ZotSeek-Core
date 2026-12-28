@@ -154,7 +154,43 @@ describe('server-backed models', () => {
     assert.deepEqual(getServerModelEntries(), []);
   });
 
-  test('adding the same id twice replaces rather than duplicates', () => {
+  test('different names sharing a slug retain independent IDs in either registration order', () => {
+    for (const names of [['fixture/model', 'fixture-model'], ['fixture-model', 'fixture/model']]) {
+      const z = installZoteroStub();
+      const save = (name: string, label = name) => addServerModel({
+        ...entry, id: sanitizeServerModelId(name), serverModelName: name, label,
+      });
+      save(names[0]);
+      const firstId = 'server:fixture-model';
+      setActiveModelId(firstId);
+      save('fixture-model-2');
+      save(names[1]);
+      const secondId = getServerModelEntries()[2].id;
+      assert.equal(secondId, 'server:fixture-model-3');
+      assert.equal(getActiveModel().serverModelName, names[0]);
+      assert.equal(getModel('server:fixture-model-2')?.serverModelName, 'fixture-model-2');
+      assert.equal(getModel(secondId)?.serverModelName, names[1]);
+      save(names[1], 'Updated');
+      assert.equal(getServerModelEntries().length, 3);
+      assert.equal(getModel(secondId)?.label, 'Updated');
+      removeServerModel(firstId);
+      save(names[1]);
+      assert.equal(getServerModelEntries().length, 2);
+      assert.equal(getModel(secondId)?.serverModelName, names[1]);
+      assert.equal(z.prefs.get('zotseek.embeddingModel'), firstId);
+    }
+  });
+
+  test('reconfiguring credentials retains a legacy ID while other endpoints and dimensions are isolated', () => {
+    addServerModel({ ...entry, id: 'server:legacy' });
+    addServerModel({ ...entry, apiKey: 'rotated' });
+    addServerModel({ ...entry, baseUrl: 'http://127.0.0.1:2345' });
+    addServerModel({ ...entry, dimensions: 1024 });
+    assert.equal(getModel('server:legacy')?.apiKey, 'rotated');
+    assert.deepEqual(getServerModelEntries().map(model => model.id), ['server:legacy','server:test','server:test-2']);
+  });
+
+  test('adding the same registration twice updates its label', () => {
     addServerModel(entry as any);
     addServerModel({ ...entry, label: 'Renamed' } as any);
     const all = getServerModelEntries();
