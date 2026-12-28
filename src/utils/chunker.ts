@@ -85,7 +85,7 @@ const SECTION_PATTERNS = {
 };
 
 /**
- * Split text into sentences, each ending in one or more of `.`, `!` or `?`.
+ * Split after runs of `.`, `!` or `?` and keep any final unterminated text.
  *
  * This replaces `text.match(/[^.!?]+[.!?]+/g) || [text]`, which backtracks
  * quadratically on text with no terminators in it and, past roughly 50,000
@@ -427,8 +427,8 @@ function truncateToTokens(text: string, maxTokens: number): string {
 }
 
 /**
- * Split a large text into multiple chunks at paragraph boundaries
- * Returns array of chunks, each within maxTokens limit
+ * Split at paragraph and sentence boundaries. maxTokens is a target because
+ * an indivisible sentence can exceed the remaining token budget.
  *
  * @param sourceStartOffset - Character offset where this text starts in full source (for location)
  * @param paragraphStartIndex - Starting paragraph index (for location tracking)

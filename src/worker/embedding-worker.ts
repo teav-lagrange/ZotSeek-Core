@@ -81,7 +81,7 @@ const MODEL_OPTIONS = {
   // it and defaults to fp32 (onnx/model.onnx), a file we do not ship -- so
   // the dtype must be explicit or GPU loading always fails.
   dtype: 'q8' as const,
-  local_files_only: true,  // Only use local bundled files
+  local_files_only: true,  // Load bundled or previously downloaded files without network access
 };
 
 /**
@@ -132,7 +132,7 @@ async function checkWebGPUAvailability(): Promise<boolean> {
 
 /**
  * Initialize the embedding pipeline
- * Tries WebGPU first for GPU acceleration, falls back to WASM (CPU)
+ * Uses WASM by default. When enabled, WebGPU is tried first with WASM fallback.
  */
 async function initPipeline(): Promise<void> {
   if (embeddingPipeline || isLoading) return;
@@ -300,7 +300,7 @@ async function generateEmbedding(jobId: string, text: string, kind: 'query' | 'd
       normalize: CURRENT.normalize,
     });
 
-    const embedding = Array.from(output.data as Float32Array);  // 768 dimensions
+    const embedding = Array.from(output.data as Float32Array);  // Output dimensions depend on the active model.
     if (typeof output.dispose === 'function') output.dispose();  // pitfall #9: free WASM tensor
     const processingTimeMs = Date.now() - startTime;
 

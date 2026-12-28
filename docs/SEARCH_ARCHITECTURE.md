@@ -39,10 +39,10 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
     - [Switching Models](#switching-models)
     - [Server-Backed Embeddings](#server-backed-embeddings)
 10. [Database Schema](#database-schema)
-    - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
-    - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
-    - [Note Identity (Schema v10)](#note-identity-schema-v10)
-    - [PDF Sources (Schema v33)](#pdf-sources-schema-v33)
+    - [Stable Identity](#stable-identity)
+    - [Per-Model Embeddings](#per-model-embeddings)
+    - [Note Identity](#note-identity)
+    - [PDF Sources](#pdf-sources)
 11. [Query Analysis](#query-analysis)
     - [Resolving Keyword Matches to Papers](#resolving-keyword-matches-to-papers)
     - [Keyword Scoring](#keyword-scoring)
@@ -1369,9 +1369,9 @@ ZotSeek stores embeddings in a separate SQLite database (`zotseek-core.sqlite`) 
 - **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and optional source keys (`note_key` or `attachment_key`).
 - **`item_models`** — one row per (item, model), holding that pairing's indexing status: timestamp, content hash, and truncation/coverage fields (`was_truncated`, `pages_indexed`, `pages_total`).
 
-The indexing status lives on `item_models` rather than `items` because it is inherently per-model; see [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9) below.
+See [Per-Model Embeddings](#per-model-embeddings) for the status fields used by each model.
 
-### Stable Identity (Schema v8)
+### Stable Identity
 
 ZotSeek identifies indexed items using a stable `(library_key, item_key)` pair, decoupled from Zotero's mutable local IDs:
 
@@ -1381,28 +1381,23 @@ ZotSeek identifies indexed items using a stable `(library_key, item_key)` pair, 
 Both identifiers are stable across all machines syncing the same library, and survive Zotero reinstalls, profile rebuilds, and database moves. The `items` table uses an internal autoincrement `item_pk` as the primary key referenced by `chunks`. Local `Zotero.Item.id` values are resolved at runtime via `identity-resolver.ts` and never stored.
 
 
-### Per-Model Embeddings (Schema v9)
+### Per-Model Embeddings
 
-Schema v9 extends the database to hold embeddings from multiple models simultaneously:
+The v33 index holds embeddings from multiple models simultaneously.
 
-**`chunks` table** — primary key promoted to `(item_pk, chunk_index, model_id)`. A given paragraph can now have one row per model, each with its own embedding vector. The search engine filters by the active `model_id` before computing cosine similarity, so results are always within a single model's embedding space.
+**`chunks` table** — primary key `(item_pk, chunk_index, model_id)`. A given paragraph can have one row per model, each with its own embedding vector. The search engine filters by the active `model_id` before computing cosine similarity, so results are always within a single model's embedding space.
 
 **`item_models` table** — records per-(item, model) indexing status:
 - `item_pk` (FK to `items`), `model_id` (composite PK together)
 - `indexed_at`, `content_hash`, `was_truncated`, `pages_indexed`, `pages_total`
 
-The per-item status columns (`was_truncated`, `pages_indexed`, `pages_total`) that were on the `items` table in v7/v8 are now on `item_models` because they are inherently per-(item, model): a paper may be fully indexed under one model but truncated under another if the chunk count varies. The `items` table loses these columns; queries check `item_models` for the active model.
+A paper may be fully indexed under one model and truncated under another. Read its status for the active model.
 
+### Note Identity
 
-### Note Identity (Schema v10)
+`chunks.note_key` holds the stable Zotero key of the child note that supplied a note passage. It is `NULL` for other sources. At click time the plugin resolves the key in the parent item's library. Local IDs can differ between machines.
 
-Schema v10 adds a single nullable column, `chunks.note_key`, holding the stable 8-char Zotero key of the child note a `note` chunk was cut from. It is `NULL` for every other chunk.
-
-The **key** is stored rather than the note's local `Zotero.Item.id`, for the same reason v8 moved items off local IDs: local IDs differ between machines, and keeping them out of `zotseek-core.sqlite` is what lets the file be copied between installs. The key is resolved to a local ID at click time, via the parent item's library (a child note always lives in its parent's library).
-
-An existing column was deliberately not reused. `bbox` is TEXT and unused for note chunks, but it is documented as PDF bounding-box coordinates, and overloading it would mislead the next reader.
-
-### PDF Sources (Schema v33)
+### PDF Sources
 
 `chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
 Full Document extraction uses the first PDF with readable page text. Empty pages

@@ -13,7 +13,6 @@ declare const Services: any;
 import { getVectorStore, IVectorStore } from './core/storage-factory';
 import { embeddingPipeline } from './core/embedding-pipeline';
 import { searchService } from './core/search-service';
-import type { SearchResult } from './core/search-engine';
 import { indexingEngine, PENDING_INDEX_SCOPE } from './core/indexing-engine';
 import { hasExcludeTag } from './core/index-settings';
 import { runIndexRepair } from './core/index-repair';
@@ -936,40 +935,6 @@ class ZotSeekPlugin {
       this.logger.error(`Find similar failed: ${error}`);
       this.showAlert(getString('search-failed', { error: String(error) }));
     }
-  }
-
-  /**
-   * Display search results in a dialog
-   */
-  private showSearchResults(queryTitle: string, results: SearchResult[]): void {
-    const Z = getZotero();
-    const win = Z?.getMainWindow();
-    if (!win) return;
-
-    const resultText = results.map((r, i) =>
-      `${i + 1}. [${Math.round(r.similarity * 100)}%] ${r.title}`
-    ).join('\n');
-
-    win.alert(
-      `Similar to: "${queryTitle}"\n\n` +
-      `Found ${results.length} similar papers:\n\n` +
-      resultText +
-      '\n\n(Click on items in the list to navigate)'
-    );
-
-    // Select first result in Zotero (itemId is resolved per-session and may
-    // be missing if the local item was deleted; skip in that case).
-    if (results.length > 0 && results[0].itemId !== undefined) {
-      this.zoteroAPI.selectItem(results[0].itemId);
-    }
-  }
-
-  /**
-   * Show progress (placeholder - will be replaced with proper UI)
-   */
-  private showProgress(message: string, current: number, total: number): void {
-    this.logger.info(`Progress: ${message} (${current}/${total})`);
-    // TODO: Show actual progress bar UI
   }
 
   /**
