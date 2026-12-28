@@ -8,25 +8,14 @@
 import { VirtualizedTableHelper } from 'zotero-plugin-toolkit';
 import type { SearchResult } from '../core/search-engine';
 import type { HybridSearchResult } from '../core/hybrid-search';
+import {
+  type AnySearchResult, type ResultMetadata, compareResults, displayScore,
+  formatLocation, formatSource, resultRow,
+} from './result-rows';
 import { getString } from '../utils/locale';
 import { Logger } from '../utils/logger';
 
 declare const Zotero: any;
-
-function getSourceIndicator(result: HybridSearchResult): string {
-  switch (result.source) {
-    case 'both':
-      return '🔗';  // Found in both searches (high confidence)
-    case 'semantic':
-      return '🧠';  // Found by semantic search only
-    case 'keyword':
-      return '🔤';  // Found by keyword search only
-    default:
-      return '';
-  }
-}
-
-type AnySearchResult = SearchResult | HybridSearchResult;
 
 export interface ResultsTableColumn {
   dataKey: string;
@@ -105,22 +94,11 @@ const DEFAULT_COLUMNS: ResultsTableColumn[] = [
   },
 ];
 
-/**
- * "p. 8, ¶3" for a passage, "p. 8" when the paragraph is unknown, as it is for
- * an annotation (issue #65): defaulting the paragraph to the first claimed a
- * position the result does not have.
- */
-function formatLocation(pageNumber: number, paragraphIndex?: number): string {
-  return paragraphIndex === undefined || paragraphIndex === null
-    ? `p. ${pageNumber}`
-    : `p. ${pageNumber}, ¶${paragraphIndex + 1}`;
-}
-
 export class SearchResultsTable {
   private logger: Logger;
   private tableHelper: InstanceType<typeof VirtualizedTableHelper> | null = null;
   private results: AnySearchResult[] = [];
-  private enrichedResults: Map<number, any> = new Map();
+  private enrichedResults: Map<number, ResultMetadata> = new Map();
   private exactPages: Map<number, number> = new Map();  // itemId -> exact page number
   private options: ResultsTableOptions;
   private container: HTMLElement | null = null;
@@ -262,168 +240,14 @@ export class SearchResultsTable {
   /**
    * Get formatted row data for display
    */
-  private getRowData(index: number): Record<string, any> {
-    const result = this.results[index];
-    if (!result) {
-      // Return empty data for all columns
-      return {
-        indicator: '',
-        similarity: '',
-        title: '',
-        authors: '',
-        year: '',
-        source: '',
-      };
-    }
-
-    const localId = result.itemId;
-    const enriched = localId !== undefined ? this.enrichedResults.get(localId) : undefined;
-
-    // Check if this is a hybrid search result
-    const isHybrid = this.isHybridSearchResult(result);
-
-    // Get the data with fallbacks
-    let authors: string | string[];
-    let year: number | undefined;
-    let title: string;
-
-    if (isHybrid) {
-      // HybridSearchResult already has formatted data
-      const hybridResult = result as HybridSearchResult;
-      authors = hybridResult.creators || '';
-      year = hybridResult.year;
-      title = hybridResult.title || 'Untitled';
-    } else {
-      // SearchResult needs enrichment
-      authors = enriched?.authors || (result as SearchResult).authors || [];
-      year = enriched?.year || (result as SearchResult).year;
-      title = enriched?.title || result.title || 'Untitled';
-    }
-
-    // Mark orphan results (item not present in current Zotero library)
-    if (localId === undefined) {
-      title = `[Not synced] ${title}`;
-    }
-    
-    // Format the data for display
-    const formattedAuthors = this.formatAuthors(authors);
-    const formattedYear = year ? String(year) : '';
-    const formattedSource = this.formatSource(isHybrid ? (result as HybridSearchResult).textSource : (result as SearchResult).textSource);
-    
-    // Format similarity/score
-    let formattedSimilarity: string;
-    if (isHybrid) {
-      const hybridResult = result as HybridSearchResult;
-      if (hybridResult.semanticScore !== null) {
-        // Show semantic similarity score (0-100%)
-        const mainScore = `${Math.round(hybridResult.semanticScore * 100)}%`;
-
-        // If we have per-query scores, show them in a compact format
-        if (hybridResult.queryScores && hybridResult.queryScores.length > 1) {
-          const queryPcts = hybridResult.queryScores.map(s => Math.round(s * 100));
-          formattedSimilarity = `${mainScore} (${queryPcts.join('|')})`;
-        } else {
-          formattedSimilarity = mainScore;
-        }
-      } else if (hybridResult.keywordScore !== null) {
-        // Show keyword relevance score for keyword-only results
-        formattedSimilarity = `${Math.round(hybridResult.keywordScore * 100)}%`;
-      } else {
-        formattedSimilarity = '—';
-      }
-    } else {
-      formattedSimilarity = `${Math.round((result as SearchResult).similarity * 100)}%`;
-    }
-    
-    // Get source indicator for hybrid results
-    const indicator = isHybrid ? getSourceIndicator(result as HybridSearchResult) : '';
-    
-    // Location of the matched chunk, e.g. "p. 8, ¶3" (page 8, paragraph 3, 1-based).
-    // Shown in BOTH granularity modes: in 'section' mode it's the location of the
-    // single best-matching chunk (MaxSim) for that paper, in 'location' mode it's
-    // the location of each individual chunk. Falls back to "—" when no page is
-    // known (e.g. keyword-only matches, or abstract-only indexing).
-    let formattedPage = '—';
-    const pageNumber = isHybrid
-      ? (result as HybridSearchResult).pageNumber
-      : (result as SearchResult).pageNumber;
-    const paragraphIndex = isHybrid
-      ? (result as HybridSearchResult).paragraphIndex
-      : (result as SearchResult).paragraphIndex;
-    if (pageNumber) {
-      formattedPage = formatLocation(pageNumber, paragraphIndex);
-    }
-
-    // Create the row data object with EXACT column dataKey names
-    const rowData: Record<string, any> = {
-      indicator: indicator,
-      similarity: formattedSimilarity,
-      title: title,
-      authors: formattedAuthors,
-      year: formattedYear,
-      page: formattedPage,
-      source: formattedSource,
-    };
-
-    return rowData;
-  }
-  
-  /**
-   * Type guard to check if result is HybridSearchResult
-   */
-  private isHybridSearchResult(result: AnySearchResult): result is HybridSearchResult {
-    return 'rrfScore' in result || 'source' in result;
-  }
-
-
-  /**
-   * Format the text source (now includes section types)
-   */
-  private formatSource(source?: string): string {
-    switch (source) {
-      // Legacy types
-      case 'abstract': return getString('source-abstract');
-      case 'fulltext': return getString('source-fulltext');
-      case 'title_only': return getString('source-title');
-      // Section-specific types (new)
-      case 'summary': return getString('source-abstract');
-      case 'methods': return getString('source-methods');
-      case 'findings': return getString('source-results');
-      case 'content': return getString('source-content');
-      case 'note': return getString('source-note');
-      case 'annotation': return getString('source-annotation');
-      default: return '';
-    }
-  }
-
-  /**
-   * Format authors array to string
-   */
-  private formatAuthors(authors?: string[] | any): string {
-    // Handle if authors is not an array
-    if (!authors) return '';
-    if (!Array.isArray(authors)) {
-      // If it's a string, return it directly
-      if (typeof authors === 'string') return authors;
-      // If it's a number or something else, return empty
-      return '';
-    }
-    
-    if (authors.length === 0) return '';
-    
-    // Filter out empty strings and ensure we have valid author names
-    const validAuthors = authors.filter(a => a && typeof a === 'string' && a.trim());
-    
-    if (validAuthors.length === 0) return '';
-    if (validAuthors.length === 1) return validAuthors[0];
-    if (validAuthors.length === 2) return validAuthors.join(' & ');
-    return `${validAuthors[0]} et al.`;
+  private getRowData(index: number): Record<string, string> {
+    return resultRow(this.results[index], this.enrichedResults);
   }
 
   /**
    * Update the table with new SearchResult results
    */
-  async setResults(results: SearchResult[], enrichedData?: Map<number, any>): Promise<void> {
+  async setResults(results: SearchResult[], enrichedData?: Map<number, ResultMetadata>): Promise<void> {
     this.results = results;
     this.enrichedResults = enrichedData || new Map();
     this.exactPages.clear();  // Clear exact pages when results change
@@ -525,8 +349,8 @@ export class SearchResultsTable {
     const selection = tree.selection;
     if (!selection || selection.count === 0) return null;
     
-    const index = selection.currentIndex;
-    return this.results[index] || null;
+    const index = 'currentIndex' in selection ? selection.currentIndex : undefined;
+    return typeof index === 'number' ? this.results[index] || null : null;
   }
 
   /**
@@ -585,70 +409,7 @@ export class SearchResultsTable {
    * Sort results by column
    */
   async sortBy(column: string, ascending: boolean = true): Promise<void> {
-    const sortFn = (a: AnySearchResult, b: AnySearchResult): number => {
-      let valA: any, valB: any;
-      
-      const isHybridA = this.isHybridSearchResult(a);
-      const isHybridB = this.isHybridSearchResult(b);
-      
-      const enrichedA = a.itemId !== undefined ? this.enrichedResults.get(a.itemId) : undefined;
-      const enrichedB = b.itemId !== undefined ? this.enrichedResults.get(b.itemId) : undefined;
-      
-      switch (column) {
-        case 'similarity':
-          if (isHybridA) {
-            valA = (a as HybridSearchResult).semanticScore ?? (a as HybridSearchResult).rrfScore;
-          } else {
-            valA = (a as SearchResult).similarity;
-          }
-          if (isHybridB) {
-            valB = (b as HybridSearchResult).semanticScore ?? (b as HybridSearchResult).rrfScore;
-          } else {
-            valB = (b as SearchResult).similarity;
-          }
-          break;
-        case 'title':
-          valA = a.title?.toLowerCase() || '';
-          valB = b.title?.toLowerCase() || '';
-          break;
-        case 'year':
-          if (isHybridA) {
-            valA = (a as HybridSearchResult).year || 0;
-          } else {
-            valA = enrichedA?.year || (a as SearchResult).year || 0;
-          }
-          if (isHybridB) {
-            valB = (b as HybridSearchResult).year || 0;
-          } else {
-            valB = enrichedB?.year || (b as SearchResult).year || 0;
-          }
-          break;
-        case 'authors':
-          if (isHybridA) {
-            valA = ((a as HybridSearchResult).creators || '').toLowerCase();
-          } else {
-            valA = this.formatAuthors(enrichedA?.authors || (a as SearchResult).authors).toLowerCase();
-          }
-          if (isHybridB) {
-            valB = ((b as HybridSearchResult).creators || '').toLowerCase();
-          } else {
-            valB = this.formatAuthors(enrichedB?.authors || (b as SearchResult).authors).toLowerCase();
-          }
-          break;
-        case 'source':
-          valA = (isHybridA ? (a as HybridSearchResult).textSource : (a as SearchResult).textSource) || '';
-          valB = (isHybridB ? (b as HybridSearchResult).textSource : (b as SearchResult).textSource) || '';
-          break;
-        default:
-          return 0;
-      }
-      
-      if (valA < valB) return ascending ? -1 : 1;
-      if (valA > valB) return ascending ? 1 : -1;
-      return 0;
-    };
-
-    this.results.sort(sortFn);
+    this.results.sort(compareResults(column, ascending, this.enrichedResults));
     await this.tableHelper?.render();
   }
 
@@ -745,7 +506,8 @@ export class SearchResultsTable {
    * Focus the table for keyboard navigation
    */
   focus(): void {
-    this.tableHelper?.treeInstance?.focus();
+    const tree = this.tableHelper?.treeInstance;
+    if (tree && 'focus' in tree && typeof tree.focus === 'function') tree.focus();
   }
 
   /**
@@ -774,7 +536,7 @@ export class SearchResultsTable {
     if (tree && tree.selection) {
       tree.selection.select(index);
       // ensureRowIsVisible might not be available in all versions
-      if (typeof tree.ensureRowIsVisible === 'function') {
+      if ('ensureRowIsVisible' in tree && typeof tree.ensureRowIsVisible === 'function') {
         tree.ensureRowIsVisible(index);
       }
     }
@@ -888,7 +650,7 @@ export class SearchResultsTable {
    * result has no matched chunk text to show.
    */
   private buildSnippetHtml(result: AnySearchResult): string | null {
-    const chunkText = (result as any).chunkText as string | undefined;
+    const { chunkText, pageNumber, paragraphIndex } = result;
     if (!chunkText || !chunkText.trim()) return null;
 
     const snippet = this.windowSnippet(chunkText, 360);
@@ -896,24 +658,13 @@ export class SearchResultsTable {
 
     // Metadata line: location, section, score
     const meta: string[] = [];
-    const isHybrid = this.isHybridSearchResult(result);
-    const pageNumber = (result as any).pageNumber as number | undefined;
-    const paragraphIndex = (result as any).paragraphIndex as number | undefined;
     if (pageNumber) {
       meta.push(`📍 ${getString('column-location')}: ${formatLocation(pageNumber, paragraphIndex)}`);
     }
-    const sectionLabel = this.formatSource(
-      isHybrid ? (result as HybridSearchResult).textSource : (result as SearchResult).textSource
-    );
+    const sectionLabel = formatSource(result.textSource);
     if (sectionLabel) meta.push(`🏷️ ${sectionLabel}`);
 
-    let score: number | null = null;
-    if (isHybrid) {
-      const h = result as HybridSearchResult;
-      score = h.semanticScore ?? h.keywordScore;
-    } else {
-      score = (result as SearchResult).similarity;
-    }
+    const score = displayScore(result);
     if (score !== null && !Number.isNaN(score)) {
       meta.push(`🎯 ${Math.round(score * 100)}%`);
     }
