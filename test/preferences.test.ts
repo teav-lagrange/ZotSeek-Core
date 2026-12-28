@@ -162,3 +162,17 @@ test('public discovery needs no key and changing credentials invalidates the pro
   assert.match(el('status').textContent, /127.0.0.1/);
   assert.deepEqual(headers, [null,null]);
 });
+
+test('a stopped Zotero HTTP server leaves the rest of the preferences available', () => {
+  const z = installZoteroStub({'zotseek.mcpServer.enabled':true});
+  z.Server = { get port() { throw Error('Server not initialized'); } };
+  const { doc, elements } = pane('mcpserver-info','mcpserver-warning','pref-indexNotes');
+  const index = new IndexPreferences(doc, logger);
+  index.init();
+  index.bind(new PreferenceEvents(), () => {});
+  assert.equal(elements['mcpserver-warning'].style.display, 'block');
+  assert.equal(elements['mcpserver-info'].style.display, 'none');
+  elements['pref-indexNotes'].checked = true;
+  elements['pref-indexNotes'].dispatchEvent(new Event('command'));
+  assert.equal(z.prefs.get('zotseek.indexNotes'),true);
+});

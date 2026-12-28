@@ -1,5 +1,5 @@
 /** Indexing, search and automatic maintenance settings for one pane. */
-import { getZotero } from '../utils/zotero-helper';
+import { getZotero, getZoteroServerPort } from '../utils/zotero-helper';
 import { autoIndexManager } from '../core/auto-index-manager';
 import type { Logger } from '../utils/logger';
 import type { PreferenceEvents } from './preferences-events';
@@ -269,8 +269,7 @@ export class IndexPreferences {
     }
 
     // Check if Zotero's local HTTP server is running
-    const Z = getZotero();
-    const port = (Z as any)?.Server?.port;
+    const port = getZoteroServerPort();
 
     if (port) {
       if (infoDiv) infoDiv.style.display = 'block';

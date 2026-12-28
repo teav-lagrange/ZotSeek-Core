@@ -86,8 +86,12 @@ export interface ItemIndexStatus {
 }
 
 export interface VectorStoreStats {
+  /** Non-orphan identities in this index, including those awaiting reindexing. */
   totalPapers: number;
+  /** Distinct non-orphan items with passages under at least one model. */
   indexedPapers: number;
+  activeModel: string;
+  coverage: { covered: number; total: number };
   totalChunks: number;
   avgChunksPerPaper: number;
   modelId: string;

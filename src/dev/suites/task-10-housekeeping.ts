@@ -53,7 +53,12 @@ selfTest.register('task-10-housekeeping', async () => {
     await scenario('getStats returns correct indexedPapers (excluding orphans)', async () => {
       const expected = await countItemsExcludingOrphans();
       const stats = await vectorStoreSQLite.getStats();
-      assertEq(stats.indexedPapers, expected, 'indexedPapers must exclude orphans');
+      assertEq(stats.totalPapers, expected, 'totalPapers must exclude orphans');
+      const withChunks = await Zotero.DB.valueQueryAsync(
+        `SELECT COUNT(DISTINCT i.item_pk) FROM ${DB}.items i
+         JOIN ${DB}.chunks c ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan'`);
+      assertEq(stats.indexedPapers, Number(withChunks), 'indexedPapers counts items with passages once');
+      assertEq(stats.coverage.total, stats.totalPapers, 'coverage uses the same denominator');
     }),
 
     await scenario('getStats returns correct totalChunks (live only)', async () => {

@@ -6,6 +6,7 @@
  *
  * Module-level functions (pitfall #6); uses the Zotero global directly.
  */
+import { getZoteroServerPort } from '../utils/zotero-helper';
 import { Logger } from '../utils/logger';
 import { ZotSeekMCPEndpoint, MCP_PATH } from './mcp-endpoint';
 import {
@@ -46,7 +47,7 @@ export function registerEndpoints(): void {
   }
   for (const [path, handler] of routes) endpoints[path] = handler;
   registered = true;
-  const port = Zotero.Server?.port;
+  const port = getZoteroServerPort();
   if (port) {
     logger.info(`Local endpoints registered on http://127.0.0.1:${port} (MCP: ${MCP_PATH})`);
   } else {

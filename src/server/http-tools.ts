@@ -7,11 +7,11 @@
  *
  * All operations are read-only adapters over the existing search engines.
  */
+import { getZoteroServerPort } from '../utils/zotero-helper';
 import { searchService } from '../core/search-service';
 import type { SearchResult } from '../core/search-engine';
 import type { HybridSearchResult, SearchMode } from '../core/hybrid-search';
-import { getVectorStore } from '../core/storage-factory';
-import { getActiveModelId } from '../core/model-registry';
+import { getVectorStore, type IVectorStore } from '../core/storage-factory';
 import { identityFromItem } from '../core/identity-resolver';
 import { OPEN_PATH } from './open-endpoint';
 
@@ -153,7 +153,7 @@ async function buildLinks(
   if (libraryKey !== 'user' && !isGroup) return undefined; // orphan/unknown: no stable link
   const prefix = isGroup ? `groups/${libraryKey!.slice('group:'.length)}` : 'library';
   // http launcher base for clients that don't linkify zotero:// URIs
-  const port = Zotero.Server?.port || 23119;
+  const port = getZoteroServerPort() || 23119;
   const openBase = `http://localhost:${port}${OPEN_PATH}`;
   const libParam = isGroup ? `&library=${encodeURIComponent(libraryKey!)}` : '';
   const links: ResultLinks = {
@@ -275,24 +275,17 @@ export async function runFindSimilarTool(args: FindSimilarToolArgs): Promise<{ r
   return { results: await Promise.all(results.map(mapSearchResult)) };
 }
 
-export async function runIndexStatusTool(): Promise<object> {
-  const store = getVectorStore();
-  if (!store.isReady()) {
-    await store.init();
-  }
+export async function runIndexStatusTool(store: Pick<IVectorStore, 'getStats'> = getVectorStore()) {
   const stats = await store.getStats();
-  const activeModel = getActiveModelId();
-  const coverage = await store.getCoverage(activeModel);
   return {
-    // "Will searches return meaningful results?" — the embedding pipeline
-    // lazy-loads on first search, so readiness is about the index itself.
-    ready: stats.indexedPapers > 0,
+    // Partial coverage permits semantic search. A warm pipeline alone does not.
+    ready: stats.coverage.covered > 0,
     modelLoaded: Zotero.ZotSeek?.api?.isReady?.() ?? false,
     indexedPapers: stats.indexedPapers,
     totalChunks: stats.totalChunks,
     modelId: stats.modelId,
-    activeModel,
-    coverage,
+    activeModel: stats.activeModel,
+    coverage: stats.coverage,
     lastIndexed: stats.lastIndexed,
     storageUsedBytes: stats.storageUsedBytes,
   };

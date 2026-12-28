@@ -1304,15 +1304,18 @@ export class VectorStoreSQLite {
       await Zotero.DB.executeTransaction(async () => {
         // Resolve all unique items to item_pks (insert-or-update)
         const pkByIdent = new Map<string, number>();
-        const seen = new Set<string>();
+        const seenModels = new Set<string>();
         for (const e of embeddings) {
           if (!e.libraryKey || !e.itemKey) {
             throw new Error('putBatch: embedding missing libraryKey/itemKey');
           }
           const key = `${e.libraryKey}|${e.itemKey}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const pk = await this.getOrCreateItemPk({
+          // Resolve the identity once, but record coverage for every model
+          // contributing passages to this item in the transaction.
+          const pair = `${key}|${e.modelId}`;
+          if (seenModels.has(pair)) continue;
+          seenModels.add(pair);
+          const pk = pkByIdent.get(key) ?? await this.getOrCreateItemPk({
             libraryKey: e.libraryKey,
             itemKey: e.itemKey,
             title: e.title,
@@ -2247,59 +2250,37 @@ export class VectorStoreSQLite {
     return deleted;
   }
 
-  /**
-   * Get store statistics
-   */
+  /** Read counts and active-model coverage from one SQLite snapshot. Each
+   * identity contributes at most one paper, regardless of models or passages.
+   * Incomplete passages remain in the physical counts but only a committed
+   * item_models row counts towards coverage, as in getCoverage(). */
   async getStats(): Promise<VectorStoreStats> {
     await this.ensureInit();
-
-    this.logger.debug('getStats(): Fetching statistics...');
-
-    // Count total chunks (excluding chunks owned by orphan items so the
-    // user-visible totals match what search actually returns).
-    let chunkCount = 0;
-    try {
-      const countResult = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.chunks c
-        INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
-        WHERE i.library_key != 'orphan'
-      `);
-      chunkCount = Number(countResult) || 0;
-      this.logger.debug(`getStats(): Total chunks = ${chunkCount}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to count chunks: ${e}`);
-    }
-
-    // Count unique items (papers), excluding orphans.
-    let itemCount = 0;
-    try {
-      const itemCountResult = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key != 'orphan'
-      `);
-      itemCount = Number(itemCountResult) || 0;
-      this.logger.debug(`getStats(): Unique items = ${itemCount}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to count items: ${e}`);
-    }
-
-    // Report the currently active model (from preferences), not a stale
-    // items.model_id value which holds the legacy hfPath string.
     const modelId = getActiveModelId();
-    this.logger.debug(`getStats(): Model = ${modelId}`);
-
-    // Get last indexed date among live (non-orphan) items.
+    let totalPapers = 0, indexedPapers = 0, totalChunks = 0, chunksWithLocation = 0, covered = 0;
     let lastIndexed: Date | null = null;
-    try {
-      const lastResult = await Zotero.DB.valueQueryAsync(`
-        SELECT MAX(indexed_at) FROM ${DB_NAME}.items WHERE library_key != 'orphan'
-      `);
-      if (lastResult) {
-        lastIndexed = new Date(String(lastResult));
-      }
-      this.logger.debug(`getStats(): Last indexed = ${lastIndexed}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to get last indexed: ${e}`);
-    }
+    await this.readRows(
+      `SELECT COUNT(*), COUNT(NULLIF(passages, 0)), COALESCE(SUM(passages), 0),
+              COALESCE(SUM(located), 0), COUNT(active_pk),
+              MAX(CASE WHEN passages > 0 THEN indexed_at END)
+         FROM (
+           SELECT i.indexed_at, im.item_pk AS active_pk,
+                  COUNT(c.item_pk) AS passages, COUNT(c.page_number) AS located
+             FROM ${DB_NAME}.items i
+             LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+             LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
+            WHERE i.library_key != 'orphan'
+            GROUP BY i.item_pk
+         )`,
+      [modelId], col => {
+        totalPapers = Number(col(0));
+        indexedPapers = Number(col(1));
+        totalChunks = Number(col(2));
+        chunksWithLocation = Number(col(3));
+        covered = Number(col(4));
+        if (col(5)) lastIndexed = new Date(String(col(5)));
+      },
+    );
 
     // Get actual storage size from file
     let storageUsedBytes = 0;
@@ -2310,44 +2291,16 @@ export class VectorStoreSQLite {
     } catch (e) {
       // Fallback to estimation if file stat fails
       this.logger.warn(`getStats(): Could not stat database file: ${e}`);
-      storageUsedBytes = chunkCount * (768 * 4 + 200);
+      storageUsedBytes = totalChunks * (768 * 4 + 200);
     }
-    const avgChunksPerPaper = itemCount > 0 ? chunkCount / itemCount : 0;
-
-    // Count chunks with location data (v4 feature), excluding orphans so the
-    // coverage percent matches the chunkCount denominator above.
-    let chunksWithLocation = 0;
-    try {
-      const locationResult = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.chunks c
-        INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
-        WHERE c.page_number IS NOT NULL AND i.library_key != 'orphan'
-      `);
-      chunksWithLocation = Number(locationResult) || 0;
-      this.logger.debug(`getStats(): Chunks with location = ${chunksWithLocation}`);
-    } catch (e) {
-      this.logger.error(`getStats(): Failed to count chunks with location: ${e}`);
-    }
-
-    const locationCoveragePercent = chunkCount > 0
-      ? Math.round((chunksWithLocation / chunkCount) * 100)
-      : 0;
-
-    const stats: VectorStoreStats = {
-      totalPapers: 0,
-      indexedPapers: itemCount,
-      totalChunks: chunkCount,
-      avgChunksPerPaper: Math.round(avgChunksPerPaper * 10) / 10,
-      modelId,
-      lastIndexed,
-      storageUsedBytes,
-      // Location coverage (v4)
-      chunksWithLocation,
-      locationCoveragePercent,
+    return {
+      totalPapers, indexedPapers, totalChunks,
+      avgChunksPerPaper: indexedPapers ? Math.round(totalChunks * 10 / indexedPapers) / 10 : 0,
+      modelId, activeModel: modelId,
+      coverage: { covered, total: totalPapers },
+      lastIndexed, storageUsedBytes, chunksWithLocation,
+      locationCoveragePercent: totalChunks ? Math.round(chunksWithLocation * 100 / totalChunks) : 0,
     };
-
-    this.logger.debug(`getStats(): Returning stats: ${JSON.stringify({...stats, lastIndexed: stats.lastIndexed?.toISOString()})}`);
-    return stats;
   }
 
   /**

@@ -24,6 +24,16 @@ test('route collisions are atomic and shutdown leaves foreign routes intact', ()
   assert.deepEqual(endpoints, { [MCP_PATH]: foreign });
 });
 
+test('an inactive HTTP server does not interrupt registration or cleanup', () => {
+  const z = installZoteroStub();
+  const endpoints: Record<string, unknown> = {};
+  z.Server = { Endpoints: endpoints, get port() { throw Error('Server not initialized'); } };
+  registerEndpoints();
+  assert.ok(MCP_PATH in endpoints);
+  unregisterEndpoints();
+  assert.deepEqual(endpoints, {});
+});
+
 // Parse assignments so comments, strings and comparisons do not trigger the guard.
 function violations(file: string, source: string) {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);

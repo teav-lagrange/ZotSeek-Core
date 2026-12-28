@@ -1071,10 +1071,10 @@ class ZotSeekPlugin {
   public api = {
     ...searchService,
     indexItems: (items: any[]) => runBulkIndex(this.indexingContext, items),
-    getStats: () => this.vectorStore?.getStats() ?? Promise.resolve({ totalPapers: 0, indexedPapers: 0, modelId: 'none', lastIndexed: null, storageUsedBytes: 0 }),
+    getStats: async () => (await this.ensureStoreReady()).getStats(),
     compactDatabase: () => this.compactDatabase(),
     getReclaimableBytes: () => this.vectorStore?.getReclaimableBytes?.() ?? Promise.resolve(0),
-    isReady: () => this.initialized && embeddingPipeline.isReady(),
+    isReady: () => this.initialized && embeddingPipeline.isReady() && embeddingPipeline.getModelId() === getActiveModelId(),
     reindexForActiveModel: () => this.reindexForActiveModel(),
   };
 }
