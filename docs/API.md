@@ -2,7 +2,7 @@
 
 ZotSeek exposes a JavaScript API at `Zotero.ZotSeek.api` that other Zotero plugins can use to run local semantic searches against the user's indexed library.
 
-All operations are local — embeddings are generated via Transformers.js (ONNX Runtime, WASM) and stored in a local SQLite file. No network calls are made.
+ZotSeek stores embeddings locally in SQLite. It runs the selected model using the local ONNX runtime or a configured loopback inference server. Keyword search uses Zotero directly.
 
 > Looking for access from *outside* Zotero (CLI scripts, AI agents, MCP clients)? See [MCP.md](MCP.md) for the local MCP server and REST endpoints.
 
@@ -30,11 +30,24 @@ Methods that don't need the embedding pipeline (`findSimilar`, `getStats`, `isRe
 
 ## Methods
 
+### `searchQueries(queries, options?)`
+
+Use the same search modes and preferences as the ZotSeek window. This example returns up to 100 papers matching either input.
+
+```js
+const { results } = await Zotero.ZotSeek.api.searchQueries(
+  ["soil erosion", "river banks"],
+  { mode: "hybrid", operator: "or", minSimilarity: 0.05, finalTopK: 100 }
+);
+```
+
+Choose `semantic`, `keyword` or `hybrid` mode. Set `libraryId` or `collectionId` to restrict the search. Collections include their descendants. With one input, `returnAllChunks: true` lists individual passages. Multiple inputs produce one row per item, with `combinedScore` and `queryScores`. See [combination rules](SEARCH_ARCHITECTURE.md#andor-combination).
+
+Search failures reject the promise. A successful search with no hits returns empty `results` and `raw` arrays. Keyword mode works without an inference server.
+
 ### `search(query, options?)`
 
-Run a semantic search against the indexed library. Auto-initializes the embedding pipeline on first call.
-
-This API is semantic only: it ranks by embedding similarity and has no keyword leg, so a rare literal string such as a conference acronym is not what it is good at. For hybrid search, which combines semantic and keyword matching the way the search window does, use the local MCP endpoints instead (see `docs/MCP.md`).
+Run a semantic search against the indexed library. The embedding pipeline initializes on first use. All search modes and similar-document queries honour the book exclusion preference before ranking.
 
 ```js
 const results = await Zotero.ZotSeek.api.search("transformer attention mechanisms", {

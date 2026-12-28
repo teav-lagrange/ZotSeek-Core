@@ -283,7 +283,7 @@ By default, ZotSeek indexes only **My Library**. If you use Zotero group librari
 | **My Library** (default) | Your personal library only |
 | **All libraries** | Personal library + every group library |
 
-The scope applies to both the bulk **Update Index** action and background auto-indexing. Once indexed, group items show up in search results like any other paper, with links that open them in the right library. Searches over MCP/REST can also be limited to a single library with the `library_key` parameter (see [docs/MCP.md](docs/MCP.md)).
+This scope controls **Update Index** and background indexing. Semantic search uses items indexed with the active model. Keyword search covers My Library and any accessible group with at least one indexed item, even if the group is closed. An explicit library filter restricts the search to that library. See [MCP and REST filters](docs/MCP.md).
 
 ### How Full Document Mode Works
 
@@ -778,7 +778,7 @@ You can prevent specific items from being indexed by tagging them:
 1. Click the **ZotSeek button** in the toolbar (🔍✨)
 2. Or right-click → **ZotSeek → "Search Library..."**
 3. Enter a natural language query (e.g., "machine learning for medical diagnosis")
-4. **Optional:** Click "+" to add more queries (up to 4) and combine with AND/OR
+4. **Optional:** Click "+" to combine up to four queries. AND requires a match for every query. OR accepts any matching query. Each query uses the best eligible passage per item. The similarity threshold applies only to semantic matches.
 5. View results ranked by semantic similarity
 6. Double-click any result to open it in Zotero
 7. Click **⚙ Settings** (bottom-left) to quickly access ZotSeek preferences
@@ -837,7 +837,7 @@ Preferences are stored in Zotero's preferences system:
 | `zotseek.indexNotes` | `false` | Also index the text of child notes attached to an item |
 | `zotseek.maxTokens` | `2000` | Max tokens per chunk |
 | `zotseek.maxChunksPerPaper` | `100` | Max chunks per paper |
-| `zotseek.excludeBooks` | `true` | Skip books during indexing |
+| `zotseek.excludeBooks` | `true` | Skip books during indexing and exclude them from search results |
 | `zotseek.excludeTag` | `"zotseek-exclude"` | Tag name to skip items during indexing (empty to disable) |
 
 **Hybrid Search Settings:**

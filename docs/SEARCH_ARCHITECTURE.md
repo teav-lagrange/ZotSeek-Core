@@ -73,6 +73,21 @@ can start without loading a model. A dialog can reuse its last displayed
 results only while its query, settings, model and index generation still match.
 HTTP callers retain their own result limit and response schema.
 
+`src/core/search-scope.ts` resolves a collection to its library before either
+branch runs. An incompatible library filter yields no results. Unscoped native
+keyword searches cover the personal library and accessible groups with any
+model coverage. The store checks group keys using indexed lookups without
+reading vectors. Each library contributes up to 5,000 resolved keyword
+candidates, ranked together. A failure to run a search propagates to the
+caller. A successful search with no matches returns an empty list.
+
+Book exclusion uses live Zotero item IDs before SIMD or JavaScript ranks
+candidates, including similar documents. The keyword branch checks the
+owning item's type. Each branch can supply at least the requested result
+limit. In passage view, fusion assigns keyword evidence to the semantic
+passages of the same item. Only items absent from the semantic branch need
+a separate keyword row and an excerpt lookup.
+
 `src/core/indexing-engine.ts` admits one writer at a time. It collects automatic
 changes received while busy, resolves the latest items by ID and drops deleted
 items before replay. `process()` handles batches of up to ten items. Each
@@ -414,6 +429,19 @@ ZotSeek supports combining up to 4 search queries with AND/OR logic to find pape
 ```
 
 ### AND/OR Combination
+
+For each input, the semantic branch applies the user's threshold and keeps
+the highest scoring passage per paper. A combined search considers up to
+`max(100, finalTopK)` papers per input. The final limit applies after combining
+and sorting. A single input in passage view still returns distinct passages.
+
+The combination uses cosine similarity for semantic matches and normalized
+keyword relevance for literal-only matches. A missing keyword score falls
+back to the fusion score for ranking. Neither the fusion score nor a cosine
+computed only to choose a keyword excerpt is tested against the threshold.
+`combinedScore` drives display and sorting. `queryScores` describes each input,
+using zero for a missing match. Membership is tracked separately so AND can
+distinguish a missing input from an eligible zero score.
 
 | Operator | Behavior | Result Set |
 |----------|----------|------------|

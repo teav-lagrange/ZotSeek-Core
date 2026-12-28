@@ -5,6 +5,10 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 ## [Unreleased]
 
 ### Fixed
+- Apply the selected similarity threshold to each semantic query and keep the best matching passage per item. Literal matches remain eligible in AND and OR searches.
+- Search indexed group libraries by keyword and honour explicit library and collection filters.
+- Honour result limits above 50, exclude books before ranking and show each matching passage once in hybrid mode.
+- Report embedding service failures separately from successful searches with no matches.
 - Load unopened libraries before checking exclusions, indexing and displaying search results.
 - Refresh edited titles, abstracts and enabled notes on manual updates, preserving unchanged passages.
 - Preserve pending work across unrelated jobs and interrupted updates.
