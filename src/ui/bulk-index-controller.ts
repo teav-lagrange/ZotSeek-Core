@@ -126,10 +126,13 @@ async function selectItems(
   progressWindow: StableProgressWindow, logger: IndexingContext['logger'], checkpoint: () => Promise<void>,
 ) {
   progressWindow.setHeadline(getString('indexing-checking'));
-  const { targets: itemsToIndex, excluded: skippedExcluded, unchanged, updates } =
+  const { targets: itemsToIndex, excluded: skippedExcluded, removed, unchanged, updates } =
     await engine.select(store, items, kind, checkpoint);
+  if (removed > 0) {
+    progressWindow.addLine(getString('indexing-skippedRemoved', { count: removed }), tick);
+  }
   if (skippedExcluded > 0) {
-    logger.info(`Skipped ${skippedExcluded} excluded or deleted items`);
+    logger.info(`Skipped ${skippedExcluded} tag-excluded items`);
     progressWindow.addLine(getString('indexing-skippedExcluded', { count: skippedExcluded }), tick);
   }
   if (unchanged > 0) {

@@ -114,7 +114,7 @@ During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches re
 > [!WARNING]
 > **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
 
-Use **Refresh Stats** to check coverage. **Compact Database** reclaims free space after deletions. Automatic compaction runs during idle time when enough space can be reclaimed.
+Use **Refresh Stats** to check coverage. **Compact Database** reclaims free space after deletions. The button estimates the saving from 10 MiB upward and refreshes after compaction. Automatic compaction runs during idle time when enough space can be reclaimed.
 
 ## Back up or upgrade an index
 
