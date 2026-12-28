@@ -1,3 +1,4 @@
+import { nativeLog } from './logger';
 /**
  * Locale - Fluent-based i18n for ZotSeek
  * Uses Zotero's native Localization API backed by .ftl files.
@@ -16,7 +17,7 @@ function getL10n(): any {
         : (Zotero.getMainWindow() as any).Localization;
       l10n = new LocalizationClass(['zotseek.ftl'], true);
     } catch (e) {
-      Zotero?.debug?.('[ZotSeek] Failed to initialize Localization: ' + e);
+      nativeLog.debug('Failed to initialize Localization: ' + e);
     }
   }
   return l10n;

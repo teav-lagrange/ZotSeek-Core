@@ -77,24 +77,25 @@ function onMainWindowUnload({ window: win }) {
 }
 
 // Zotero 11+: called for every library view, after its toolbar exists
-function onLibraryViewLoad({ window: win }) {
-  instance?.hooks.onLibraryViewLoad(win);
+function onLibraryViewLoad({ window: win, libraryView }) {
+  instance?.hooks.onLibraryViewLoad(win, libraryView);
 }
 
-function shutdown({ id, version, resourceURI, rootURI }, reason) {
+function onLibraryViewUnload({ window: win, libraryView }) {
+  instance?.hooks.onLibraryViewUnload(win, libraryView);
+}
+
+async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   if (reason === APP_SHUTDOWN) {
     return;
   }
 
   try {
-    instance?.hooks.onShutdown();
+    await instance?.hooks.onShutdown();
   } finally {
     if (instance && Zotero.ZotSeek === instance) delete Zotero.ZotSeek;
     instance = null;
-  }
-
-  if (chromeHandle) {
-    chromeHandle.destruct();
+    chromeHandle?.destruct();
     chromeHandle = null;
   }
 }

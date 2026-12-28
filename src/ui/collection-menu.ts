@@ -1,15 +1,4 @@
-/**
- * Visibility rule for the ZotSeek entry in the collection-pane context menu.
- *
- * Zotero builds `zotero-collectionmenu` by walking only its own first N
- * children, so anything a plugin appends stays visible for every row type:
- * libraries, feeds, saved searches, the trash. The collection actions only
- * make sense on collections, so the entry hides itself for everything else
- * (issue #61).
- *
- * Pure logic with an injected pane so it can be unit-tested in Node.
- */
-
+/** Only actual collections support collection indexing. */
 export interface CollectionTreeRowLike {
   isCollection(): boolean;
 }

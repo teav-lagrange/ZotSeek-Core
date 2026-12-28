@@ -4,15 +4,6 @@
 
 ## Context menu items
 
-zotseek-menu-findSimilar = Find Similar Documents
-zotseek-menu-submenu = ZotSeek
-zotseek-menu-openZotSeek = Search Library...
-zotseek-menu-indexSelected = Index Selected Items
-zotseek-menu-indexCollection = Index Current Collection
-zotseek-menu-updateLibrary = Update Entire Library
-zotseek-menu-backfillNotes = Add Note Text to Existing Items
-zotseek-menu-repairIndex = Verify and Repair Index
-zotseek-menu-removeFromIndex = Remove from Index
 zotseek-menu-findRelated = Find Related Documents
 
 ## Toolbar

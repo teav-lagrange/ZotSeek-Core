@@ -30,7 +30,7 @@ import { StableProgressWindow, showQuickNotification } from './utils/stable-prog
 import { searchDialogWithVTable } from './ui/search-dialog-with-vtable';
 import { similarDocumentsWrapper } from './ui/similar-documents-wrapper';
 import { toolbarButton } from './ui/toolbar-button';
-import { shouldShowCollectionMenu } from './ui/collection-menu';
+import { registerMenus } from './ui/native-menus';
 import { PerWindowUI } from './ui/per-window-ui';
 import { itemTreeIndexColumn } from './ui/item-tree-column';
 import { preferencesManager } from './ui/preferences';
@@ -170,12 +170,8 @@ class ZotSeekPlugin {
   private windowUI = new PerWindowUI<any>(
     (win) => {
       win.MozXULElement?.insertFTLIfNeeded('zotseek-menu.ftl');
-      const removeMenus = this.registerWithXUL(win);
-      toolbarButton.add(win);
-      return () => {
-        removeMenus();
-        toolbarButton.remove(win);
-      };
+      for (const view of win.ZoteroPane.libraryViews) toolbarButton.add(win, view);
+      return () => toolbarButton.removeWindow(win);
     },
     (error: any, _win, phase) => this.logger.error(`Window UI ${phase} failed: ${error?.message || error}`)
   );
@@ -186,9 +182,8 @@ class ZotSeekPlugin {
     onShutdown: () => this.onShutdown(),
     onMainWindowLoad: (win: Window) => this.onMainWindowLoad(win),
     onMainWindowUnload: (win: Window) => this.onMainWindowUnload(win),
-    // Zotero 11: each library tab has its own items toolbar, and none exists yet
-    // when onMainWindowLoad runs
-    onLibraryViewLoad: (win: Window) => toolbarButton.add(win),
+    onLibraryViewLoad: (win: Window, view: any) => toolbarButton.add(win, view),
+    onLibraryViewUnload: (_win: Window, view: any) => toolbarButton.remove(view),
     onPrefsEvent: (type: string, data: any) => this.onPrefsEvent(type, data),
   };
 
@@ -204,6 +199,16 @@ class ZotSeekPlugin {
       info: () => this.info,
       logger: this.logger,
       windowUI: this.windowUI,
+      registerMenus: () => registerMenus(Zotero.MenuManager, {
+        search: win => searchDialogWithVTable.open(undefined, undefined, win),
+        similar: (items, win) => this.onFindSimilar(items, win),
+        indexSelected: items => this.onIndexSelected(items),
+        indexCollection: collections => this.onIndexCollection(collections),
+        updateLibrary: () => this.onIndexLibrary(),
+        backfillNotes: () => this.onBackfillNotes(),
+        repairIndex: () => this.onRepairIndex(),
+        remove: items => this.onRemoveFromIndex(items),
+      }),
       store: () => this.vectorStore,
       ready: this.indexingContext.ready,
       initializeCore: () => this.initializeCore(),
@@ -349,191 +354,6 @@ class ZotSeekPlugin {
       default:
         break;
     }
-  }
-
-  /**
-   * Add ZotSeek's entries to one main window's item and collection context
-   * menus, and return a function that removes them again.
-   * Note: MenuManager API requires l10nID (localization) for labels, so these
-   * use XUL injection with plain text labels.
-   */
-  private registerWithXUL(win: any): () => void {
-    this.logger.info('Registering menus via XUL injection');
-
-    const doc = win.document;
-    let collectionMenuPopupHandler: ((event: Event) => void) | null = null;
-    const remove = () => {
-      const ids = [
-        'zotseek-find-similar',
-        'zotseek-submenu',
-        'zotseek-separator',
-        'zotseek-collection-submenu',
-        'zotseek-collection-separator',
-      ];
-      for (const id of ids) {
-        doc.getElementById(id)?.remove();
-      }
-      if (collectionMenuPopupHandler) {
-        doc.getElementById('zotero-collectionmenu')
-          ?.removeEventListener('popupshowing', collectionMenuPopupHandler);
-      }
-      this.logger.debug('XUL elements removed');
-    };
-
-    // Collection-pane menu (issue #61). Registered before the item menu so a
-    // missing item menu cannot take it down with it.
-    const collectionMenu = doc.getElementById('zotero-collectionmenu');
-    if (!collectionMenu) {
-      this.logger.warn('Could not find zotero-collectionmenu');
-    } else if (!doc.getElementById('zotseek-collection-submenu')) {
-      const collectionSeparator = doc.createXULElement('menuseparator');
-      collectionSeparator.id = 'zotseek-collection-separator';
-
-      const collectionSubmenu = doc.createXULElement('menu');
-      collectionSubmenu.id = 'zotseek-collection-submenu';
-      collectionSubmenu.setAttribute('label', getString('menu-submenu'));
-
-      const collectionSubmenuPopup = doc.createXULElement('menupopup');
-      collectionSubmenuPopup.id = 'zotseek-collection-submenu-popup';
-      collectionSubmenu.appendChild(collectionSubmenuPopup);
-
-      const collectionOpenSearchItem = doc.createXULElement('menuitem');
-      collectionOpenSearchItem.id = 'zotseek-collection-open-dialog';
-      collectionOpenSearchItem.setAttribute('label', getString('menu-openZotSeek'));
-      collectionOpenSearchItem.addEventListener('command', () => searchDialogWithVTable.open());
-
-      const collectionSubmenuSeparator = doc.createXULElement('menuseparator');
-      collectionSubmenuSeparator.id = 'zotseek-collection-submenu-separator';
-
-      const collectionIndexItem = doc.createXULElement('menuitem');
-      collectionIndexItem.id = 'zotseek-collection-index-collection';
-      collectionIndexItem.setAttribute('label', getString('menu-indexCollection'));
-      collectionIndexItem.addEventListener('command', () => this.onIndexCollection());
-
-      const collectionIndexLibraryItem = doc.createXULElement('menuitem');
-      collectionIndexLibraryItem.id = 'zotseek-collection-index-library';
-      collectionIndexLibraryItem.setAttribute('label', getString('menu-updateLibrary'));
-      collectionIndexLibraryItem.addEventListener('command', () => this.onIndexLibrary());
-
-      collectionSubmenuPopup.appendChild(collectionOpenSearchItem);
-      collectionSubmenuPopup.appendChild(collectionSubmenuSeparator);
-      collectionSubmenuPopup.appendChild(collectionIndexItem);
-      collectionSubmenuPopup.appendChild(collectionIndexLibraryItem);
-
-      collectionMenu.appendChild(collectionSeparator);
-      collectionMenu.appendChild(collectionSubmenu);
-
-      // Zotero only toggles the menu entries it owns, so ours would otherwise
-      // show on libraries, feeds, saved searches and the trash too. The
-      // selection is final by now: Zotero awaits buildCollectionContextMenu()
-      // before it opens the popup.
-      collectionMenuPopupHandler = (event: Event) => {
-        if (event.target !== collectionMenu) return;
-        const hidden = !shouldShowCollectionMenu(win.ZoteroPane);
-        collectionSeparator.hidden = hidden;
-        collectionSubmenu.hidden = hidden;
-      };
-      collectionMenu.addEventListener('popupshowing', collectionMenuPopupHandler);
-    }
-
-    const itemMenu = doc.getElementById('zotero-itemmenu');
-
-    if (!itemMenu) {
-      this.logger.warn('Could not find zotero-itemmenu');
-      return remove;
-    }
-
-    // Check if already registered
-    if (doc.getElementById('zotseek-find-similar')) {
-      this.logger.debug('Context menu already registered');
-      return remove;
-    }
-
-    // Create separator
-    const separator = doc.createXULElement('menuseparator');
-    separator.id = 'zotseek-separator';
-
-    // Create "Find Similar Documents" menu item (stays at top level: the one
-    // action that operates on the specific right-clicked item, and the most
-    // frequently used, so it should not cost an extra hover)
-    const findSimilarItem = doc.createXULElement('menuitem');
-    findSimilarItem.id = 'zotseek-find-similar';
-    findSimilarItem.setAttribute('label', getString('menu-findSimilar'));
-    findSimilarItem.addEventListener('command', () => this.onFindSimilar());
-
-    // Create the "ZotSeek" submenu that holds every other action
-    const submenu = doc.createXULElement('menu');
-    submenu.id = 'zotseek-submenu';
-    submenu.setAttribute('label', getString('menu-submenu'));
-
-    const submenuPopup = doc.createXULElement('menupopup');
-    submenuPopup.id = 'zotseek-submenu-popup';
-    submenu.appendChild(submenuPopup);
-
-    // Create "Open ZotSeek" menu item for general search
-    const openSearchItem = doc.createXULElement('menuitem');
-    openSearchItem.id = 'zotseek-open-dialog';
-    openSearchItem.setAttribute('label', getString('menu-openZotSeek'));
-    openSearchItem.addEventListener('command', () => searchDialogWithVTable.open());
-
-    const submenuSeparator1 = doc.createXULElement('menuseparator');
-    submenuSeparator1.id = 'zotseek-submenu-separator-1';
-
-    // Create "Index Selected" menu item
-    const indexSelectedItem = doc.createXULElement('menuitem');
-    indexSelectedItem.id = 'zotseek-index-selected';
-    indexSelectedItem.setAttribute('label', getString('menu-indexSelected'));
-    indexSelectedItem.addEventListener('command', () => this.onIndexSelected());
-
-    // Create "Index Collection" menu item
-    const indexCollectionItem = doc.createXULElement('menuitem');
-    indexCollectionItem.id = 'zotseek-index-collection';
-    indexCollectionItem.setAttribute('label', getString('menu-indexCollection'));
-    indexCollectionItem.addEventListener('command', () => this.onIndexCollection());
-
-    // Create "Index Library" menu item
-    const indexLibraryItem = doc.createXULElement('menuitem');
-    indexLibraryItem.id = 'zotseek-index-library';
-    indexLibraryItem.setAttribute('label', getString('menu-updateLibrary'));
-    indexLibraryItem.addEventListener('command', () => this.onIndexLibrary());
-
-    // Create "Add Note Text to Index" menu item
-    const backfillNotesItem = doc.createXULElement('menuitem');
-    backfillNotesItem.id = 'zotseek-backfill-notes';
-    backfillNotesItem.setAttribute('label', getString('menu-backfillNotes'));
-    backfillNotesItem.addEventListener('command', () => this.onBackfillNotes());
-
-    // Create "Verify and Repair Index" menu item
-    const repairIndexItem = doc.createXULElement('menuitem');
-    repairIndexItem.id = 'zotseek-repair-index';
-    repairIndexItem.setAttribute('label', getString('menu-repairIndex'));
-    repairIndexItem.addEventListener('command', () => this.onRepairIndex());
-
-    const submenuSeparator2 = doc.createXULElement('menuseparator');
-    submenuSeparator2.id = 'zotseek-submenu-separator-2';
-
-    // Create "Remove from Index" menu item
-    const removeFromIndexItem = doc.createXULElement('menuitem');
-    removeFromIndexItem.id = 'zotseek-remove-from-index';
-    removeFromIndexItem.setAttribute('label', getString('menu-removeFromIndex'));
-    removeFromIndexItem.addEventListener('command', () => this.onRemoveFromIndex());
-
-    submenuPopup.appendChild(openSearchItem);
-    submenuPopup.appendChild(submenuSeparator1);
-    submenuPopup.appendChild(indexSelectedItem);
-    submenuPopup.appendChild(indexCollectionItem);
-    submenuPopup.appendChild(indexLibraryItem);
-    submenuPopup.appendChild(backfillNotesItem);
-    submenuPopup.appendChild(repairIndexItem);
-    submenuPopup.appendChild(submenuSeparator2);
-    submenuPopup.appendChild(removeFromIndexItem);
-
-    itemMenu.appendChild(separator);
-    itemMenu.appendChild(findSimilarItem);
-    itemMenu.appendChild(submenu);
-
-    this.logger.info('Context menu registered successfully');
-    return remove;
   }
 
   /**
@@ -683,7 +503,7 @@ class ZotSeekPlugin {
   /**
    * Index selected items for semantic search
    */
-  private async onIndexSelected(): Promise<void> {
+  private async onIndexSelected(selectedItems: any[]): Promise<void> {
     if (this.indexing) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
@@ -692,7 +512,6 @@ class ZotSeekPlugin {
     const Z = getZotero();
     if (!Z) return;
 
-    const selectedItems = this.zoteroAPI.getSelectedItems();
     if (selectedItems.length === 0) {
       this.showAlert(getString('indexing-selectItems'));
       return;
@@ -706,7 +525,7 @@ class ZotSeekPlugin {
    * Index current collection
    * Reference: https://windingwind.github.io/doc-for-zotero-plugin-dev/main/collection-operations.html
    */
-  private async onIndexCollection(): Promise<void> {
+  private async onIndexCollection(collections: any[]): Promise<void> {
     if (this.indexing) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
@@ -714,8 +533,6 @@ class ZotSeekPlugin {
 
     const Z = getZotero();
     if (!Z) return;
-
-    const collections: any[] = Z.getActiveZoteroPane()?.getSelectedCollections() ?? [];
 
     if (collections.length === 0) {
       this.showAlert(getString('indexing-selectCollection'));
@@ -999,12 +816,9 @@ class ZotSeekPlugin {
   /**
    * Remove selected items from the ZotSeek index
    */
-  private async onRemoveFromIndex(): Promise<void> {
+  private async onRemoveFromIndex(selectedItems: any[]): Promise<void> {
     const Z = getZotero();
     if (!Z) return;
-
-    const ZoteroPane = Z.getActiveZoteroPane();
-    const selectedItems = ZoteroPane?.getSelectedItems() || [];
 
     if (selectedItems.length === 0) {
       showQuickNotification(getString('indexing-noItemsSelected'), 'default');
@@ -1060,13 +874,12 @@ class ZotSeekPlugin {
   /**
    * Find papers similar to selected item
    */
-  private async onFindSimilar(): Promise<void> {
+  private async onFindSimilar(selectedItems: any[], owner: Window | null): Promise<void> {
     this.logger.info('Find Similar Documents triggered');
 
     const Z = getZotero();
     if (!Z) return;
 
-    const selectedItems = this.zoteroAPI.getSelectedItems();
     if (selectedItems.length === 0) {
       this.showAlert('Please select an item first.');
       return;
@@ -1100,7 +913,7 @@ class ZotSeekPlugin {
       }
 
       // Open the similar documents dialog
-      similarDocumentsWrapper.open(item);
+      similarDocumentsWrapper.open(item, owner);
 
     } catch (error) {
       this.logger.error(`Find similar failed: ${error}`);

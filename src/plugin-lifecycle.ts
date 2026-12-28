@@ -27,6 +27,7 @@ interface Services {
   info(): PluginInfo | null;
   logger: Pick<Logger, 'info' | 'debug' | 'warn' | 'error'>;
   windowUI: PerWindowUI<any>;
+  registerMenus(): () => void;
   store(): IVectorStore | null;
   ready(): Promise<IVectorStore>;
   initializeCore(): Promise<void>;
@@ -40,6 +41,7 @@ interface Services {
 }
 
 export class PluginLifecycle {
+  private removeMenus?: () => void;
   private active = false;
   private idleRegistered = false;
   private readonly logger: Services['logger'];
@@ -74,6 +76,7 @@ export class PluginLifecycle {
     this.registerModels();
     initServerManager();
     await this.startWindowUI(Z);
+    if (!this.active) return;
     this.services.startAutoIndex();
     void this.resumeBeforeRepair();
     this.registerIdleCompaction();
@@ -98,17 +101,12 @@ export class PluginLifecycle {
   }
 
   private async startWindowUI(Z: any): Promise<void> {
-    toolbarButton.registerToolsMenu();
+    this.removeMenus = this.services.registerMenus();
     this.services.windowUI.start(Z.getMainWindows().filter(isMainWindowReady));
     this.logger.info('Window UI set up');
 
     // Register reader toolbar button
-    await toolbarButton.registerReaderToolbar();
-    this.logger.info('Reader toolbar button registered');
-
-    // Register reader text selection context menu ("Find Related Papers")
-    await toolbarButton.registerReaderContextMenu();
-    this.logger.info('Reader context menu registered');
+    await toolbarButton.startReader();
   }
 
   /** Resume takes priority. A prompt or a failed resume must not block startup. */
@@ -270,8 +268,9 @@ export class PluginLifecycle {
     shutdownServerManager();
     preferencesManager.destroy();
     this.services.windowUI.stop();
-    toolbarButton.unregisterToolsMenu();
-    toolbarButton.unregisterReaderToolbar();
+    this.removeMenus?.();
+    this.removeMenus = undefined;
+    toolbarButton.stop();
     await itemTreeIndexColumn.unregister();
     await this.services.store()?.close();
   }

@@ -18,7 +18,7 @@ class SimilarDocumentsWrapper {
    * Passes only the item ID (a primitive) to avoid cross-window
    * XPCOM dead wrapper issues. The dialog re-fetches the item.
    */
-  open(sourceItem: any): void {
+  open(sourceItem: any, owner?: Window | null): void {
     const Z = getZotero();
     if (!Z) {
       this.logger.error('Zotero not available');
@@ -31,7 +31,7 @@ class SimilarDocumentsWrapper {
         sourceTitle: itemTitle(sourceItem),
       };
 
-      const win = Z.getMainWindow().openDialog(
+      const win = (owner ?? Z.getMainWindow()).openDialog(
         'chrome://zotseek/content/similarDocumentsDialog.xhtml',
         '',
         'chrome,centerscreen,resizable,dialog=no,width=900,height=600',
