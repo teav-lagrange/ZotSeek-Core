@@ -1,6 +1,6 @@
 # Git Flow for ZotSeek-Core
 
-Use English for changes and pull requests. See the [engineering rules](AGENTS.md) and [local build instructions](README.md#for-developers).
+Use English for changes and pull requests. See the [engineering rules](AGENTS.md) and [local build instructions](docs/DEVELOPMENT.md#build-and-test).
 
 ## Everyday changes
 

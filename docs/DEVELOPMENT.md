@@ -1,10 +1,30 @@
 # Developing ZotSeek-Core for Zotero 11
 
-Use the [build instructions](../README.md#for-developers) and [engineering rules](../AGENTS.md). Both the install manifest and the update manifest require Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
+Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.md). The manifests target Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
+
+## Build and test
+
+Use Node.js 22.13 or newer for the SQLite tests. Install Git LFS for the bundled ONNX model. To build the current development branch, run the following commands.
+
+```sh
+git clone --branch develop https://github.com/teav-lagrange/ZotSeek-Core.git
+cd ZotSeek-Core
+git lfs pull
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+npm run check:versions
+npm run build
+npm run build:dev
+```
+
+The production plugin is in `build/`. Only `build-dev/` includes the self-test runner. Use a disposable Zotero 11 profile and synthetic data for [runtime checks](#runtime-boundaries).
+
+After a production build, `npm run package:xpi` packages the current version at the repository root. See the [release procedure](../CONTRIBUTING.md#releases-and-urgent-fixes) before changing any version numbers.
 
 ## Bundled model
 
-Run `git lfs pull` before building. When replacing the bundled ONNX model, update the path, size and SHA-256 in `scripts/bundled-model.js` from the reviewed Git LFS pointer. Both builds check the source and copied file. The release script checks the source before changing versions and the build output before packaging.
+When replacing the bundled ONNX model, update the path, size and SHA-256 in `scripts/bundled-model.js` from the reviewed Git LFS pointer. Both builds check the source and copied file. The release script checks the source before changing versions and the build output before packaging.
 
 ## Runtime boundaries
 
@@ -3540,7 +3560,7 @@ formatSource('methods') → 'Methods'
 formatSource('findings') → 'Results'
 ```
 
-For complete architecture details, see [docs/SEARCH_ARCHITECTURE.md](docs/SEARCH_ARCHITECTURE.md).
+For complete architecture details, see [Search architecture](SEARCH_ARCHITECTURE.md).
 
 ---
 
