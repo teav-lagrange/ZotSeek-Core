@@ -16,7 +16,7 @@ import { searchService } from './core/search-service';
 import type { SearchResult } from './core/search-engine';
 import { indexingEngine, PENDING_INDEX_SCOPE } from './core/indexing-engine';
 import { hasExcludeTag } from './core/indexing-targets';
-import { runIndexRepair, type RepairContext } from './core/index-repair';
+import { runIndexRepair } from './core/index-repair';
 import { ZoteroAPI } from './utils/zotero-api';
 import { getIndexingMode } from './utils/chunker';
 import { getZotero } from './utils/zotero-helper';
@@ -46,30 +46,6 @@ import { runBulkIndex } from './ui/bulk-index-controller';
 import { runAutoIndex } from './ui/auto-index-controller';
 import type { IndexingContext } from './ui/indexing-context';
 
-// Task suites: imported for registration side effects only.
-import './dev/suites/task-1-identity-resolver';
-import './dev/suites/task-6-write-delete';
-import './dev/suites/task-7-lookups';
-import './dev/suites/task-8-reads';
-import './dev/suites/task-9-status-map';
-import './dev/suites/task-10-housekeeping';
-import './dev/suites/task-13-search';
-import './dev/suites/mcp-server';
-import './dev/suites/task-37a-model-registry';
-import './dev/suites/task-37b-schema-v9';
-import './dev/suites/task-37c-model-aware-store';
-import './dev/suites/task-37d-partitioned-search';
-import './dev/suites/task-37e-model-download';
-import './dev/suites/task-50-note-reuse';
-import './dev/suites/task-50-note-identity';
-import './dev/suites/task-42a-loopback';
-import './dev/suites/task-42b-server-registry';
-import './dev/suites/task-42c-server-client';
-import './dev/suites/task-47-z10-db-hooks';
-import './dev/suites/task-44-hybrid-backfill';
-import './dev/suites/task-53-store';
-import './dev/suites/task-53-partial-write';
-import './dev/suites/task-53-repair';
 import { collectCollectionItems } from './utils/collection-items';
 import { collectNoteBackfillItems, NoteBackfillDeps } from './utils/note-backfill';
 import { cleanupObserver } from './core/index-cleanup-observer';
@@ -1319,12 +1295,10 @@ const addon = new ZotSeekPlugin();
 const Z = getZotero();
 if (Z) {
   Z.ZotSeek = addon;
-  // Exposed for runtime diagnostics/testing via execute_js
-  Z.ZotSeek.StableProgressWindow = StableProgressWindow;
-  Z.ZotSeek._runIndexRepair = (ctx: RepairContext) =>
-    indexingEngine.run(() => runIndexRepair(ctx, invalidateItems));
-  Z.ZotSeek._maybeOfferRepair = maybeOfferRepair;
 }
+
+// Development-only entry imports these without installing global test hooks in production.
+export { addon, invalidateItems, maybeOfferRepair };
 
 // Also expose on _globalThis for bootstrap access
 if (typeof _globalThis !== 'undefined') {

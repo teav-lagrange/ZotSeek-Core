@@ -6,7 +6,7 @@ const args = process.argv.slice(2);
 const isDev = args.includes('--dev');
 const isWatch = args.includes('--watch');
 
-const buildDir = path.resolve(__dirname, '../build');
+const buildDir = path.resolve(__dirname, isDev ? '../build-dev' : '../build');
 const srcDir = path.resolve(__dirname, '../src');
 
 // Ensure build directory exists
@@ -139,7 +139,7 @@ const { polyfillBanner } = require('./polyfill-banner.js');
 
 // Build configuration
 const buildOptions = {
-  entryPoints: [path.resolve(srcDir, 'index.ts')],
+  entryPoints: [path.resolve(srcDir, isDev ? 'dev/entry.ts' : 'index.ts')],
   bundle: true,
   outfile: path.resolve(buildDir, 'content/scripts/index.js'),
   format: 'iife',
@@ -238,9 +238,26 @@ async function build() {
     copyStaticFiles();
     copyTransformersV3Files();
 
+    const entries = [buildOptions, workerBuildOptions, searchDialogBuildOptions,
+      similarDocsBuildOptions, collectionExportDialogBuildOptions];
+    for (const options of entries) {
+      options.metafile = true;
+      options.plugins = [{
+        name: 'production-boundary',
+        setup(builder) {
+          builder.onEnd(result => {
+            if (isDev || !result.metafile) return;
+            const devFiles = Object.keys(result.metafile.inputs).filter(file => file.startsWith('src/dev/'));
+            if (devFiles.length) throw new Error('Production depends on self-tests: ' + devFiles.join(', '));
+          });
+        },
+      }];
+    }
     if (isWatch) {
-      const ctx = await esbuild.context(buildOptions);
-      await ctx.watch();
+      for (const entry of entries) {
+        const ctx = await esbuild.context(entry);
+        await ctx.watch();
+      }
       console.log('Watching for changes...');
     } else {
       // Build main plugin

@@ -374,6 +374,16 @@ Index commands and notifications ─────→ indexingEngine ┘
 
 ## Core Modules Explained
 
+### Production and development builds
+
+`npm run build` writes `build/`. Its module graph excludes `src/dev/` even when
+the user has enabled development preferences. Package releases from this
+directory. `npm run build:dev` uses `src/dev/entry.ts` and writes `build-dev/`.
+Use a separate test profile with a disposable library for development. The
+optional `--dev` flag on the proxy installation and status scripts selects
+this directory. Enable `zotseek.devMode` in the test profile to expose the
+suite runner. Enable Zotero debug capture manually if a test needs it.
+
 ### 1. Entry Point (`src/index.ts`)
 
 The plugin attaches `Zotero.ZotSeek` and exposes hooks to `bootstrap.js`.
@@ -532,7 +542,7 @@ Opt-in MCP and REST endpoints registered on Zotero's built-in HTTP server (`Zote
 - `mcp-endpoint.ts` — stateless JSON-RPC 2.0 (MCP Streamable HTTP) endpoint exposing `search`, `find_similar`, `index_status` tools.
 - `rest-endpoints.ts` — plain `GET` endpoints for curl/scripts.
 
-Endpoint contracts and security notes live in [MCP.md](MCP.md). A 16-scenario self-test suite covers the protocol layer (`src/dev/suites/mcp-server.ts`, run via `Zotero.ZotSeek._selfTest.runSelfTest('mcp-server')` with the `devMode` pref enabled).
+Endpoint contracts and security notes live in [MCP.md](MCP.md). A 16-scenario self-test suite covers the protocol layer (`src/dev/suites/mcp-server.ts`, run via `Zotero.ZotSeek._selfTest.runSelfTest('mcp-server')` with `npm run build:dev` and the `zotseek.devMode` pref enabled).
 
 ---
 
@@ -587,7 +597,7 @@ Run:
 
 ```bash
 npm run build      # Production build
-npm run build:dev  # Development build (with sourcemaps)
+npm run build:dev  # Development build with source maps in build-dev/
 npm run watch      # Watch mode for development
 npm run typecheck  # Type-check gate (see below)
 ```

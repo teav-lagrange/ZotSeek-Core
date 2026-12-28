@@ -11,9 +11,6 @@ import { preferencesManager } from './ui/preferences';
 import { isMainWindowReady, type PerWindowUI } from './ui/per-window-ui';
 import { initServerManager, shutdownServerManager } from './server/server-manager';
 import { registerModelsResourceSubstitution, verifyModelsResourceSubstitution } from './core/model-download';
-// Self-test harness (mounted only when extensions.zotseek.devMode = true)
-import { selfTest as zotseekSelfTest } from './dev/self-test';
-
 /**
  * Don't bother compacting zotseek.sqlite on idle below this much reclaimable
  * space. Mirrors the threshold the preferences button label uses.
@@ -81,7 +78,6 @@ export class PluginLifecycle {
     void this.resumeBeforeRepair();
     this.registerIdleCompaction();
     await this.registerColumn();
-    this.mountSelfTest(Z);
     this.logger.info('=== Plugin Started Successfully ===');
     this.logInstallOrigin();
   }
@@ -138,30 +134,6 @@ export class PluginLifecycle {
       this.logger.info('Item-tree index-status column registered');
     } catch (e: any) {
       this.logger.warn(`Could not register item-tree column: ${e?.message || e}`);
-    }
-  }
-
-  private mountSelfTest(Z: any): void {
-    try {
-      const devMode = Z.Prefs.get('zotseek.devMode', true) === true;
-      if (devMode) {
-        Z.ZotSeek = Z.ZotSeek || {};
-        Z.ZotSeek._selfTest = zotseekSelfTest;
-
-        // Turn on debug capture too. Zotero.debug() output is discarded unless
-        // both of these are set, so without it the harness runs but its logs --
-        // and any swallowed exception it was meant to surface -- are lost.
-        try {
-          Z.Debug.init(true);
-          Z.Debug.setStore(true);
-        } catch (e: any) {
-          this.logger.debug(`Could not enable debug capture: ${e?.message || e}`);
-        }
-
-        this.logger.info('Self-test harness mounted (devMode=true, debug capture on)');
-      }
-    } catch (e: any) {
-      this.logger.warn(`Self-test harness failed to mount: ${e?.message || e}`);
     }
   }
 

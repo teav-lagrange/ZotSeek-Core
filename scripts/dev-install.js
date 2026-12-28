@@ -21,7 +21,7 @@ const os = require('os');
 const { execSync } = require('child_process');
 
 const rootDir = path.resolve(__dirname, '..');
-const buildDir = path.resolve(rootDir, 'build');
+const buildDir = path.resolve(rootDir, process.argv.includes('--dev') ? 'build-dev' : 'build');
 const statusOnly = process.argv.slice(2).includes('--status');
 
 function pluginId() {
