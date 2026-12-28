@@ -5,6 +5,7 @@
  * Zotero-style table for displaying semantic search results.
  */
 
+import { escapeHtml, highlightSnippet, snippetTerms } from './snippet-highlights';
 import { VirtualizedTableHelper } from 'zotero-plugin-toolkit';
 import type { SearchResult } from '../core/search-engine';
 import type { HybridSearchResult } from '../core/hybrid-search';
@@ -34,14 +35,6 @@ export interface ResultsTableOptions {
   onActivate?: (index: number) => void;  // Double-click or Enter
   onContextMenu?: (event: MouseEvent, indices: number[]) => void;  // Right-click
 }
-
-// Common words not worth highlighting in snippets (English query stopwords).
-const SNIPPET_STOPWORDS = new Set<string>([
-  'the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'for',
-  'with', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'it', 'its', 'this',
-  'that', 'these', 'those', 'from', 'how', 'do', 'does', 'did', 'can', 'we',
-  'they', 'their', 'them', 'about', 'into', 'than', 'then', 'but', 'not',
-]);
 
 const DEFAULT_COLUMNS: ResultsTableColumn[] = [
   {
@@ -491,16 +484,7 @@ export class SearchResultsTable {
    * Pass an empty array for pure-semantic searches (no literal terms to mark).
    */
   setQueryTerms(terms: string[]): void {
-    // Strip surrounding punctuation, lowercase, de-duplicate, and drop common
-    // stopwords + very short tokens — highlighting "in"/"of"/"the" is just noise.
-    const seen = new Set<string>();
-    this.highlightTerms = [];
-    for (const t of terms) {
-      const tok = (t || '').toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
-      if (tok.length < 2 || seen.has(tok) || SNIPPET_STOPWORDS.has(tok)) continue;
-      seen.add(tok);
-      this.highlightTerms.push(tok);
-    }
+    this.highlightTerms = snippetTerms(terms);
   }
 
   /**
@@ -598,7 +582,7 @@ export class SearchResultsTable {
     if (!chunkText || !chunkText.trim()) return null;
 
     const snippet = this.windowSnippet(chunkText, 360);
-    const body = this.highlightSnippet(snippet);
+    const body = highlightSnippet(snippet, this.highlightTerms);
 
     // Metadata line: location, section, score
     const meta: string[] = [];
@@ -614,7 +598,7 @@ export class SearchResultsTable {
     }
 
     const head = meta.length
-      ? `<div class="zotseek-snippet-meta">${meta.map(m => this.escapeHtml(m)).join('<span class="sep">·</span>')}</div>`
+      ? `<div class="zotseek-snippet-meta">${meta.map(m => escapeHtml(m)).join('<span class="sep">·</span>')}</div>`
       : '';
     return `${head}<div class="zotseek-snippet-body">${body}</div>`;
   }
@@ -624,7 +608,7 @@ export class SearchResultsTable {
    * center the window on its first occurrence; otherwise take the start.
    */
   private windowSnippet(text: string, maxLen: number): string {
-    const clean = text.replace(/\s+/g, ' ').trim();
+    const clean = text.normalize('NFC').replace(/\s+/g, ' ').trim();
     if (clean.length <= maxLen) return clean;
 
     let start = 0;
@@ -643,32 +627,6 @@ export class SearchResultsTable {
     if (start > 0) slice = `…${slice}`;
     if (end < clean.length) slice = `${slice}…`;
     return slice;
-  }
-
-  /**
-   * Escape a snippet and wrap any highlight terms in <mark>.
-   */
-  private highlightSnippet(text: string): string {
-    let out = this.escapeHtml(text);
-    if (this.highlightTerms.length === 0) return out;
-
-    // Longest terms first so compound terms aren't broken by shorter ones.
-    const sorted = [...this.highlightTerms].sort((a, b) => b.length - a.length);
-    for (const term of sorted) {
-      const escaped = this.escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      if (!escaped) continue;
-      // Word-boundary match so "in" doesn't light up inside "examining".
-      const re = new RegExp(`\\b(${escaped})\\b`, 'gi');
-      out = out.replace(re, '<mark>$1</mark>');
-    }
-    return out;
-  }
-
-  /**
-   * Escape HTML special characters.
-   */
-  private escapeHtml(s: string): string {
-    return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
   }
 
   /**

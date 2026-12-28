@@ -84,13 +84,18 @@ function searchPreferences() {
   const read = (key: string) => {
     try { return Zotero.Prefs.get(key, true); } catch { return undefined; }
   };
+  const prefix = 'extensions.zotero.zotseek.hybridSearch.';
+  const weight = read(prefix + 'semanticWeightPercent');
+  const k = read(prefix + 'rrfK');
   const top = read('zotseek.topK');
   const pct = read('zotseek.minSimilarityPercent');
   return {
     topK: boundedSetting('topK', top),
     minSimilarity: boundedSetting('minSimilarityPercent', pct) / 100,
     excludeBooks: excludeBooks(),
-    autoAdjustWeights: read('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights') !== false,
+    autoAdjustWeights: read(prefix + 'autoAdjustWeights') !== false,
+    semanticWeight: Number.isInteger(weight) && weight >= 0 && weight <= 100 ? weight / 100 : 0.5,
+    rrfK: Number.isSafeInteger(k) && k > 0 ? k : 60,
   };
 }
 
@@ -108,6 +113,12 @@ export function createSearchService(
       mode: 'hybrid' as const, finalTopK: defaults.topK, minSimilarity: defaults.minSimilarity,
       autoAdjustWeights: defaults.autoAdjustWeights, ...options,
     };
+    const requestedWeight = options.semanticWeight;
+    const manual = typeof requestedWeight === 'number' && requestedWeight >= 0 && requestedWeight <= 1;
+    const smart = autoAdjustWeights && !manual;
+    if (!smart) opts.semanticWeight = manual ? requestedWeight : defaults.semanticWeight;
+    else delete opts.semanticWeight;
+    if (opts.rrfK === undefined || !Number.isSafeInteger(opts.rrfK) || opts.rrfK <= 0) opts.rrfK = defaults.rrfK;
     return withSearchAccess(async () => {
       // A settings change outside the model picker can bypass the writer.
       const model = getActiveModelId();
@@ -118,7 +129,7 @@ export function createSearchService(
         ? { ...opts, returnAllChunks: false, finalTopK: Math.max(100, opts.finalTopK) }
         : opts;
       const groups = await Promise.all(inputs.map(query =>
-        opts.mode === 'hybrid' && autoAdjustWeights
+        opts.mode === 'hybrid' && smart
           ? hybrid.smartSearch(query, perQuery)
           : hybrid.search(query, perQuery)
       ));
