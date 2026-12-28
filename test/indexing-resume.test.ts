@@ -118,3 +118,37 @@ test('only large scoped runs persist a marker', () => {
   rememberScope(scope, RESUME_THRESHOLD, f.ctx.logger);
   assert.equal(f.pending(), JSON.stringify(scope));
 });
+
+test('small and large jobs cannot replace or clear an unrelated repair', () => {
+  const f = fixture();
+  const repair: BulkScope = {type:'repair', modelId:'previous'};
+  const complete = rememberScope(repair, 25, f.ctx.logger);
+  for (const n of [1,24,25,100]) {
+    rememberScope(undefined, n, f.ctx.logger)();
+    rememberScope({type:'library',libraryId:1}, n, f.ctx.logger)();
+    assert.equal(f.pending(), JSON.stringify(repair));
+  }
+  complete();
+  assert.equal(f.pending(), undefined);
+});
+
+test('a short resumed run clears its own marker and leaves any replacement untouched', async () => {
+  const f = fixture();
+  const scope: BulkScope = {type:'library', libraryId:1};
+  const first = rememberScope(scope, 25, f.ctx.logger);
+  assert.equal(f.pending(), JSON.stringify(scope));
+  rememberScope(scope, 1, f.ctx.logger)();
+  assert.equal(f.pending(), undefined);
+  const other: BulkScope = {type:'all-libraries'};
+  rememberScope(other, 25, f.ctx.logger);
+  first();
+  assert.equal(f.pending(), JSON.stringify(other));
+});
+
+test('a transient library failure preserves the marker for another startup', async () => {
+  const f = fixture();
+  f.ctx.api.getAllLibraryItems = async () => { throw Error('library not loaded'); };
+  await f.resume({type:'all-libraries'});
+  assert.ok(f.pending());
+  assert.deepEqual(f.calls, ['ready']);
+});

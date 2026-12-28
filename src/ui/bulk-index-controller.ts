@@ -1,5 +1,5 @@
 import { indexingEngine, type IndexingOptions } from '../core/indexing-engine';
-import { rememberScope, clearPendingScope, type BulkScope } from '../core/indexing-resume';
+import { rememberScope, type BulkScope } from '../core/indexing-resume';
 import { formatDuration } from '../core/index-statistics';
 import { getActiveModelId } from '../core/model-registry';
 import type { IVectorStore } from '../core/storage-factory';
@@ -193,7 +193,7 @@ export async function runBulkIndex(
   const { logger } = ctx;
   const modelId = getActiveModelId();
   const kind = scope?.type === 'notes-backfill' ? 'backfill' : 'bulk';
-  rememberScope(scope, items.length, logger);
+  const finishScope = rememberScope(scope, items.length, logger);
   const start = Date.now();
   const progressWindow = new StableProgressWindow({
     title: getString('indexing-title'),
@@ -201,12 +201,12 @@ export async function runBulkIndex(
   });
   try {
     await processBulk(ctx, progressWindow, items, modelId, kind, rebuild, start);
-    if (scope) clearPendingScope();
+    finishScope();
   } catch (error: any) {
     if (progressWindow.isCancelled()) {
       logger.info('Indexing cancelled by user');
       showQuickNotification(getString('indexing-cancelled'), 'default', 3000);
-      if (scope) clearPendingScope();
+      finishScope();
       return;
     }
     logger.error(`Indexing failed: ${error}`);

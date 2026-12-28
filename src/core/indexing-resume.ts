@@ -55,41 +55,61 @@ function validScope(value: any): value is BulkScope {
   }
 }
 
-export function clearPendingScope(): void {
+function ownsMarker(raw: string): boolean {
+  try { return getZotero()?.Prefs.get(PENDING_INDEX_SCOPE, true) === raw; }
+  catch { return false; }
+}
+
+function clearPendingScope(raw: string): void {
+  if (!ownsMarker(raw)) return;
   try { getZotero()?.Prefs.clear(PENDING_INDEX_SCOPE, true); } catch { /* best effort */ }
 }
 
-export function rememberScope(scope: BulkScope | undefined, count: number, logger: Pick<Logger, 'debug'>): void {
-  if (!scope || count < RESUME_THRESHOLD) return;
-  try {
-    getZotero()?.Prefs.set(PENDING_INDEX_SCOPE, JSON.stringify(scope), true);
-  } catch (e: any) {
-    logger.debug(`Could not persist resume scope: ${e?.message || e}`);
-  }
-}
-
-function pendingScope(): BulkScope | null {
-  let raw: string;
-  try { raw = getZotero()?.Prefs.get(PENDING_INDEX_SCOPE, true); } catch { return null; }
+function pendingScope(): { scope: BulkScope; raw: string } | null {
+  const raw = getZotero()?.Prefs.get(PENDING_INDEX_SCOPE, true);
   if (!raw) return null;
   try {
-    const value = JSON.parse(raw);
-    if (validScope(value)) return value;
+    const scope = JSON.parse(raw);
+    if (validScope(scope)) return { scope, raw };
   } catch { /* Drop malformed and unrecognized markers before resolving any items. */ }
-  clearPendingScope();
+  clearPendingScope(raw);
   return null;
 }
 
-async function resumeRepair(ctx: ResumeContext, modelId: string): Promise<void> {
+/** One preference holds a single intention. Leave an unrelated job intact.
+ * A resumed run can finish with fewer than 25 remaining items. */
+export function rememberScope(
+  scope: BulkScope | undefined, count: number, logger: Pick<Logger, 'debug'>,
+): () => void {
+  const noop = () => {};
+  if (!scope) return noop;
+  try {
+    const current = pendingScope();
+    const raw = JSON.stringify(scope);
+    if (current) {
+      if (JSON.stringify(current.scope) !== raw) return noop;
+      return () => clearPendingScope(current.raw);
+    }
+    if (count < RESUME_THRESHOLD) return noop;
+    getZotero()?.Prefs.set(PENDING_INDEX_SCOPE, raw, true);
+    return () => clearPendingScope(raw);
+  } catch (e: any) {
+    logger.debug(`Could not persist resume scope: ${e?.message || e}`);
+    return noop;
+  }
+}
+
+async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string): Promise<void> {
   if (!canRunRepair(modelId, getActiveModelId())) {
     ctx.logger.info(`Dropping repair resume marker for inactive model ${modelId}`);
-    return clearPendingScope();
+    return clearPendingScope(raw);
   }
   const store = await ctx.ready();
   if (!store) return;
   const count = await store.countIndexedItems(modelId);
+  if (!ownsMarker(raw)) return;
   if (!count || !ctx.confirm(getString('repair-title'), getString('repair-resumeMessage', { count }))) {
-    return clearPendingScope();
+    return clearPendingScope(raw);
   }
   await ctx.repair(modelId);
 }
@@ -123,7 +143,7 @@ async function resolveScope(ctx: ResumeContext, scope: ItemScope, store: IVector
   }
 }
 
-async function resumeItems(ctx: ResumeContext, scope: ItemScope): Promise<void> {
+async function resumeItems(ctx: ResumeContext, scope: ItemScope, raw: string): Promise<void> {
   const store = await ctx.ready();
   if (!store) return;
   let resolved;
@@ -131,20 +151,23 @@ async function resumeItems(ctx: ResumeContext, scope: ItemScope): Promise<void> 
     resolved = await resolveScope(ctx, scope, store);
   } catch (e: any) {
     ctx.logger.debug(`Could not rebuild pending scope: ${e?.message || e}`);
-    return clearPendingScope();
+    return;
   }
   const regular = resolved.items.filter((item: any) => item?.isRegularItem?.());
   const { targets } = await indexingEngine.select(store, regular, scope.type === 'notes-backfill' ? 'backfill' : 'bulk');
-  if (!targets.length) return clearPendingScope();
+  if (!ownsMarker(raw)) return;
+  if (!targets.length) return clearPendingScope(raw);
   const message = getString('resume-message', { count: targets.length, scope: resolved.label });
-  if (!ctx.confirm(getString('resume-title'), message)) return clearPendingScope();
+  if (!ctx.confirm(getString('resume-title'), message)) return clearPendingScope(raw);
   ctx.logger.info(`Resuming bulk index for ${targets.length} items (${resolved.label})`);
   await ctx.index(targets, scope);
 }
 
 export async function checkAndOfferResume(ctx: ResumeContext): Promise<void> {
-  const scope = pendingScope();
-  if (!scope) return;
-  if (scope.type === 'repair') return resumeRepair(ctx, scope.modelId);
-  return resumeItems(ctx, scope);
+  let marker;
+  try { marker = pendingScope(); } catch { return; }
+  if (!marker) return;
+  const { scope, raw } = marker;
+  if (scope.type === 'repair') return resumeRepair(ctx, scope.modelId, raw);
+  return resumeItems(ctx, scope, raw);
 }

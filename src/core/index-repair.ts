@@ -1,5 +1,6 @@
 import { waitForLibraryItems } from '../utils/library-items';
-import { indexingEngine, PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from './indexing-engine';
+import { indexingEngine } from './indexing-engine';
+import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
 import { hasExcludeTag, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
@@ -61,18 +62,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     });
   }
 
-  const persistMarker = !ctx.items && items.length >= RESUME_THRESHOLD;
-  if (persistMarker) {
-    try {
-      Zotero.Prefs.set(PENDING_INDEX_SCOPE, JSON.stringify({ type: 'repair', modelId }), true);
-    } catch (e: any) {
-      logger.debug(`Could not persist repair resume scope: ${e?.message || e}`);
-    }
-  }
-  const clearMarker = () => {
-    if (!persistMarker) return;
-    try { Zotero.Prefs.clear(PENDING_INDEX_SCOPE, true); } catch { /* ignore */ }
-  };
+  const clearMarker = rememberScope(ctx.items ? undefined : { type: 'repair', modelId }, items.length, logger);
 
   const checkpoint = async () => {
     if (progress) {
