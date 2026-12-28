@@ -4,7 +4,14 @@ All notable changes to ZotSeek - Semantic Search for Zotero will be documented i
 
 ## [Unreleased]
 
+### Fixed
+- Concurrent full-text writes no longer redirect new passages to an unrelated SQLite row.
+- Automatic updates and note backfill in abstract mode keep previously indexed document passages, vectors and page coverage.
+- Backups record the actual schema version. Upgrading through v9 restores both passage indexes before the first search.
+- Builds and releases reject missing, incomplete or corrupt bundled ONNX weights, including Git LFS pointers.
+
 ### Changed
+- Index upgrades start at SQLite schema v7. Earlier index files require reindexing. ZotSeek leaves legacy tables in Zotero's database untouched.
 - CI now fails on any TypeScript error in the plugin or its tests. `npm run typecheck` runs the compiler directly with no list of accepted errors.
 - The search window, Similar Documents, JavaScript, REST and MCP now use the same search service and global vector cache.
 - Manual and automatic indexing, note backfill, model coverage and repair share one indexing engine. Normal indexing keeps the current embedding pipeline available to searches.

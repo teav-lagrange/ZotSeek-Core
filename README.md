@@ -530,6 +530,10 @@ The SQLite backend uses the **ATTACH DATABASE** pattern (inspired by Better BibT
 - **Reliable queries** - Uses `columnQueryAsync()` and `valueQueryAsync()` for robust data retrieval
 - **Clean uninstall** - Database file automatically removed when plugin is uninstalled
 
+ZotSeek-Core upgrades `zotseek.sqlite` from schema v7 or later. A new index starts at v10. The plugin leaves old `zs_*` tables in Zotero's own database untouched.
+
+If ZotSeek reports an unsupported index, quit Zotero, keep a backup of the data directory and move only `zotseek.sqlite` and its matching sidecar files out of the directory. Leave `zotero.sqlite` in place. Restart Zotero and index your library again.
+
 ### Copying the database between machines
 
 ZotSeek stores its embeddings in `zotseek.sqlite` inside your Zotero data directory. The file is local and is not synced by Zotero's built-in sync.
@@ -623,11 +627,12 @@ After installation, ZotSeek is ready to use — open **Zotero → Settings → Z
 
 ### For Developers
 
-Use Node.js 22.13 or newer for the SQLite tests. Use an isolated Zotero 11 profile for runtime checks.
+Use Node.js 22.13 or newer for the SQLite tests and install Git LFS for the bundled ONNX model. Both builds and the release script verify the size and SHA-256 of the model. Use an isolated Zotero 11 profile for runtime checks.
 
 ```bash
 git clone https://github.com/teav-lagrange/ZotSeek-Core
 cd ZotSeek-Core
+git lfs pull
 npm ci
 npm test
 npm run typecheck

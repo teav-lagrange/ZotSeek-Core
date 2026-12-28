@@ -84,6 +84,19 @@ Only a completed transaction advances
 the recorded item count. Repair reads the original extraction policy in
 `src/core/index-repair.ts`.
 
+When automatic indexing or note backfill runs in abstract mode, it reads the
+active model's stored body text and chunk numbers for change detection. It
+keeps those rows, vectors and page coverage in place, even with the PDF offline.
+New summary and note chunks use free slots. A collision rolls back the batch.
+The store resolves each inserted item by its unique library and item keys so
+an unrelated full-text write on the same connection cannot change its identity.
+
+The index starts at schema v10 for an empty file. Upgrades start at v7 and
+use the actual columns to determine the version. The v7 and v8 backups carry
+the source version. The v9 migration recreates both passage indexes in the
+same transaction as the table replacement. Earlier files require a new index.
+The plugin never imports or drops legacy tables in Zotero's own database.
+
 The bulk and automatic controllers in `src/ui/` translate engine events into
 progress messages. `src/core/indexing-resume.ts` validates the saved scope and
 resolves it against the current library before prompting. Resumed rebuilds

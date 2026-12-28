@@ -2,6 +2,10 @@
 
 Use the [build instructions](../README.md#for-developers) and [engineering rules](../AGENTS.md). Both the install manifest and the update manifest require Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
 
+## Bundled model
+
+Run `git lfs pull` before building. When replacing the bundled ONNX model, update the path, size and SHA-256 in `scripts/bundled-model.js` from the reviewed Git LFS pointer. Both builds check the source and copied file. The release script checks the source before changing versions and the build output before packaging.
+
 ## Runtime boundaries
 
 - Bootstrap owns one plugin instance. It forwards both library view events. `src/ui/native-menus.ts` registers menus once through MenuManager and uses the command context. `src/ui/toolbar-button.ts` attaches a button to each existing and newly loaded library view. Reader controls are added when Zotero renders its toolbar or text selection popup. Reopen an existing reader after enabling the plugin if its toolbar was already rendered.
