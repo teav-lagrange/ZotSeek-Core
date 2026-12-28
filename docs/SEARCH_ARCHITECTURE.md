@@ -17,12 +17,7 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
 5. [Semantic Search Pipeline](#semantic-search-pipeline)
    - [MaxSim Aggregation](#maxsim-aggregation)
    - [Parent-Child Retrieval Pattern](#parent-child-retrieval-pattern)
-6. [Related Passages in the Citation Dialog](#related-passages-in-the-citation-dialog)
-   - [When It Runs](#when-it-runs)
-   - [Relevance Floor](#relevance-floor)
-   - [Choosing and Ordering Passages](#choosing-and-ordering-passages)
-   - [Hooking the Dialog](#hooking-the-dialog)
-7. [Chunking Strategy](#chunking-strategy)
+6. [Chunking Strategy](#chunking-strategy)
    - [Trade-offs: Chunk Size Selection](#trade-offs-chunk-size-selection)
    - [Version-Aware Defaults](#version-aware-defaults)
    - [Paragraph-Based Chunking](#paragraph-based-chunking)
@@ -33,20 +28,20 @@ A comprehensive guide to how semantic and hybrid search works in ZotSeek.
    - [Note Backfill for Already-Indexed Items](#note-backfill-for-already-indexed-items)
    - [Partial Writes: Failed Chunks Never Count as Indexed](#partial-writes-failed-chunks-never-count-as-indexed)
    - [Index Repair (Verify and Repair Index)](#index-repair-verify-and-repair-index)
-8. [Section-Aware Chunking](#section-aware-chunking)
+7. [Section-Aware Chunking](#section-aware-chunking)
    - [References Filtering](#references-filtering)
-9. [Performance Optimizations](#performance-optimizations)
+8. [Performance Optimizations](#performance-optimizations)
    - [Embedding Reuse on Re-Index](#embedding-reuse-on-re-index)
-10. [Embedding Model Registry](#embedding-model-registry)
+9. [Embedding Model Registry](#embedding-model-registry)
     - [Curated Model Set](#curated-model-set)
     - [Partitioned Search by Model](#partitioned-search-by-model)
     - [Switching Models](#switching-models)
     - [Server-Backed Embeddings](#server-backed-embeddings)
-11. [Database Schema](#database-schema)
+10. [Database Schema](#database-schema)
     - [Stable Identity (Schema v8)](#stable-identity-schema-v8)
     - [Per-Model Embeddings (Schema v9)](#per-model-embeddings-schema-v9)
     - [Note Identity (Schema v10)](#note-identity-schema-v10)
-12. [Query Analysis](#query-analysis)
+11. [Query Analysis](#query-analysis)
     - [Resolving Keyword Matches to Papers](#resolving-keyword-matches-to-papers)
     - [Keyword Scoring](#keyword-scoring)
 
@@ -269,8 +264,6 @@ It is deliberately **not** applied to the fused result set, which means a keywor
 Measured on a 15,000-item library with the threshold at the user's 70%: `RCIS 2025` in hybrid mode returned **0 results**, while the same query at 0.3 returned 10, including the article whose note contains the string. Ordinary semantic queries were unaffected either way.
 
 The back-fill introduced in 1.21.0 (issue #44) is still there, and keyword-only hits still arrive with a score and a citable chunk. What changed in 1.22.0 is that the score is **reported, not enforced**: it tells the reader how semantically related the hit also happens to be, and nothing is filtered on it.
-
-The citation dialog applies a floor of its own on top of this one (see [Relevance Floor](#relevance-floor)); the search dialog, Find Similar and the MCP/REST endpoints do not.
 
 ### Which Chunk Represents a Keyword Hit
 
@@ -619,80 +612,6 @@ const key = returnAllChunks
   ? `${itemId}-${chunkIndex}`  // Unique per chunk
   : String(itemId);            // Unique per paper
 ```
-
----
-
-## Related Passages in the Citation Dialog
-
-Zotero's Add/Edit Citation dialog matches title, creator and year. `src/ui/citation-dialog.ts` adds a section of semantic matches to each dialog that opens.
-
-```
-typed text
-    │
-    ▼
-Zotero's own search (always first, never waits for ours)
-    │
-    ├── matched something ──► nothing else happens
-    │
-    ▼
-isWorthSearching(text)?  ──► no: nothing else happens
-    │ yes
-    ▼
-findRelatedPassages(text, libraries of the dialog)        src/core/related-passages.ts
-    │   floor = max(model floor, Min similarity)
-    │   best passage per paper, notes left out, top 30
-    │   short term: below the floor too, if a sentence holds all its words
-    │   reorder by shared words
-    ▼
-up to 8 papers not already cited, each with one sentence of its passage
-```
-
-### When It Runs
-
-| Condition | Detail |
-|-----------|--------|
-| Setting on | `citationDialog.enabled`, read when each dialog opens |
-| List mode, citing items | Not Library mode, notes or annotations |
-| Zotero matched nothing | No result among found, open, selected or cited items |
-| Text is a statement or a term | Statement: at least four words, three of them longer than two characters and neither stopwords nor numbers; or six CJK characters. Term: at least two words that are neither stopwords nor numbers, two letters being enough ("AI ethics"), and no year |
-| Something to search | At least one non-note passage indexed under the active model, in the libraries the dialog allows |
-
-Opening the dialog loads nothing: the model and the index load on the first search. The sentence is embedded as typed, with its punctuation, not as the cleaned text Zotero searches for. While the search runs a line says so, and after 15 seconds the line goes away.
-
-### Relevance Floor
-
-Every sentence is close to something, and the score that "unrelated" reaches differs between models. `src/core/relevance-floor.ts` measures it: 20 fixed sentences on unrelated subjects are embedded as queries, the best score of each over the whole index (notes left out) is taken, and `m` is the median of the 20.
-
-```
-floor = max(m + 0.15 * (1 - m), minSimilarityPercent / 100)
-```
-
-`m` is stored per model in the `relevanceFloor` preference, as `{ version, median, papers }`. It is measured again when the model has no entry, when the calibration version changes, or when the number of indexed papers has moved by more than 25%.
-
-### Choosing and Ordering Passages
-
-- Note passages are removed before the best passage per paper is chosen (`SearchOptions.candidateFilter`), so a paper whose note matches best is judged by its own text.
-- The 30 best papers above the floor are reordered by `score + 0.33 * (1 - m) * overlap`. `overlap` is the share of the sentence's meaningful words found in the title and passage, rarer words among the 30 counting more. Words are compared by their first seven letters. CJK words are not counted, so CJK order stays as scored. The floor is always checked against the original score.
-- The text shown is the sentence of the passage that shares most words with what was typed, or the first one when none does, clamped to two lines. The tooltip holds the passage, up to 1,500 characters.
-- "PDF p. N" is shown when the item has a PDF and the passage is not the title and abstract.
-
-On 70 sentences with one citation each, in a library of 2,601 papers with the default model, the cited paper was in the first 5 for 36 and in the first 8 for 39, counting other suitable papers as misses. 28 of 30 sentences on subjects the library does not cover showed nothing. Closeness is not support, and no score here tells the two apart, so the passage is always shown.
-
-### Short Terms
-
-The name of a concept scores lower than a sentence, even against the passage that defines it: "white box paradox" reaches 0.742 where the floor is 0.749. So for text with two or three meaningful words and no year (`isTerm()`: small words not counted, and a hyphenated word may count as several), a paper among the 30 closest is also kept when one sentence of its best passage has all the words of the term (`holdsTerm()`: any order, singular or plural). Neither the floor nor the Min similarity setting applies to those.
-
-The limit to the 30 closest is what keeps surnames out. Two surnames appear together in the text of every paper that cites them, but the model places them far from everything (best score 0.47 to 0.61 for 25 pairs, against 0.57 to 0.81 for 51 concepts). None of the 25 pairs found a paper, 42 of the 51 concepts did, and 10 terms on subjects the library does not cover found nothing. The cost is that a paper mentioning the term in passing, with another passage closer to it, is not listed. In a library, or a group the dialog is limited to, of 30 papers or fewer every paper is among the closest, so there two surnames do find the papers that cite both. Measured with the default model only.
-
-### Hooking the Dialog
-
-The dialog is Zotero's own window with no plugin API. `src/ui/citation-dialog-hook.ts` overrides methods on the objects of that one window, never on their classes:
-
-- It first checks that every member it uses exists. If one is missing, the dialog is left alone.
-- Zotero's method runs first, and an error in ours leaves Zotero's results as they are.
-- Zotero selects the first row of the list for Enter to cite. In our section that selection is cleared as the list is drawn, because the results can arrive just as Enter is pressed. Zotero's own rows keep it.
-- A paper picked from our section does not take a locator from the typed text, which would read "chapter 5" in a sentence as the locator of the citation.
-- Stopping the plugin removes the overrides from open dialogs.
 
 ---
 
@@ -1467,8 +1386,6 @@ Maximum: 1.00 (100%)
 | `hybridSearch.rrfK` | `60` | RRF constant (higher = more weight to top ranks) |
 | `hybridSearch.autoAdjustWeights` | `true` | Auto-adjust based on query analysis |
 | `minSimilarityPercent` | `30` | Minimum similarity of semantic matches |
-| `citationDialog.enabled` | `true` | Related passages in Zotero's citation dialog |
-| `relevanceFloor` | unset | Measured per model by ZotSeek, not a user setting (see [Relevance Floor](#relevance-floor)) |
 
 ### Chunking Settings
 
