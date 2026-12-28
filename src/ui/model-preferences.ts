@@ -23,7 +23,7 @@ async function maybePromptReindex(doc: any, modelId: string): Promise<void> {
   if (total === 0 || covered >= total) return;
   const missing = total - covered;
   const yes = Services.prompt.confirm(null, 'Index remaining items',
-    `This model covers ${covered} of ${total} items. Index the remaining ${missing} `
+    `This model covers ${covered} of ${total} items in the ZotSeek index. Try to index the remaining ${missing} `
     + `in the background now? You can keep using Zotero while it runs.`);
   if (yes) {
     const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
@@ -72,9 +72,9 @@ async function renderCoverage(doc: any): Promise<void> {
   const text = doc.createElement('span');
   text.textContent = total === 0
     ? 'No items indexed yet.'
-    : `${covered} of ${total} items searchable with the active model.`;
+    : `${covered} of ${total} items in the ZotSeek index covered by the active model.`;
   el.appendChild(text);
-  // When the active model doesn't cover the whole library yet, offer a button
+  // When the active model has incomplete index coverage, offer a button
   // to index the missing items (without having to switch models to get the prompt).
   if (total > 0 && covered < total) {
     const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;

@@ -1,12 +1,11 @@
 /**
  * Storage Factory - Provides the SQLite vector store
  *
- * SQLite is the only supported storage backend:
- * - O(1) indexed lookups
- * - In-memory caching with pre-normalized Float32Arrays for fast search
- * - Lower memory usage (loads on demand)
- * - Atomic updates (single row INSERT/UPDATE)
- * - Uses separate database file (zotseek.sqlite) attached to Zotero's connection
+ * Zotero attaches zotseek.sqlite to its own connection. putBatch writes
+ * items, model coverage and passages in one transaction per checkpoint.
+ * put writes a single passage through separate statements. It does not
+ * promise rollback of earlier statements if a later one fails.
+ * deleteItem and clear remove dependent rows in explicit transactions.
  */
 
 import { vectorStoreSQLite } from './vector-store-sqlite';
@@ -31,7 +30,7 @@ export interface IVectorStore {
   getItemChunksByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding[]>;
   getStoredDocument(libraryKey: string, itemKey: string, modelId: string): Promise<StoredDocument | null>;
   getChunkTextEmbeddings(libraryKey: string, itemKey: string, modelId: string, omitDocument?: boolean): Promise<Map<string, number[]>>;
-  deleteItem(libraryKey: string, itemKey: string): Promise<void>;
+  deleteItem(libraryKey: string, itemKey: string): Promise<boolean>;
   deleteChunksForItem(libraryKey: string, itemKey: string, modelId?: string): Promise<void>;
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;
   needsReindexByIdentity(libraryKey: string, itemKey: string, contentHash: string, modelId?: string): Promise<boolean>;
@@ -46,7 +45,7 @@ export interface IVectorStore {
   get(itemId: number): Promise<PaperEmbedding | undefined>;
   getItemChunks(itemId: number): Promise<PaperEmbedding[]>;
   deleteItemChunks(itemId: number, modelId?: string): Promise<void>;
-  delete(itemId: number): Promise<void>;
+  delete(itemId: number): Promise<boolean>;
   isIndexed(itemId: number): Promise<boolean>;
   needsReindex(itemId: number, contentHash: string): Promise<boolean>;
   getIndexStatusMap(itemIds: number[]): Promise<Map<number, ItemIndexStatus>>;

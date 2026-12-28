@@ -188,7 +188,7 @@
               data-l10n-id="zotseek-pref-rebuildIndex" />
     </hbox>
     <html:p data-l10n-id="zotseek-pref-rebuildIndexDesc" style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 6px 0 0 0;">
-      Clear and re-index all items with current settings. Use after changing indexing mode.
+      Clear the index for all libraries and models, then index eligible items in the selected scope with the active model.
     </html:p>
   </vbox>
 </groupbox>
@@ -267,7 +267,7 @@
     but your current setting is <html:strong id="zotseek-warning-current-mode">Abstract Only</html:strong>.
   </html:p>
   <html:p data-l10n-id="zotseek-pref-indexModeMismatchAction" style="color: var(--zotseek-text-secondary); margin: 4px 0;">
-    Click "Rebuild Index" below to apply your new indexing mode setting.
+    Use "Rebuild Index" to apply the new mode across the selected scope.
   </html:p>
 </html:div>
 
@@ -404,7 +404,7 @@
                 style="width: 160px; padding: 4px 8px; border-radius: 4px; border-width: 1px; border-style: solid;" />
   </html:div>
   <html:p data-l10n-id="zotseek-pref-excludeTagDesc" style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 4px 0 0 24px;">
-    Items with this tag will be skipped during indexing. Leave empty to disable.
+    Skip tagged items during indexing. Saved passages remain searchable. Leave empty to disable.
   </html:p>
 </groupbox>
 
@@ -451,7 +451,7 @@
                   id="zotseek-pref-maxTokens"
                   class="zotseek-input"
                   min="200" max="8000" step="100"
-                  value="800"
+                  value="2000"
                   style="width: 70px; padding: 4px 8px; border-radius: 4px; border-width: 1px; border-style: solid;" />
       <html:span data-l10n-id="zotseek-pref-maxTokensDesc" style="font-size: 11px; color: var(--zotseek-text-secondary); margin-left: 12px;">Chunk size ceiling (200-8000)</html:span>
 
@@ -459,7 +459,7 @@
       <html:input type="number"
                   id="zotseek-pref-maxChunksPerPaper"
                   class="zotseek-input"
-                  min="1" max="200" step="10"
+                  min="1" max="200" step="1"
                   value="100"
                   style="width: 70px; padding: 4px 8px; border-radius: 4px; border-width: 1px; border-style: solid;" />
       <html:span data-l10n-id="zotseek-pref-maxChunksDesc" style="font-size: 11px; color: var(--zotseek-text-secondary); margin-left: 12px;">Limit for long documents (1-200)</html:span>

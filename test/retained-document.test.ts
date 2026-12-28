@@ -74,7 +74,7 @@ for (const kind of ['auto', 'backfill'] as const) {
     assert.equal(rows[1].attachmentKey, 'BBBB3333');
     const passages = rows.map(r => ({ text: r.chunkText!, attachmentKey: r.attachmentKey, pageNumber: r.pageNumber }));
     assert.deepEqual(Object.values(status), [19, 21, 1, hashPassages(passages)]);
-    assert.equal((await update()).guarded, 1);
+    assert.equal((await update()).unchanged, 1);
     removeNote();
     assert.equal((await update()).recorded, 1);
     assert.equal((await store.getAllCached(undefined, model)).length, 20);

@@ -15,7 +15,7 @@ import { embeddingPipeline } from './core/embedding-pipeline';
 import { searchService } from './core/search-service';
 import type { SearchResult } from './core/search-engine';
 import { indexingEngine, PENDING_INDEX_SCOPE } from './core/indexing-engine';
-import { hasExcludeTag } from './core/indexing-targets';
+import { hasExcludeTag } from './core/index-settings';
 import { runIndexRepair } from './core/index-repair';
 import { ZoteroAPI } from './utils/zotero-api';
 import { getIndexingMode } from './utils/chunker';
@@ -68,7 +68,7 @@ function makeNoteBackfillDeps(store: IVectorStore): NoteBackfillDeps {
   };
 }
 
-function invalidateItems(ids: number[]): void {
+function invalidateItems(ids?: number[]): void {
   itemTreeIndexColumn.invalidate(ids);
 }
 
@@ -296,11 +296,9 @@ class ZotSeekPlugin {
   private async initializeCore(): Promise<void> {
     this.logger.info('Initializing core modules...');
 
-    // Get SQLite vector store (lazy initialization)
+    // Obtain the shared store here. Registering the status column opens
+    // SQLite during startup. The embedding model loads separately on demand.
     this.vectorStore = getVectorStore();
-
-    // Don't initialize store on startup - do it lazily on first use
-    this.logger.info('Vector store configured (will initialize on first use)');
 
     this.initialized = true;
   }
@@ -408,6 +406,7 @@ class ZotSeekPlugin {
       if (this.vectorStore) {
         progressWindow.updateProgress(getString('indexing-deletingAll'), 50);
         await indexingEngine.clear(this.vectorStore);
+        invalidateItems();
 
         progressWindow.complete(getString('indexing-clearedSuccess'));
         this.logger.info('Index cleared via preferences');
@@ -432,8 +431,10 @@ class ZotSeekPlugin {
   }
 
   /**
-   * Public method to rebuild the index (clear + reindex)
-   * This ensures the new indexing mode setting is applied
+   * Ask before rebuilding, then confirm the resolved library scope.
+   * With eligible targets, the writer prepares the active model and pauses
+   * searches before clearing every library and model. Only eligible items
+   * in the confirmed scope are then indexed for the active model.
    */
   public async rebuildIndex(): Promise<void> {
     const Z = getZotero();
@@ -588,7 +589,7 @@ class ZotSeekPlugin {
   }
 
   /**
-   * Index all libraries (user + groups)
+   * Index My Library, optionally including accessible groups.
    */
 
   private async onIndexLibrary(rebuild = false): Promise<void> {
@@ -626,8 +627,8 @@ class ZotSeekPlugin {
 
     const confirmed = Services.prompt.confirm(
       Z.getMainWindow(),
-      getString('indexing-updateTitle'),
-      getString('indexing-updateConfirmMsg', { scope: scopeLabel })
+      getString(rebuild ? 'indexing-rebuildConfirmTitle' : 'indexing-updateTitle'),
+      getString(rebuild ? 'indexing-rebuildScope' : 'indexing-updateConfirmMsg', { scope: scopeLabel })
     );
 
     if (!confirmed) return;
@@ -838,9 +839,9 @@ class ZotSeekPlugin {
       await this.ensureStoreReady();
       if (!this.vectorStore) return;
 
-      const regular = selectedItems.filter((item: any) => item.isRegularItem());
-      await indexingEngine.removeItems(this.vectorStore, regular.map((item: any) => item.id));
-      const removed = regular.length;
+      const ids = selectedItems.filter(item => item.isRegularItem()).map(item => item.id);
+      const removed = await indexingEngine.removeItems(this.vectorStore, ids);
+      if (removed) invalidateItems(ids);
       const msg = removed > 0
         ? getString('indexing-removedItems', { count: removed })
         : getString('indexing-notInIndex');
@@ -854,7 +855,7 @@ class ZotSeekPlugin {
 
   /**
    * Index items for semantic search
-   * Uses the configurable indexing mode (abstract, fulltext, or hybrid)
+   * Current modes are abstract and full. Legacy mode names occur only in saved statistics.
    *
    * Implements checkpoint/incremental saving:
    * - Checks active-model summaries and child notes before skipping an item
@@ -1026,7 +1027,7 @@ class ZotSeekPlugin {
       const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId);
       if (missing === 0) {
 
-        progressWin.complete('All items already covered by this model.');
+        progressWin.complete('This model covers every item in the ZotSeek index.');
 
         return;
       }

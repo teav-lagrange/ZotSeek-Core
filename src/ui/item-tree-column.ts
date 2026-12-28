@@ -13,6 +13,7 @@
  * - "Outdated" detection is cheap: compares item.dateModified to indexed_at.
  */
 
+import { hasExcludeTag } from '../core/index-settings';
 import { Logger } from '../utils/logger';
 import { IVectorStore, ItemIndexStatus } from '../core/storage-factory';
 import { identityFromItem, StableIdentity } from '../core/identity-resolver';
@@ -38,10 +39,14 @@ interface CacheEntry {
 const CACHE_TTL_MS = 60 * 1000;        // Status cache stays warm for 1 minute
 const BATCH_HYDRATE_SIZE = 200;        // Max ids to hit the DB with at once
 const COLUMN_DATA_KEY = 'zotseek-index-status';
-const EXCLUDE_TAG = 'zotseek:exclude'; // Must match hasExcludeTag() in index.ts
 
-// Single-character status glyphs — kept ASCII-only so the column stays
-// readable in all themes and is safe across Zotero versions.
+// Zotero stores SQL dates in UTC. ISO timestamps may already include an offset.
+function utcTime(value: string): number {
+  const iso = value.replace(' ', 'T');
+  return Date.parse(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$/.test(iso) ? iso + 'Z' : iso);
+}
+
+// Unicode status glyphs. An empty cell means no coverage under the active model.
 const GLYPHS: Record<IndexState, string> = {
   'not-indexed': '',
   'indexed': '✓',
@@ -53,7 +58,9 @@ const GLYPHS: Record<IndexState, string> = {
 export class ItemTreeIndexColumn {
   private logger = new Logger('IndexColumn');
   private cache = new Map<number, CacheEntry>();
-  private pending = new Map<number, Promise<void>>();
+  private pending = new Set<number>();
+  private revision = 0;
+  private tagObserver?: symbol;
   private registeredKey: string | null = null;
   private vectorStore: IVectorStore | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -89,6 +96,7 @@ export class ItemTreeIndexColumn {
         return;
       }
       this.registeredKey = key;
+      this.tagObserver = Zotero.Prefs.registerObserver?.('zotseek.excludeTag', () => this.refreshTree(), true);
       const pane = Zotero.getMainWindow()?.ZoteroPane;
       await this.onViewReady(pane, pane?.itemsView);
       this.logger.info(`Registered item-tree column "${COLUMN_DATA_KEY}"`);
@@ -107,9 +115,14 @@ export class ItemTreeIndexColumn {
     } catch (e: any) {
       this.logger.warn(`Failed to unregister column: ${e?.message || e}`);
     }
+    if (this.tagObserver) {
+      Zotero.Prefs.unregisterObserver(this.tagObserver);
+      this.tagObserver = undefined;
+    }
     this.registeredKey = null;
     this.cache.clear();
     this.pending.clear();
+    this.revision++;
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = null;
@@ -143,6 +156,7 @@ export class ItemTreeIndexColumn {
    * The next paint will re-hydrate from the DB.
    */
   invalidate(itemIds?: number[]): void {
+    this.revision++;
     if (!itemIds) {
       this.cache.clear();
       // Force the tree to repaint
@@ -167,6 +181,9 @@ export class ItemTreeIndexColumn {
       return '';
     }
 
+    // A tag skips future indexing. It can mask existing coverage without deleting it.
+    if (hasExcludeTag(item)) return GLYPHS.excluded;
+
     const cached = this.cache.get(item.id);
     if (cached && (Date.now() - cached.cachedAt) < CACHE_TTL_MS) {
       return this.renderState(cached.state, item, cached.status);
@@ -182,31 +199,21 @@ export class ItemTreeIndexColumn {
    * tick into a single DB query.
    */
   private scheduleHydration(itemId: number): void {
-    if (this.pending.has(itemId)) return;
-
-    // Mark this id as pending immediately so duplicate requests don't queue
-    const placeholder = new Promise<void>((resolve) => {
-      // Microtask defer — batches up everything Zotero asks for in this paint
-      Promise.resolve().then(async () => {
-        let hydrated = false;
-        try {
-          // Drain all ids that ended up pending during the same microtask
-          const ids = Array.from(this.pending.keys()).slice(0, BATCH_HYDRATE_SIZE);
-          if (ids.length > 0) {
-            await this.hydrateBatch(ids);
-            hydrated = true;
-          }
-        } finally {
-          for (const id of this.pending.keys()) this.pending.delete(id);
-          resolve();
-          if (hydrated) this.refreshTree();
-        }
-      });
+    const scheduled = this.pending.size > 0;
+    this.pending.add(itemId);
+    if (scheduled) return;
+    void Promise.resolve().then(async () => {
+      const ids = [...this.pending];
+      this.pending.clear();
+      const revision = this.revision;
+      for (let start = 0; start < ids.length && revision === this.revision; start += BATCH_HYDRATE_SIZE) {
+        await this.hydrateBatch(ids.slice(start, start + BATCH_HYDRATE_SIZE), revision);
+      }
+      this.refreshTree();
     });
-    this.pending.set(itemId, placeholder);
   }
 
-  private async hydrateBatch(ids: number[]): Promise<void> {
+  private async hydrateBatch(ids: number[], revision: number): Promise<void> {
     if (!this.vectorStore || ids.length === 0) return;
     try {
       // Resolve items and their stable identities up front. We do the
@@ -225,6 +232,8 @@ export class ItemTreeIndexColumn {
         ? await this.vectorStore.getIndexStatusByIdentity(identities)
         : new Map<string, ItemIndexStatus>();
 
+      // A clear, removal or write can commit while the batch is being read.
+      if (revision !== this.revision) return;
       const now = Date.now();
       // Build a per-item-id view that downstream cache lookups expect.
       const seen = new Set<number>();
@@ -254,22 +263,12 @@ export class ItemTreeIndexColumn {
 
   /**
    * Resolve the displayed glyph for an item, refining the cached state
-   * with item-side info (exclusion tag, dateModified vs indexed_at).
+   * with the parent item’s current modification date.
    */
   private renderState(baseState: IndexState, item: any, status: ItemIndexStatus | null): string {
-    // Exclusion overrides everything — the user explicitly opted this item out
-    if (hasZotseekExcludeTag(item)) return GLYPHS['excluded'];
-
-    if (baseState === 'not-indexed') return GLYPHS['not-indexed'];
-
-    // Outdated detection — cheap string comparison on ISO timestamps
-    if (status && status.indexedAt) {
-      const dateModified: string | undefined = item.dateModified;
-      if (dateModified && dateModified > status.indexedAt) {
-        return GLYPHS['outdated'];
-      }
+    if (status?.indexedAt && item.dateModified && utcTime(item.dateModified) > utcTime(status.indexedAt)) {
+      return GLYPHS.outdated;
     }
-
     return GLYPHS[baseState];
   }
 
@@ -303,23 +302,6 @@ export class ItemTreeIndexColumn {
       }
     }, 500);
   }
-}
-
-/**
- * Module-level helper (matches the pattern documented in CLAUDE.md
- * for utility functions inside the IIFE bundle).
- */
-function hasZotseekExcludeTag(item: any): boolean {
-  try {
-    if (typeof item.getTags !== 'function') return false;
-    const tags = item.getTags() as Array<{ tag: string }>;
-    for (const t of tags) {
-      if (t.tag === EXCLUDE_TAG) return true;
-    }
-  } catch {
-    // ignore
-  }
-  return false;
 }
 
 export const itemTreeIndexColumn = new ItemTreeIndexColumn();

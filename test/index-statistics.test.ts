@@ -10,6 +10,7 @@ const logger = { debug() {}, error() {}, warn() {} };
 
 test('statistics read scalar metadata, including legacy modes and numeric durations', async () => {
   const { store } = await openTestStore();
+  await store.put(passage('TEST0001'));
   assert.equal(await store.getMetadata('missing'), undefined);
   for (const [mode, label] of [['hybrid', 'Full Paper'], ['fulltext', 'Full Paper'],
     ['full', 'Full Paper'], ['abstract', 'Abstract Only'], ['custom', 'custom']]) {
@@ -18,7 +19,7 @@ test('statistics read scalar metadata, including legacy modes and numeric durati
     const stats = await getIndexStatistics(async () => store, logger);
     assert.equal(stats.indexedWithMode, label);
     assert.equal(stats.lastIndexDuration, '1m 1s');
-    assert.equal(stats.indexedPapers, 0);
+    assert.equal(stats.indexedPapers, 1);
   }
   await store.setMetadata('lastIndexDurationMs', '0');
   assert.equal((await getIndexStatistics(async () => store, logger)).lastIndexDuration, '0ms');
@@ -28,6 +29,7 @@ test('statistics read scalar metadata, including legacy modes and numeric durati
 
 test('missing metadata does not hide the rest of the statistics', async () => {
   const { store } = await openTestStore();
+  await store.put(passage('TEST0001'));
   const stats = await getIndexStatistics(async () => ({
     getStats: () => store.getStats(),
     getDatabasePath: () => store.getDatabasePath(),
@@ -38,7 +40,7 @@ test('missing metadata does not hide the rest of the statistics', async () => {
   }), logger);
   assert.equal(stats.indexedWithMode, undefined);
   assert.equal(stats.lastIndexDuration, '1.3s');
-  assert.equal(stats.lastIndexed, 'Never');
+  assert.notEqual(stats.lastIndexed, 'Never');
 });
 
 test('an absent store and a failed store retain distinct public summaries', async () => {
@@ -138,4 +140,37 @@ test('a failed SQL read rejects instead of reporting an empty index', async () =
   db.exec('DROP TABLE zotseek.chunks');
   await assert.rejects(store.getStats(), /no such table/);
   await assert.rejects(runIndexStatusTool(store), /no such table/);
+});
+
+test('clearing an index removes run metadata in the same transaction and preserves schema history', async () => {
+  const { store, db } = await openTestStore();
+  await store.put(passage('TEST0001'));
+  assert.equal(await store.getMetadata('schema_version'), 11);
+  await store.setMetadata('v8_migration_matched', '19');
+  await store.setMetadata('indexingMode', 'full');
+  await store.setMetadata('lastIndexDurationMs', '61234');
+  db.exec(`CREATE TRIGGER zotseek.keep_metadata BEFORE DELETE ON metadata
+    BEGIN SELECT RAISE(ABORT, 'metadata blocked'); END`);
+  await assert.rejects(store.clear(), /metadata blocked/);
+  assert.equal((await store.getStats()).indexedPapers, 1);
+  assert.equal(await store.getMetadata('indexingMode'), 'full');
+  db.exec('DROP TRIGGER zotseek.keep_metadata');
+  await store.clear();
+  const stats = await getIndexStatistics(async () => store, logger);
+  assert.equal(stats.indexedPapers, 0);
+  assert.equal(stats.indexedWithMode, undefined);
+  assert.equal(stats.lastIndexDuration, undefined);
+  assert.equal(await store.getMetadata('schema_version'), 11);
+  assert.equal(await store.getMetadata('v8_migration_matched'), 19);
+});
+
+test('a previously emptied index hides stale run details without changing its metadata', async () => {
+  const { store } = await openTestStore();
+  await store.setMetadata('indexingMode', 'full');
+  await store.setMetadata('lastIndexDurationMs', '61234');
+  const stats = await getIndexStatistics(async () => store, logger);
+  assert.equal(stats.lastIndexed, 'Never');
+  assert.equal(stats.indexedWithMode, undefined);
+  assert.equal(stats.lastIndexDuration, undefined);
+  assert.equal(await store.getMetadata('indexingMode'), 'full');
 });

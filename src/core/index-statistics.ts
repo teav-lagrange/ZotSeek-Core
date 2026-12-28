@@ -88,8 +88,9 @@ export async function getIndexStatistics(ready: () => Promise<StatsStore | null>
       return unavailable(false);
     }
     const stats = await store.getStats();
-    const indexedWithMode = modeLabel(await metadata(store, 'indexingMode', logger));
-    const ms = parseInt(await metadata(store, 'lastIndexDurationMs', logger) || '', 10);
+    // Older clears and removal of the final item can leave stale run metadata.
+    const indexedWithMode = stats.indexedPapers ? modeLabel(await metadata(store, 'indexingMode', logger)) : undefined;
+    const ms = stats.indexedPapers ? parseInt(await metadata(store, 'lastIndexDurationMs', logger) || '', 10) : NaN;
     return {
       indexedPapers: stats.indexedPapers,
       totalChunks: stats.totalChunks,

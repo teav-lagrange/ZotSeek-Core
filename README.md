@@ -326,13 +326,13 @@ ZotSeek adds a "ZotSeek" column to the Zotero item list so you can see at a glan
 
 | Glyph | Meaning |
 |-------|---------|
-| `✓` | Fully indexed |
-| `◐` | Partial — the paper hit the *Max Chunks per Paper* limit and only part of its content is in the index. Raise the limit or switch to Abstract mode to capture the full text. |
-| `↻` | Out of date — the item was modified after it was indexed. Re-index to refresh. |
-| `⊘` | Excluded — the item carries the `zotseek-exclude` tag. |
-| *(empty)* | Not indexed. |
+| `✓` | The active model covers the item. |
+| `◐` | The item hit the passage limit. Raise **Max chunks per paper** and run **Verify and Repair Index** to include more text. |
+| `↻` | Zotero modified the parent item after indexing. This compares timestamps in UTC. |
+| `⊘` | The item carries the configured exclusion tag, even if it already has indexed passages. |
+| *(empty)* | No completed coverage for the active model, or a child item without its own row. |
 
-After indexing, a one-line summary in the progress window also warns when any paper hit the chunk limit, and the same warning is written to the debug log per affected paper.
+**Update Entire Library** compares titles, abstracts and enabled child notes, including deleted notes. It skips unchanged inputs without reopening PDFs. For changes to the PDF alone, use **Verify and Repair Index**. If a Full Document update cannot extract text from a registered PDF, it warns and keeps existing passages. Restore access to the file and retry the update.
 
 ### Indexing Child Notes
 
@@ -348,14 +348,14 @@ Enable **"Also index child notes"** in Settings to make the text of notes attach
 
 #### Adding Notes to Items That Are Already Indexed
 
-**Add Note Text to Existing Items** targets indexed items with notes. **Update Entire Library** also checks edited titles, abstracts and enabled child notes, including deleted notes. It skips unchanged items without reading their PDFs.
+**Add Note Text to Existing Items** targets indexed items with notes. For deleted notes, use **Update Entire Library**.
 
 - **What it picks up:** items that are **already indexed**, and that have at least one note which is not in the trash. Items that are not indexed yet are left alone, since **Update Entire Library** covers those, notes included.
 - **Scope:** your personal library, or every library, following the same **Index scope** setting as Update Entire Library.
 - **Cost:** existing embeddings are reused, so only the note text goes to the model. In Full Document mode each candidate PDF is still read again to confirm the rest of the item has not changed, so the run is much faster than re-indexing from scratch but not instant.
 - **Interruptions:** pause, cancel and resume-after-a-crash behave exactly as they do for Update Entire Library.
 - **If the setting is off**, the action stops and asks you to turn it on first; there would be no note text to add.
-- **Running it again is safe.** Items whose notes are already indexed are left untouched rather than rewritten, and are reported as such at the end of the run.
+- **Repeat runs** skip unchanged content. If a PDF cannot be read, the previous passages are retained and the summary reports a warning.
 
 ### Verify and Repair Index
 
@@ -759,21 +759,15 @@ ZotSeek can automatically index papers as you add them to your library:
 **Manual removal:** To remove specific items from the index without deleting them:
 1. Select one or more items in Zotero
 2. Right-click → **ZotSeek → "Remove from Index"**
-3. A notification confirms how many items were removed
+3. The notification counts papers actually removed across all models. Repeating the operation reports zero.
 
-This is useful when you want to re-index specific items (e.g., after updating a PDF), or to exclude items from search results without deleting them from your library.
+**Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** also clears the entire index, then indexes eligible items only in the confirmed scope with the active model. Declining either prompt, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
 
 ### Excluding Items from Indexing
 
-You can prevent specific items from being indexed by tagging them:
+Under **Settings → ZotSeek → Indexing → Exclusions**, set **Exclude tag** (default `zotseek-exclude`). Add the tag to papers you want future indexing runs to skip. Leave the field empty to disable the rule.
 
-1. Select one or more items in Zotero
-2. Add the tag `zotseek-exclude` (or your custom tag name)
-3. These items will be skipped during all indexing operations
-
-**Customizing the tag name:** Go to **Zotero → Settings → ZotSeek → Advanced Settings** and change the **Exclude tag** field. Leave it empty to disable tag-based exclusion.
-
-**Tip:** Use Zotero's advanced search (Edit → Advanced Search) to find items by title, type, collection, etc., then bulk-tag them. This is more flexible than regex-based filtering since it leverages Zotero's native search capabilities.
+The tag leaves existing passages searchable. Use **Remove from Index** as well to remove stored passages. Zotero’s own keyword search can still return the paper.
 
 ### ZotSeek Search Dialog
 
@@ -825,8 +819,8 @@ Preferences are stored in Zotero's preferences system:
 
 | Preference | Default | Description |
 |------------|---------|-------------|
-| `zotseek.minSimilarityPercent` | `30` | Minimum similarity % for semantic matches; keyword matches are never filtered by it |
-| `zotseek.topK` | `20` | Maximum number of results |
+| `zotseek.minSimilarityPercent` | `30` | Minimum similarity for semantic matches (0–100%) |
+| `zotseek.topK` | `20` | Maximum number of results (5–100) |
 | `zotseek.autoIndex` | `false` | Automatically index new papers when added |
 | `zotseek.autoIndexDelay` | `10` | Seconds to wait after last item before auto-indexing (1-300) |
 | `zotseek.noteIndexDelay` | `60` | Seconds to wait after a note edit before re-indexing its parent (requires `zotseek.autoIndex`) |
@@ -837,8 +831,8 @@ Preferences are stored in Zotero's preferences system:
 |------------|---------|-------------|
 | `zotseek.indexingMode` | `"full"` | `"abstract"` or `"full"` |
 | `zotseek.indexNotes` | `false` | Also index the text of child notes attached to an item |
-| `zotseek.maxTokens` | `2000` | Max tokens per chunk |
-| `zotseek.maxChunksPerPaper` | `100` | Max chunks per paper |
+| `zotseek.maxTokens` | `2000` | Max tokens per chunk (200–8000) |
+| `zotseek.maxChunksPerPaper` | `100` | Max chunks per paper (1–200) |
 | `zotseek.excludeBooks` | `true` | Skip books during indexing and exclude them from search results |
 | `zotseek.excludeTag` | `"zotseek-exclude"` | Tag name to skip items during indexing (empty to disable) |
 

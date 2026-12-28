@@ -3,6 +3,7 @@ import { closeProgressWindows } from './utils/stable-progress';
 import { getZotero } from './utils/zotero-helper';
 import type { Logger } from './utils/logger';
 import type { IVectorStore } from './core/storage-factory';
+import { DEFAULT_EXCLUDE_TAG, DEFAULT_MODE, NUMBER_SETTINGS } from './core/index-settings';
 import { indexingEngine } from './core/indexing-engine';
 import { autoIndexManager } from './core/auto-index-manager';
 import { isSearchInProgress } from './core/search-activity';
@@ -147,15 +148,15 @@ export class PluginLifecycle {
     // Store minSimilarity as int (30 = 0.3, divide by 100 when reading)
     // Using nomic-embed-text-v1.5 with 8192 token context window
     const defaults: { [key: string]: any } = {
-      'zotseek.minSimilarityPercent': 30,  // 30% = 0.3
-      'zotseek.topK': 20,
+      'zotseek.minSimilarityPercent': NUMBER_SETTINGS.minSimilarityPercent.initial,  // 30% = 0.3
+      'zotseek.topK': NUMBER_SETTINGS.topK.initial,
       'zotseek.autoIndex': false,
       'zotseek.autoIndexDelay': 10,   // Seconds to wait after last item before auto-indexing
-      'zotseek.indexingMode': 'full',  // 'abstract' or 'full' - full paper mode is default for better search quality
-      'zotseek.maxTokens': 2000,       // Firefox 140+ handles larger chunks efficiently
-      'zotseek.maxChunksPerPaper': 100,
+      'zotseek.indexingMode': DEFAULT_MODE,
+      'zotseek.maxTokens': NUMBER_SETTINGS.maxTokens.initial,       // Firefox 140+ handles larger chunks efficiently
+      'zotseek.maxChunksPerPaper': NUMBER_SETTINGS.maxChunksPerPaper.initial,
       'zotseek.excludeBooks': true,        // Exclude books from search/indexing by default
-      'zotseek.excludeTag': 'zotseek-exclude', // Tag name to exclude items from indexing
+      'zotseek.excludeTag': DEFAULT_EXCLUDE_TAG,
       'zotseek.indexStatusColumn.firstShown': false, // First-run flag for index-status column
       'zotseek.mcpServer.enabled': false, // Opt-in local MCP/REST endpoints for AI agents
       'zotseek.embeddingModel': 'nomic-embed-text-v1.5',

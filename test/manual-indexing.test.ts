@@ -1,9 +1,10 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IndexingEngine, PENDING_INDEX_SCOPE } from '../src/core/indexing-engine';
+import { IndexingEngine, indexingEngine, PENDING_INDEX_SCOPE } from '../src/core/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import { closeProgressWindows } from '../src/utils/stable-progress';
+import { runAutoIndex } from '../src/ui/auto-index-controller';
 import { runBulkIndex } from '../src/ui/bulk-index-controller';
 import { textExtractor } from '../src/core/text-extractor';
 
@@ -28,7 +29,8 @@ async function fixture(extractor?: ConstructorParameters<typeof IndexingEngine>[
     getNotes:()=>i === 0 ? [99] : [], getTags:()=>[],
   }));
   z.Items.get = (id:number) => items[id-1];
-  z.Items.getAsync = async (id:number) => id===99 ? note : items[id-1];
+  const pdf = { isAttachment: () => true, isPDFAttachment: () => true, attachmentMIMEType: 'application/pdf' };
+  z.Items.getAsync = async (id:number) => id === 100 ? pdf : id === 99 ? note : items[id-1];
   const update = (selected: typeof items) => engine.run(async () => {
     const { targets, updates } = await engine.select(store, selected, 'bulk');
     return engine.process(store, logger, targets, model, {kind:'bulk',mode:'abstract',updates}, () => {});
@@ -111,7 +113,7 @@ test('empty extraction preserves the last writing mode, duration and existing pa
   await store.setMetadata('lastIndexDurationMs','1234');
   z.prefs.set('zotseek.indexingMode','abstract');
   const result = await runBulkIndex(ctx, [items[0]], undefined, false, engine);
-  assert.equal(result.status,'unchanged');
+  assert.equal(result.status,'skipped');
   assert.equal(await store.getMetadata('indexingMode'),'full');
   assert.equal(await store.getMetadata('lastIndexDurationMs'),1234);
   assert.deepEqual(await store.getCoverage(model), { covered:1, total:1 });
@@ -173,4 +175,110 @@ test('an extraction warning returns a partial result and keeps the previous meta
   const outcome = await runBulkIndex(ctx, [items[0]], undefined, false, engine);
   assert.deepEqual(outcome, {status:'partial', recorded:0, chunks:0, failedChunks:0, failedExtractions:1});
   assert.equal(await store.getMetadata('indexingMode'),'full');
+});
+
+test('removal counts each stored paper once across models and ignores missing or repeated ids', async () => {
+  const { items, store, engine, update } = await fixture();
+  await update([items[0]]);
+  const [row] = await store.getItemChunksByIdentity('user', items[0].key);
+  await store.put({ ...row, modelId: 'other' });
+  await store.put({ ...row, modelId: 'other', itemKey: items[2].key });
+  assert.equal(await engine.removeItems(store, [1, 2, 1, 3, 42]), 2);
+  assert.equal((await store.getStats()).totalChunks, 0);
+  assert.equal(await engine.removeItems(store, [1, 2, 3]), 0);
+});
+
+test('a PDF read failure preserves the previous index, warns and permits a retry', async () => {
+  let readable = false;
+  const { ctx, engine, items, store, update, z } = await fixture({
+    async extractChunksFromItems(batch, mode) {
+      const row = await textExtractor.extractChunksFromItem(batch[0], 'abstract');
+      assert.ok(row);
+      if (mode === 'full' && readable) {
+        row.chunks.push({index: 1, text: 'Recovered PDF passage', type: 'content'});
+      }
+      return [row];
+    },
+  });
+  const item = items[1];
+  Object.assign(item, { getAttachments: () => [100] });
+  await update([item]);
+  const [summary] = await store.getItemChunksByIdentity('user', item.key);
+  await store.put({ ...summary, chunkIndex: 1, textSource: 'content', chunkText: 'Previous PDF passage' });
+  z.prefs.set('zotseek.indexingMode', 'full');
+  item.title = 'Revised title';
+  const submit = () => runBulkIndex(ctx, [item], undefined, false, engine);
+  const before = await store.getItemChunksByIdentity('user', item.key);
+  const result = await submit();
+  assert.equal(result.status, 'partial');
+  assert.deepEqual(await store.getItemChunksByIdentity('user', item.key), before);
+  if (result.status !== 'partial') throw Error('expected retained PDF');
+  assert.equal(result.failedExtractions, 1);
+  assert.equal(result.retainedPdfs, 1);
+  assert.equal(result.recorded, 0);
+  readable = true;
+  assert.equal((await submit()).status, 'completed');
+  assert.equal((await store.getItemChunksByIdentity('user', item.key))[1].chunkText, 'Recovered PDF passage');
+  assert.equal((await submit()).status, 'unchanged');
+});
+
+test('automatic indexing warns about an unreadable PDF even with an unchanged summary', async () => {
+  const { ctx, items, update, z } = await fixture();
+  const [first, item] = items;
+  await update([first, item]);
+  const messages: string[] = [];
+  let errors = 0;
+  z.ProgressWindow = class {
+    changeHeadline() {}
+    show() {}
+    startCloseTimer() {}
+    ItemProgress = class {
+      constructor(_icon: string, text: string) { messages.push(text); }
+      setError() { errors++; }
+      setProgress() {}
+      setText(text: string) { messages.push(text); }
+      setItemTypeAndIcon() {}
+    };
+  };
+  z.prefs.set('zotseek.indexingMode', 'full');
+  const submit = () => indexingEngine.run(() => runAutoIndex(ctx, [first, item]));
+  await submit();
+  assert.equal(messages.at(-1), 'zotseek-indexing-alreadyUpToDate');
+  assert.equal(errors, 0);
+  messages.length = 0;
+  Object.assign(item, { isRegularItem: () => true, getAttachments: () => [100] });
+  await submit();
+  assert.equal(messages.at(-1), 'zotseek-indexing-retainedPdfs');
+  assert.ok(!messages.includes('zotseek-indexing-alreadyUpToDate'));
+  assert.equal(errors, 1);
+});
+
+test('excluded items retain their passages and an entirely excluded rebuild never clears the store', async () => {
+  const { ctx, items, store, engine, update, z } = await fixture();
+  const item = items[1];
+  await update([item]);
+  const original = await store.getItemChunksByIdentity('user', item.key);
+  Object.assign(item, { getTags: () => [{ tag: 'skip' }] });
+  item.title = 'Deferred edit';
+  z.prefs.set('zotseek.excludeTag', 'skip');
+  for (const kind of ['bulk', 'backfill', 'auto', 'model', 'rebuild'] as const) {
+    assert.equal((await engine.select(store, [item], kind)).excluded, 1);
+  }
+  assert.deepEqual(await runBulkIndex(ctx, [item], undefined, true, engine), { status: 'skipped' });
+  assert.deepEqual(await store.getItemChunksByIdentity('user', item.key), original);
+  z.prefs.set('zotseek.excludeTag', '');
+  assert.equal((await update([item])).recorded, 1);
+  assert.equal((await store.getItemChunksByIdentity('user', item.key))[0].title, item.title);
+});
+
+test('rebuilding one scope clears other libraries and models after preparation', async () => {
+  const { ctx, items, store, engine, update } = await fixture();
+  await update([items[0]]);
+  const [row] = await store.getItemChunksByIdentity('user', items[0].key);
+  await store.put({ ...row, libraryKey: 'group:42', modelId: 'other' });
+  const scope = { type: 'library' as const, libraryId: 1 };
+  const result = await runBulkIndex(ctx, [items[1]], scope, true, engine);
+  assert.equal(result.status, 'completed');
+  assert.equal((await store.getStats()).totalPapers, 1);
+  assert.equal((await store.getItemChunksByIdentity('user', items[1].key)).length, 1);
 });

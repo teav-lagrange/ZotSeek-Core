@@ -1394,13 +1394,13 @@ export class VectorStoreSQLite {
 
   /**
    * Delete all chunks AND the item row for a given stable identity.
-   * No-op if the item is not indexed.
+   * Return true only if the transaction removed an item row.
    *
    * SQLite foreign-key enforcement is OFF by default in Zotero's DB
    * connection, so we cannot rely on `ON DELETE CASCADE`. We delete
    * chunks explicitly inside a transaction.
    */
-  async deleteItem(libraryKey: string, itemKey: string): Promise<void> {
+  async deleteItem(libraryKey: string, itemKey: string): Promise<boolean> {
     await this.ensureInit();
 
     const pk = await Zotero.DB.valueQueryAsync(
@@ -1409,9 +1409,10 @@ export class VectorStoreSQLite {
     );
     if (!pk || Number(pk) <= 0) {
       this.logger.debug(`deleteItem: no item for (${libraryKey}, ${itemKey})`);
-      return;
+      return false;
     }
 
+    let removed = false;
     await this.invalidatingTransaction(async () => {
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
@@ -1425,13 +1426,15 @@ export class VectorStoreSQLite {
         `DELETE FROM ${DB_NAME}.items WHERE item_pk = ?`,
         [Number(pk)]
       );
+      removed = Number(await Zotero.DB.valueQueryAsync('SELECT changes()')) === 1;
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.orphan_items WHERE item_pk = ?`,
         [Number(pk)]
       );
     });
 
-    this.logger.debug(`Deleted item (${libraryKey}, ${itemKey})`);
+    if (removed) this.logger.debug(`Deleted item (${libraryKey}, ${itemKey})`);
+    return removed;
   }
 
   /**
@@ -1469,15 +1472,15 @@ export class VectorStoreSQLite {
   }
 
   /** @deprecated Use deleteItem(libraryKey, itemKey). Resolves identity via the resolver. */
-  async delete(itemId: number): Promise<void> {
+  async delete(itemId: number): Promise<boolean> {
     await this.ensureInit();
     const item = Zotero.Items.get(itemId);
     if (!item) {
       this.logger.warn(`delete(${itemId}): item not in Zotero`);
-      return;
+      return false;
     }
     const id = identityFromItem(item);
-    if (!id) return;
+    if (!id) return false;
     return this.deleteItem(id.libraryKey, id.itemKey);
   }
 
@@ -2141,8 +2144,8 @@ export class VectorStoreSQLite {
   }
 
   /**
-   * Clear all embeddings (v9 schema): empties chunks, item_models, items, and orphan_items,
-   * and resets the autoincrement counter so item_pk starts back at 1.
+   * Clear every model and library, including last-run metadata. Keep the
+   * schema version, migration records and unrelated metadata.
    */
   async clear(): Promise<void> {
     await this.ensureInit();
@@ -2152,6 +2155,9 @@ export class VectorStoreSQLite {
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.items`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.orphan_items`);
+      await Zotero.DB.queryAsync(
+        `DELETE FROM ${DB_NAME}.metadata WHERE key IN ('indexingMode', 'lastIndexDurationMs')`
+      );
       // Reset autoincrement counter so item_pks start from 1 again.
       // sqlite_sequence is the SQLite system table; failure here is non-fatal
       // (e.g. if AUTOINCREMENT was never used), so isolate the error.
@@ -2163,7 +2169,7 @@ export class VectorStoreSQLite {
         this.logger.warn(`clear(): could not reset sqlite_sequence: ${e}`);
       }
     });
-    this.logger.info('Cleared all embeddings (v9 schema)');
+    this.logger.info('Cleared all embeddings and last-run metadata');
   }
 
   /**

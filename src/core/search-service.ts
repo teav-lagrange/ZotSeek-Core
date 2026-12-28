@@ -1,3 +1,4 @@
+import { boundedSetting } from './index-settings';
 import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult } from './hybrid-search';
 import { excludeBooks } from './search-scope';
@@ -85,8 +86,8 @@ function searchPreferences() {
   const top = read('zotseek.topK');
   const pct = read('zotseek.minSimilarityPercent');
   return {
-    topK: typeof top === 'number' && top > 0 ? Math.floor(top) : 20,
-    minSimilarity: typeof pct === 'number' && pct >= 0 && pct <= 100 ? pct / 100 : 0.3,
+    topK: boundedSetting('topK', top),
+    minSimilarity: boundedSetting('minSimilarityPercent', pct) / 100,
     excludeBooks: excludeBooks(),
     autoAdjustWeights: read('extensions.zotero.zotseek.hybridSearch.autoAdjustWeights') !== false,
   };

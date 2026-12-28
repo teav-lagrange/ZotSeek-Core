@@ -1,10 +1,11 @@
+import { hasExcludeTag } from './index-settings';
 import { waitForLibraryItems } from '../utils/library-items';
 import { nativeLog } from '../utils/logger';
 import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
-import { filterReindexTargets, hasExcludeTag, selectManualChanges, type ManualUpdates } from './indexing-targets';
+import { filterReindexTargets, selectManualChanges, type ManualUpdates } from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
@@ -113,9 +114,13 @@ export class IndexingEngine {
     return this.maintain(() => store.purgeOrphans());
   }
 
-  removeItems(store: IVectorStore, ids: number[]): Promise<void> {
+  removeItems(store: IVectorStore, ids: number[]): Promise<number> {
     return this.maintain(async () => {
-      for (const id of ids) await store.delete(id);
+      let removed = 0;
+      for (const id of new Set(ids)) {
+        if (await store.delete(id)) removed++;
+      }
+      return removed;
     });
   }
 
@@ -168,9 +173,10 @@ export class IndexingEngine {
       if (kind === 'bulk') identities.push(identity);
     }
     if (kind === 'bulk') {
-      return { ...await selectManualChanges(store, targets, identities, checkpoint), excluded };
+      const changes = await selectManualChanges(store, targets, identities, checkpoint);
+      return { ...changes, excluded, unchanged: targets.length - changes.targets.length };
     }
-    return { targets, excluded, updates: undefined };
+    return { targets, excluded, updates: undefined, unchanged: 0 };
   }
 
   async missingCoverage(store: IVectorStore, modelId: string) {
@@ -199,7 +205,7 @@ export class IndexingEngine {
       if (modelId !== getActiveModelId()) throw new Error('Active model changed during indexing');
     };
     const stats = {
-      recorded: 0, chunks: 0, failed: 0, skipped: 0, guarded: 0, reused: 0,
+      recorded: 0, chunks: 0, failed: 0, skipped: 0, unchanged: 0, retainedPdfs: 0, reused: 0,
       truncated: [] as string[], failedTitles: [] as string[],
     };
     const total = Math.ceil(items.length / CHECKPOINT_SIZE);
@@ -210,16 +216,21 @@ export class IndexingEngine {
       const knownUnindexed = options.kind === 'model' || (options.kind === 'bulk' && !refresh);
       const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       options.onStart?.(batch);
+      const failuresBefore = stats.failedTitles.length;
       const raw = options.kind === 'repair' ? await options.extract(batch)
         : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
           if (progress.status === 'error') stats.failedTitles.push(progress.currentTitle);
           options.onExtract?.(batch, progress);
         });
-      stats.skipped += batch.items.length - raw.length;
-      const extracted = overwrite
-        ? await filterReindexTargets(store, raw, options.mode, logger, options.updates)
-        : raw;
-      stats.guarded += raw.length - extracted.length;
+      // Failed extractions have a separate warning. Only count empty input here.
+      stats.skipped += batch.items.length - raw.length - (stats.failedTitles.length - failuresBefore);
+      let extracted = raw;
+      if (overwrite) {
+        const filtered = await filterReindexTargets(store, raw, options.mode, logger, options.updates);
+        extracted = filtered.targets;
+        stats.unchanged += filtered.unchanged;
+        stats.retainedPdfs += filtered.retainedPdfs;
+      }
       if (!extracted.length) continue;
 
       await checkpoint();
