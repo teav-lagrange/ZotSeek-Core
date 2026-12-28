@@ -675,16 +675,46 @@ publishing are separate manual operations.
 - Node 22 and 26 install the locked dependency tree with `npm ci --no-audit --ignore-scripts`.
   The browser worker uses ONNX Runtime Web and does not need the native Node installer.
 - Both jobs check types, run unit tests, check release metadata and build the plugin.
-  They compare the packaged manifest with the source and verify the entry points and WASM files.
-  Node 26 also builds the development plugin.
+  They package the XPI, then check every archive path, its compression method and
+  its decompressed bytes against `build/`. Node 26 also builds the development plugin.
 - A separate job audits the entire lockfile and the production dependency tree
   with `--omit=dev`. Both reports include all severities. Critical findings fail CI.
   The npm production tree includes Node dependencies that the web worker does not bundle.
 
-Run `npm run check:versions` before packaging. The versions in `package.json`,
-`manifest.json` and `update.json`, the compatibility range and the placeholder
-download link must agree. Check the installed XPI in a disposable Zotero 11
-profile to exercise the attached database, the ONNX worker and SpiderMonkey.
+#### Local XPI checks
+
+Run these commands from a clean checkout with Git LFS objects available.
+
+```bash
+npm ci --ignore-scripts --no-audit
+npm run check:versions
+npm run build
+npm run package:xpi
+```
+
+The version in `package.json`, `manifest.json` and `update.json`, the Zotero
+compatibility range and the placeholder download link must agree.
+`package:xpi` packages the existing production build without changing the version.
+It checks the manifest, JavaScript entry points, WASM resources and bundled ONNX
+model before replacing `zotseek-<version>.xpi`. The release script uses the same
+packaging code. Test the XPI in a disposable Zotero 11 profile with synthetic
+items to exercise the database, ONNX worker and SpiderMonkey.
+
+#### Dependency audit for 2.1.0-alpha-1
+
+The full and production audits report three high-severity package entries.
+Transformers.js 3.8.1 depends on [sharp](https://github.com/advisories/GHSA-wq5f-xc86-pv6w)
+0.34.5, which also triggers a finding against Transformers.js itself.
+Its Node backend, onnxruntime-node 1.21.0, pulls in [tar](https://github.com/advisories/GHSA-mhqm-9wj8-w7r4)
+7.5.24. These links illustrate individual advisories. Run `npm audit` for the
+complete set of findings.
+
+The production worker bundles `transformers.web.js` and ONNX Runtime Web.
+The esbuild inputs and the Transformers.js web source map show that `sharp`,
+`onnxruntime-node` and `tar` contribute no executable code to this XPI.
+The packages remain in the npm installation tree. Keep install scripts disabled
+in CI and recheck the bundle when upgrading. Validate inference and index
+compatibility in Zotero before moving to Transformers.js 4.x.
 
 ### Type Checking
 

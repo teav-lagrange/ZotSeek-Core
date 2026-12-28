@@ -45,6 +45,9 @@ ZotSeek-Core is a fork of José Fernandes’s ZotSeek, maintained by Lagrange (b
 
 ### Development
 
+- CI checks Node.js 22 and 26, verifies the production XPI against the build and runs a development build on Node.js 26. The full and production npm audits block critical findings.
+- Updated esbuild to 0.28.2 and replaced Archiver with yazl 3.3.1. Run `npm run package:xpi` after a production build to create a local XPI without bumping the version.
+- Refreshed transitive dependencies. Three [high-severity npm findings](docs/DEVELOPMENT.md#dependency-audit-for-210-alpha-1) remain in the Transformers.js 3.8.1 dependency tree.
 - Builds and packaging check the bundled ONNX model’s size and SHA-256 digest. Missing or corrupt files and Git LFS pointers fail the check.
 - Production builds exclude the self-test runner. `npm run typecheck` fails on any TypeScript error in the plugin or its tests.
 

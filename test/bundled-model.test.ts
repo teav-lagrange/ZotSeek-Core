@@ -25,7 +25,7 @@ test('both builds and the release script reject a Git LFS pointer before any cha
   const { dir, file } = isolated(t);
   const scripts = join(dir, 'scripts');
   mkdirSync(scripts);
-  for (const name of ['build.js', 'polyfill-banner.js', 'bundled-model.js', 'release.js']) {
+  for (const name of ['build.js', 'polyfill-banner.js', 'bundled-model.js', 'package-xpi.js', 'release.js']) {
     copyFileSync(join(root, 'scripts', name), join(scripts, name));
   }
   writeFileSync(file, 'version https://git-lfs.github.com/spec/v1\noid sha256:' + '1'.repeat(64) + '\nsize 137296292\n');

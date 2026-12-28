@@ -1,12 +1,10 @@
 const fs = require('fs');
 const path = require('path');
-const { createWriteStream } = require('fs');
-const archiver = require('archiver');
+const { createXpi } = require('./package-xpi');
 const { verifyBundledModel } = require('./bundled-model');
 const { spawnSync } = require('child_process');
 
 const rootDir = path.resolve(__dirname, '..');
-const buildDir = path.resolve(rootDir, 'build');
 const manifestPath = path.resolve(rootDir, 'manifest.json');
 const updateJsonPath = path.resolve(rootDir, 'update.json');
 
@@ -56,34 +54,6 @@ function syncManifestVersion(version) {
   console.log(`Updated manifest.json to v${version}`);
 }
 
-/**
- * Create XPI package
- */
-async function createXpi(version) {
-  await verifyBundledModel(buildDir);
-  const xpiName = `zotseek-${version}.xpi`;
-  const xpiPath = path.resolve(rootDir, xpiName);
-
-  console.log(`\nPackaging ${xpiName}...`);
-
-  await new Promise((resolve, reject) => {
-    const output = createWriteStream(xpiPath);
-    const archive = archiver('zip', { zlib: { level: 9 } });
-
-    output.on('close', () => {
-      console.log(`Created ${xpiName} (${(archive.pointer() / 1024 / 1024).toFixed(2)} MB)`);
-      resolve();
-    });
-
-    archive.on('error', reject);
-    archive.pipe(output);
-    archive.directory(buildDir, false);
-    archive.finalize();
-  });
-
-  return xpiPath;
-}
-
 async function release() {
   await verifyBundledModel(rootDir);
   console.log('ZotSeek Release\n');
@@ -131,7 +101,7 @@ async function release() {
 
   // Step 4: Package XPI
   console.log('\nStep 4: Package XPI');
-  const xpiPath = await createXpi(version);
+  const xpiPath = await createXpi(rootDir, version);
 
   // Summary
   console.log('\n' + '='.repeat(50));

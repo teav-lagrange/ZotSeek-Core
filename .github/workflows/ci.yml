@@ -37,15 +37,24 @@ jobs:
       - run: npm test
       - run: npm run check:versions
       - run: npm run build
-      - name: Verify the production build
+      - run: npm run package:xpi
+      - name: Verify XPI paths, compression and contents
         run: |
-          cmp manifest.json build/manifest.json
-          for f in build/manifest.json build/bootstrap.js build/prefs.js \
-                   build/content/scripts/index.js build/content/scripts/embedding-worker.js \
-                   build/content/wasm/ort-wasm-simd-threaded.jsep.mjs \
-                   build/content/wasm/ort-wasm-simd-threaded.jsep.wasm; do
-            test -s "$f" || { echo "Missing or empty file $f"; exit 1; }
-          done
+          python3 - <<'PY'
+          import json, zipfile
+          from pathlib import Path
+          version = json.loads(Path('package.json').read_text())['version']
+          root = Path('build')
+          files = {f.relative_to(root).as_posix(): f for f in root.rglob('*') if f.is_file()}
+          with zipfile.ZipFile(f'zotseek-{version}.xpi') as archive:
+              if sorted(archive.namelist()) != sorted(files):
+                  raise SystemExit('Missing, duplicate or unexpected XPI entries')
+              for name, path in files.items():
+                  if archive.getinfo(name).compress_type != zipfile.ZIP_DEFLATED:
+                      raise SystemExit(f'Expected DEFLATE compression for {name}')
+                  if archive.read(name) != path.read_bytes():
+                      raise SystemExit(f'XPI content mismatch for {name}')
+          PY
       - if: matrix.node == 26
         run: npm run build:dev
 
