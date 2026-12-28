@@ -2,6 +2,22 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-3] - 2026-12-29
+
+### Before upgrading
+
+**Alpha-2 indexes (v11) cannot be imported.** Quit Zotero and [back up your data](docs/USER_GUIDE.md#back-up-or-upgrade-an-index). Move the old `zotseek.sqlite` and its SQLite sidecars out of the data directory. Restore a compatible v10 backup or restart and reindex. Leave `zotero.sqlite` untouched.
+
+Core creates `zotseek-core.sqlite` with schema v33 and an ownership marker. If this file is absent, Core can import a snapshot of a compatible v10 index without replacing the original. No other legacy schema is accepted.
+
+### Changes
+
+- Added French menus, dialogs and settings. ZotSeek uses the language selected in Zotero.
+- Kept a single writer active through index maintenance, confirmation and cancellation. The settings pane shows the estimated space recoverable by compaction.
+- Kept queries and result passages tied to the active model. Hybrid search respects manual weights and highlights Unicode words.
+- Made [OpenAPI](api/openapi.yaml) the source for the [REST reference](docs/REST.md), [MCP tools](docs/MCP.md) and their published argument schemas.
+- Pinned Transformers.js at 3.8.1 and updated the development packages `@types/node` and `bumpp`. CI checks the generated references and the three Fluent catalogs.
+
 ## [2.1.0-alpha-2] - 2026-12-28
 
 ### Before upgrading
