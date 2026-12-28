@@ -2,6 +2,13 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-4] - 2026-12-29
+
+### Fixed
+
+- Fixed searches failing with `isSearchReady is not a function` after an upgrade. Zotero could reuse an older dialog script with the new search API. Search, similar documents and collection export now load their markup and scripts from release-specific paths.
+- Install the new XPI and restart Zotero. Alpha-3 users keep the same v33 index. No reindexing or manual cache cleanup is required. [Older index compatibility](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) is unchanged.
+
 ## [2.1.0-alpha-3] - 2026-12-29
 
 ### Before upgrading
