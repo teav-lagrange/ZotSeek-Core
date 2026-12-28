@@ -375,7 +375,7 @@ export class ZotSeekDialogVTable {
       const errorStack = error instanceof Error ? error.stack : '';
       this.logger.error('Failed to initialize dialog:', errorMessage);
       this.logger.error('Stack trace:', errorStack);
-      this.setStatus(`Failed to initialize dialog: ${errorMessage}`);
+      this.setStatus(getString('similar-initFailed', { error: errorMessage }));
     }
   }
 
@@ -485,7 +485,7 @@ export class ZotSeekDialogVTable {
                         options.mode === 'semantic' ? getString('search-semantic') : getString('search-keyword');
       this.setStatus(queries.length === 1
         ? getString('search-finding', { mode: modeLabel })
-        : getString('search-findingMulti', { mode: modeLabel, op: this.combineOperator.toUpperCase() }));
+        : getString('search-findingMulti', { mode: modeLabel, op: getString(this.combineOperator === 'and' ? 'search-andOperator' : 'search-orOperator') }));
 
       const api: SearchAPI = getZotero().ZotSeek.api;
       const { raw, results } = await api.searchQueries(queries, options);
@@ -798,7 +798,7 @@ export class ZotSeekDialogVTable {
         const orphanKey = (result as SearchResult).itemKey ?? '?';
         const orphanLib = (result as SearchResult).libraryKey ?? '?';
         this.logger.warn(`Cannot open orphan result (${orphanLib}, ${orphanKey})`);
-        this.setStatus('Item is not in your local Zotero library');
+        this.setStatus(getString('search-notLocal'));
         return;
       }
       this.openItem(localId, result);
@@ -823,7 +823,7 @@ export class ZotSeekDialogVTable {
         const orphanKey = (result as SearchResult).itemKey ?? '?';
         const orphanLib = (result as SearchResult).libraryKey ?? '?';
         this.logger.warn(`Cannot open orphan result (${orphanLib}, ${orphanKey})`);
-        this.setStatus('Item is not in your local Zotero library');
+        this.setStatus(getString('search-notLocal'));
         return;
       }
       this.openItem(localId, result);
@@ -836,8 +836,8 @@ export class ZotSeekDialogVTable {
       const uniqueIds = [...new Set(itemIds)];
       const orphanCount = results.length - itemIds.length;
       this.zoteroAPI.selectItems(uniqueIds);
-      const orphanNote = orphanCount > 0 ? ` (${orphanCount} not in local library)` : '';
-      this.setStatus(`Selected ${uniqueIds.length} items in library${orphanNote}`);
+      const orphanNote = orphanCount > 0 ? ' — ' + getString('search-missingCount', { count: orphanCount }) : '';
+      this.setStatus(getString('search-selectedCount', { count: uniqueIds.length }) + orphanNote);
     }
   }
 
@@ -846,7 +846,7 @@ export class ZotSeekDialogVTable {
       await this.zoteroAPI.openResult(itemId, result);
     } catch (error) {
       this.logger.error('Failed to open item:', error);
-      this.setStatus('Failed to open item in Zotero');
+      this.setStatus(getString('search-openFailed'));
     }
   }
 
@@ -900,7 +900,7 @@ export class ZotSeekDialogVTable {
       } else {
         this.zoteroAPI.selectItems(itemIds);
       }
-      this.setStatus(`Selected ${itemCount} item${itemCount > 1 ? 's' : ''} in library`);
+      this.setStatus(getString('search-selectedCount', { count: itemCount }));
     });
     popup.appendChild(showInLibrary);
 
@@ -965,14 +965,14 @@ export class ZotSeekDialogVTable {
         collectionID: collectionId,
         logger: this.logger,
       });
-      this.setStatus(`Added ${addedCount} item${addedCount > 1 ? 's' : ''} to "${collectionName}"`);
+      this.setStatus(getString('export-statusExported', { count: addedCount, name: collectionName }));
     } catch (error: any) {
       const errorMsg = error?.message || error?.toString() || 'Unknown error';
       this.logger.error(`Failed to add items to collection: ${errorMsg}`);
       if (error?.stack) {
         nativeLog.debug(`Stack: ${error.stack}`);
       }
-      this.setStatus('Failed to add items to collection');
+      this.setStatus(getString('search-addFailed'));
     }
   }
 
@@ -986,7 +986,7 @@ export class ZotSeekDialogVTable {
     const MAX = 60;
     const truncQuery = rawQuery.length > MAX ? rawQuery.slice(0, MAX - 1) + '…' : rawQuery;
     if (truncQuery.length === 0) {
-      return `ZotSeek results · ${date}`;
+      return `${getString('export-results')} · ${date}`;
     }
     return `ZotSeek: “${truncQuery}” · ${date}`;
   }

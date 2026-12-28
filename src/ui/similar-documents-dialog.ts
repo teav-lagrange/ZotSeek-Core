@@ -225,8 +225,8 @@ class SimilarDocumentsDialog {
     const rawTitle = (this.sourceTitle || '').trim();
     const truncTitle = rawTitle.length > MAX ? rawTitle.slice(0, MAX - 1) + '…' : rawTitle;
     const suggestedName = truncTitle.length > 0
-      ? `ZotSeek: similar to “${truncTitle}” · ${date}`
-      : `ZotSeek similar results · ${date}`;
+      ? `${getString('export-similarTitle', { title: truncTitle })} · ${date}`
+      : `${getString('export-similarResults')} · ${date}`;
 
     try {
       const summary = await exportItemsToNewCollection({
@@ -261,7 +261,7 @@ class SimilarDocumentsDialog {
     const localId = result.itemId;
     if (localId === undefined) {
       this.logger.warn(`Cannot open orphan result (${result.libraryKey}, ${result.itemKey})`);
-      this.setStatus('Item is not in your local Zotero library', 'error');
+      this.setStatus(getString('search-notLocal'), 'error');
       return;
     }
     const Z = getZotero();

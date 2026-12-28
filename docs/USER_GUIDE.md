@@ -1,6 +1,6 @@
 # ZotSeek-Core user guide
 
-Start with [installation and your first search](../README.md#install-and-run-your-first-search). In Zotero 11, open **Settings → ZotSeek** to change the options below.
+Start with [installation and your first search](../README.md#install-and-run-your-first-search). In Zotero 11, open **Settings → ZotSeek** to change the options below. ZotSeek follows the Zotero interface language and includes English, French and Simplified Chinese. This guide uses the English labels.
 
 [Search](#search-and-open-results) · [Indexing](#choose-what-to-index) · [Status](#indexing-status-column) · [Settings](#adjust-search-and-passage-limits) · [Models](#choose-an-embedding-model) · [Maintenance](#update-repair-or-rebuild) · [Local data](#back-up-or-upgrade-an-index)
 
