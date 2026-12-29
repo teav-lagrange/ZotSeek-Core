@@ -1,6 +1,6 @@
 # ZotSeek-Core engineering rules
 
-Use English for code, documentation and commit messages. Target Zotero 11 or later. Do not access the original upstream ZotSeek repository. Work against this fork and its local history.
+Use English for code, documentation and commit messages. Target Zotero 11 or later.
 
 **No monkey patching.** Never replace, wrap or redefine existing Zotero methods, shared service methods or third-party prototypes at runtime. Use documented extension APIs, event listeners, dependency injection and isolated test doubles. Register only unclaimed resources and remove only resources owned by this plugin.
 
