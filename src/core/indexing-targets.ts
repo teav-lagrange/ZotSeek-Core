@@ -64,17 +64,24 @@ export function warnFailedPdf(row: ExtractedChunks, logger: { warn(...args: any[
 export type IndexedSource = Pick<IndexedInput, 'pdfKey' | 'needsRetry' | 'hasDocument'>;
 export type ManualUpdates = Map<number, IndexedSource & Pick<IndexedInput, 'notes'>>;
 
-/** Manual selection already looked up the source. Automatic indexing and
- * backfill read the active model's inputs for just this checkpoint. */
+/** Turning note indexing off stops new reads. Preserve earlier notes. */
+function updateInput(input: IndexedInput, includeNotes: boolean) {
+  const { pdfKey, needsRetry, hasDocument } = input;
+  return { pdfKey, needsRetry, hasDocument, notes: includeNotes ? [] : input.notes };
+}
+
+/** Manual selection already looked up the source. Other paths read the
+ * active model's inputs for just this checkpoint. */
 export async function indexedSources(store: IVectorStore, items: any[], updates?: ManualUpdates) {
   if (updates) return updates;
   const ids = items.map(identityFromItem);
   const inputs = await store.getIndexedInputs(ids.filter(id => id != null));
-  const sources = new Map<number, IndexedSource>();
+  const sources: ManualUpdates = new Map();
+  const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
   for (const [i, id] of ids.entries()) {
     if (!id) continue;
     const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
-    if (input) sources.set(items[i].id, input);
+    if (input) sources.set(items[i].id, updateInput(input, includeNotes));
   }
   return sources;
 }
@@ -122,11 +129,7 @@ export async function selectManualChanges(
         } catch {
           // Let normal extraction report unreadable items in the progress window.
         }
-        // Turning note indexing off stops new reads. Preserve earlier notes.
-        updates.set(item.id, {
-          notes: includeNotes ? [] : input.notes, pdfKey: input.pdfKey,
-          needsRetry: input.needsRetry, hasDocument: input.hasDocument,
-        });
+        updates.set(item.id, updateInput(input, includeNotes));
       }
       targets.push(item);
     }

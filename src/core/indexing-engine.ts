@@ -277,12 +277,16 @@ export class IndexingEngine {
     for (let start = 0; start < items.length; start += CHECKPOINT_SIZE) {
       await checkpoint();
       const batch = { start, number: 1 + start / CHECKPOINT_SIZE, total, items: items.slice(start, start + CHECKPOINT_SIZE) };
-      const refresh = options.kind === 'bulk' && batch.items.some(item => options.updates?.has(item.id));
-      const knownUnindexed = options.kind === 'model' || (options.kind === 'bulk' && !refresh);
-      const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       options.onStart?.(batch);
       const failuresBefore = stats.failedTitles.length;
       const sources = options.kind === 'repair' ? undefined : await indexedSources(store, batch.items, options.updates);
+      // Missing model coverage can include a partial first pass. Refresh
+      // those items like Update so an abstract pass cannot erase PDF pages.
+      const updates = options.kind === 'model' ? sources : options.updates;
+      const bulkOrModel = options.kind === 'bulk' || options.kind === 'model';
+      const refresh = bulkOrModel && batch.items.some(item => updates?.has(item.id));
+      const knownUnindexed = bulkOrModel && !refresh;
+      const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       this.checkRunning();
       const raw = options.kind === 'repair' ? await options.extract(batch)
         : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
@@ -296,7 +300,7 @@ export class IndexingEngine {
       const readable = readablePassages(raw, sources, stats, logger);
       let extracted = readable;
       if (overwrite) {
-        const filtered = await filterReindexTargets(store, readable, options.mode, logger, options.updates, sources);
+        const filtered = await filterReindexTargets(store, readable, options.mode, logger, updates, sources);
         extracted = filtered.targets;
         stats.unchanged += filtered.unchanged;
         stats.retainedPdfs += filtered.retainedPdfs;

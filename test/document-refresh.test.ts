@@ -84,11 +84,16 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   });
   const repair = (all = false) => engine.run(() =>
     runIndexRepair({ store, modelId, logger, items: all ? undefined : [item] }, ctx.invalidate, engine));
+  const fillModel = (mode: 'abstract' | 'full') => engine.run(async () => {
+    z.prefs.set('zotseek.indexingMode', mode);
+    const { targets } = await engine.missingCoverage(store, modelId);
+    return engine.process(store, logger, targets, modelId, { kind: 'model', mode }, ctx.invalidate);
+  });
   const rows = (article = item) => store.getItemChunksByIdentity('user', article.key);
   const body = async () => (await rows()).filter(r => r.textSource !== 'summary' && r.textSource !== 'note');
   const coverage = () => store.getCoverage(modelId);
   const hits = () => search.search('Bee survey', { queryEmbedding: new Float32Array([0, 1]), returnAllChunks: true });
-  return { item, control, source, warnings, search, bulk, auto, repair, rows, body, prefs: z.prefs, coverage, hits, store };
+  return { item, control, source, warnings, search, bulk, auto, repair, fillModel, rows, body, prefs: z.prefs, coverage, hits, store };
 }
 
 for (const path of ['manual', 'auto', 'backfill'] as const) {
@@ -401,6 +406,49 @@ for (const partial of [false, true]) {
     assert.equal((await bulk()).status, 'unchanged');
   });
 }
+
+for (const missing of [false, true]) {
+  const scenario = missing ? '#186 missing PDF' : '#205 failed page';
+  test(scenario + ' stays pending through abstract model coverage', async t => {
+    const { item, source, bulk, fillModel, rows, body, coverage, prefs } = await fixture(t, 'pdf');
+    item.notes = [3];
+    if (missing) source.online = false;
+    else source.errors.add(2);
+    assert.equal((await bulk()).status, 'partial');
+    const pages = async () => (await body()).map(r => [r.pageNumber, r.attachmentKey, r.chunkText, r.embedding]);
+    const before = await pages();
+    const reads = source.pageReads;
+    source.online = true;
+    source.errors.clear();
+    prefs.set('zotseek.indexNotes', false);
+    assert.equal((await fillModel('abstract')).recorded, 0);
+    assert.equal(source.pageReads, reads);
+    assert.deepEqual(await pages(), before);
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    assert.deepEqual((await rows()).filter(r => r.noteKey).map(r => r.noteKey), ['NOTE2345']);
+    prefs.set('zotseek.indexingMode', 'full');
+    assert.equal((await bulk()).status, 'completed');
+    assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+test('#205 a failed model retry keeps partial pages until the full batch succeeds', async t => {
+  const { item, source, bulk, fillModel, rows, body, coverage } = await fixture(t, 'pdf');
+  source.errors.add(2);
+  assert.equal((await bulk()).status, 'partial');
+  const before = await rows();
+  source.errors.clear();
+  item.notes = [3];
+  item.rejectNote = true;
+  assert.equal((await fillModel('full')).failed, 1);
+  assert.deepEqual(await rows(), before);
+  assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+  item.rejectNote = false;
+  assert.equal((await fillModel('full')).recorded, 1);
+  assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+  assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+});
 
 // #208 characterization only. These observations describe the existing web
 // behavior and will change when its empty-snapshot policy is implemented.
