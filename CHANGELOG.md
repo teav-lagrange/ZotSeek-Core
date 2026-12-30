@@ -2,6 +2,12 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [Unreleased]
+
+### Documentation
+
+- Separated [MCP client setup](docs/MCP.md#setup) from the REST and JavaScript references in the [README](README.md#documentation). Added [contributor instructions](CONTRIBUTING.md#rest-and-mcp) for reviewing the existing OpenAPI mappings and regenerating the REST and MCP references.
+
 ## [2.1.0-alpha-4] - 2026-12-29
 
 ### Fixed

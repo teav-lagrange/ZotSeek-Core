@@ -10,6 +10,13 @@ Open a pull request to `develop`. Follow the [short PR guidelines](AGENTS.md#git
 
 Both `develop` and `main` require a pull request and a merge commit. After merging, delete a temporary branch only when its tip is included in the target and no open PR still needs it. Keep all `release/*` branches and published tags.
 
+## REST and MCP
+
+1. Edit [the local API contract](api/openapi.yaml) using [OpenAPI 3.1.2](https://spec.openapis.org/oas/v3.1.2.html). For setup or usage changes, edit [the MCP guide template](api/mcp-guide.md).
+2. Check the mapping for each affected tool. Core uses the local extensions `x-mcp` to identify GET operations exposed as tools and `x-mcp-name` to map query parameters to tool arguments. For example, `q` becomes `query` for `search`. The POST operation on `/zotseek/mcp` lists the supported protocol versions. Use the tools specification for the negotiated version, such as [MCP 2025-06-18](https://modelcontextprotocol.io/specification/2025-06-18/server/tools).
+3. Run `npm run docs:generate`. Review and commit any changes to [REST.md](docs/REST.md), [MCP.md](docs/MCP.md) and [mcp-contract.json](src/server/mcp-contract.json) with their sources. See [Local API reference](docs/DEVELOPMENT.md#local-api-reference).
+4. Run `npm run docs:check` and `npm test`. If you tested a client in Zotero, report the client, negotiated protocol version and observed result separately.
+
 ## Releases and urgent fixes
 
 1. When the scope is ready, branch from `develop` as `release/v<version>`. For an urgent fix to the published version, branch from `main` as `hotfix/<name>`.
