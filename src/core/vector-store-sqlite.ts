@@ -1613,11 +1613,12 @@ export class VectorStoreSQLite {
     return result;
   }
 
-  /** Read the active model's summary and notes, even if a different model
+  /** Read the requested model's summary and notes, even if a different model
    * updated the shared items row last. Never load body text or vectors here. */
-  async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
+  async getIndexedInputs(
+    identities: Array<{ libraryKey: string; itemKey: string }>, modelId = getActiveModelId(),
+  ): Promise<Map<string, IndexedInput>> {
     await this.ensureInit();
-    const modelId = getActiveModelId();
     const rows = new Map<string, IndexedInput>();
     if (!identities.length) return rows;
     await this.readRows(
@@ -1625,7 +1626,8 @@ export class VectorStoreSQLite {
               c.text_source, c.chunk_text, c.note_key, im.content_hash,
               (SELECT MAX(COALESCE(CASE WHEN body.page_number > 0 THEN body.attachment_key END, ''))
                FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
-                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
+                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS})),
+              i.model_id, i.was_truncated, i.content_hash
        FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
@@ -1642,8 +1644,13 @@ export class VectorStoreSQLite {
         if (!row) {
           // Missing coverage means a partial write. An empty digest means
           // a snapshot refresh was deferred. Neither is a completed read.
+          // A first partial write records truncation only on the shared row.
+          // Never use another model's metadata or infer coverage from it.
+          const ownPartial = col(8) == null && col(10) === modelId;
           row = {
-            title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [],
+            title: col(2), abstract: col(3), summary: [], notes: [],
+            wasTruncated: !!(ownPartial ? col(11) : col(4)),
+            contentHash: ownPartial ? col(12) : col(8) ?? undefined,
             // A paper has one page source per model, but legacy rows may
             // lack its key. MAX yields NULL without a body, '' without a
             // location and the verified key even if the first row lacks it.

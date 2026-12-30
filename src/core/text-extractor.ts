@@ -22,13 +22,39 @@ import {
 import { noteHtmlToText } from '../utils/note-text';
 import { itemTitle } from '../utils/item-metadata';
 import { identityFromItem } from './identity-resolver';
+import type { IndexedInput } from './storage-types';
 import type { TextSourceType } from './text-source-type';
 
 declare const Zotero: any;
 
+export type StoredNotes = Pick<IndexedInput, 'notes' | 'wasTruncated'>;
+
 interface ExtractionOptions extends ChunkOptions {
   /** Replacing existing passages requires distinguishing a read error from a deletion. */
   requireCompleteNotes?: boolean;
+  /** Active-model passages to keep without reading child text when notes are off. */
+  storedNotes?: StoredNotes;
+}
+
+/** A child may have been deleted, moved, or replaced by another note. Only
+ * a complete list of live keys can establish that a stored note is gone.
+ * Never call getNote() here, even for an existing key whose text changed. */
+async function retainStoredNotes(item: ZoteroItem, stored: StoredNotes) {
+  if (!stored.notes.length) return null;
+  const ids = item.getNotes?.();
+  if (!Array.isArray(ids)) throw new Error('Cannot list child notes');
+  const live = new Set<string>();
+  for (const id of ids) {
+    const note = await Zotero.Items.getAsync(id);
+    if (!note || !note.key) throw new Error(`Cannot resolve child note ${id}`);
+    if (!note.deleted) live.add(note.key);
+  }
+  if (!live.size) return null;
+  // A pre-v10 note without a key cannot safely be matched to a live child.
+  if (stored.notes.some(c => !c.noteKey)) throw new Error('Cannot identify a stored note while note indexing is off');
+  const chunks = stored.notes.filter(c => live.has(c.noteKey!))
+    .map((c, index) => ({ ...c, index, type: 'note' as const }));
+  return { chunks, wasTruncated: chunks.length > 0 && stored.wasTruncated };
 }
 
 /**
@@ -46,7 +72,13 @@ export async function collectNoteChunks(
   title: string,
   options: ExtractionOptions
 ): Promise<ReturnType<typeof chunkNotesEx> | null> {
-  if (!(options.includeNotes ?? Zotero.Prefs.get('zotseek.indexNotes', true))) return null;
+  if (options.includeNotes === false) return null;
+  if (!Zotero.Prefs.get('zotseek.indexNotes', true)) {
+    if (options.storedNotes) return retainStoredNotes(item, options.storedNotes);
+    // The preference changed after selection. Do not write an empty note set.
+    if (options.requireCompleteNotes) throw new Error('Stored notes unavailable after preference change');
+    return null;
+  }
 
   const noteIds = item.getNotes?.();
   if (!Array.isArray(noteIds)) {
@@ -63,6 +95,7 @@ export async function collectNoteChunks(
       const note = await Zotero.Items.getAsync(noteId);
       if (!note) throw new Error(`Cannot resolve child note ${noteId}`);
       if (note.deleted) continue;
+      if (!Zotero.Prefs.get('zotseek.indexNotes', true)) throw new Error('Note indexing disabled during extraction');
       const text = noteHtmlToText(note.getNote() || '');
       if (text) parts.push({ key: note.key, text });
     } catch (error: any) {
@@ -446,7 +479,7 @@ export class TextExtractor {
     mode?: IndexingMode,
     options?: ChunkOptions,
     onProgress?: ExtractionProgressCallback,
-    sources?: ReadonlyMap<number, { pdfKey?: string }>,
+    sources?: ReadonlyMap<number, { pdfKey?: string; storedNotes?: StoredNotes }>,
   ): Promise<ExtractedChunks[]> {
     const results: ExtractedChunks[] = [];
     let skipped = 0;
@@ -489,7 +522,7 @@ export class TextExtractor {
       let extracted: ExtractedChunks | null = null;
       try {
         const source = sources?.get(item.id);
-        const options = source ? { ...chunkOptions, requireCompleteNotes: true } : chunkOptions;
+        const options = source ? { ...chunkOptions, requireCompleteNotes: true, storedNotes: source.storedNotes } : chunkOptions;
         extracted = await this.extractChunksFromItem(
           item, indexingMode, options, (message) => failures.push(message), source?.pdfKey,
         );

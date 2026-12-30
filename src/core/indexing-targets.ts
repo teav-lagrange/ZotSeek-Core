@@ -1,11 +1,11 @@
 import { nativeLog } from '../utils/logger';
 import { registeredPdfId } from '../utils/zotero-api';
 import type { IVectorStore } from './storage-factory';
-import { collectNoteChunks, hashPassages, type ExtractedChunks } from './text-extractor';
+import { collectNoteChunks, hashPassages, type ExtractedChunks, type StoredNotes } from './text-extractor';
 import { chunkDocumentEx, getChunkOptionsFromPrefs, getIndexingMode } from '../utils/chunker';
 import { itemTitle } from '../utils/item-metadata';
 import type { IndexedInput, StoredDocument } from './storage-types';
-import { identityFromItem } from './identity-resolver';
+import { identityFromItem, type StableIdentity } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
 import { DOCUMENT_TEXT_SOURCES } from './index-integrity';
 
@@ -66,26 +66,43 @@ export function warnFailedPdf(row: ExtractedChunks, logger: { warn(...args: any[
 }
 
 export type IndexedSource = Pick<IndexedInput, 'pdfKey' | 'needsRetry' | 'hasDocument'>;
-export type ManualUpdates = Map<number, IndexedSource & Pick<IndexedInput, 'notes'>>;
+export type ManualUpdates = Map<number, IndexedSource & { storedNotes?: StoredNotes }>;
 
-/** Turning note indexing off stops new reads. Preserve earlier notes. */
-function updateInput(input: IndexedInput, includeNotes: boolean) {
+/** The database flag combines PDF and note truncation. Only for a truncated
+ * item with notes, compare the old passages without the note-limit marker.
+ * A matching digest means only the document was truncated. */
+export async function savedNotes(
+  store: IVectorStore, identity: StableIdentity, modelId: string, input: IndexedInput,
+): Promise<StoredNotes> {
+  const { notes } = input;
+  if (!notes.length || !input.wasTruncated) return { notes, wasTruncated: false };
+  if (!input.contentHash) return { notes, wasTruncated: true };
+  const doc = input.hasDocument
+    ? await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId) : null;
+  const previous = [...input.summary.map(text => ({ text })), ...(doc?.passages ?? []), ...notes];
+  return { notes, wasTruncated: hashPassages(previous) !== input.contentHash };
+}
+
+/** Keep the old chunks only when needed. An empty list means no notes, while
+ * undefined tells extraction to defer if notes get disabled in the meantime. */
+async function updateInput(store: IVectorStore, id: StableIdentity, modelId: string, input: IndexedInput, includeNotes: boolean) {
   const { pdfKey, needsRetry, hasDocument } = input;
-  return { pdfKey, needsRetry, hasDocument, notes: includeNotes ? [] : input.notes };
+  const storedNotes = includeNotes && input.notes.length ? undefined : await savedNotes(store, id, modelId, input);
+  return { pdfKey, needsRetry, hasDocument, storedNotes };
 }
 
 /** Manual selection already looked up the source. Other paths read the
  * active model's inputs for just this checkpoint. */
-export async function indexedSources(store: IVectorStore, items: any[], updates?: ManualUpdates) {
+export async function indexedSources(store: IVectorStore, items: any[], modelId: string, updates?: ManualUpdates) {
   if (updates) return updates;
   const ids = items.map(identityFromItem);
-  const inputs = await store.getIndexedInputs(ids.filter(id => id != null));
+  const inputs = await store.getIndexedInputs(ids.filter(id => id != null), modelId);
   const sources: ManualUpdates = new Map();
   const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
   for (const [i, id] of ids.entries()) {
     if (!id) continue;
     const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
-    if (input) sources.set(items[i].id, updateInput(input, includeNotes));
+    if (input) sources.set(items[i].id, await updateInput(store, id, modelId, input, includeNotes));
   }
   return sources;
 }
@@ -98,13 +115,14 @@ export async function selectManualChanges(
 ) {
   const targets: any[] = [];
   const updates: ManualUpdates = new Map();
+  const modelId = getActiveModelId();
   const options = getChunkOptionsFromPrefs(Zotero);
   const full = getIndexingMode(Zotero) === 'full';
   const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
   for (let start = 0; start < items.length; start += 200) {
     await checkpoint?.();
     const ids = identities.slice(start, start + 200);
-    const inputs = await store.getIndexedInputs(ids);
+    const inputs = await store.getIndexedInputs(ids, modelId);
     for (const [i, id] of ids.entries()) {
       const item = items[start + i];
       const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
@@ -122,10 +140,10 @@ export async function selectManualChanges(
           const retry = input.needsRetry && (full || (!input.hasDocument && await pdfAttachmentState(item) === 'absent'));
           if (!detached && !retry && input.title === title && input.abstract === abstract) {
             const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
-            const notes = includeNotes ? await collectNoteChunks(item, title, options) : null;
+            const notes = await collectNoteChunks(item, title, { ...options, storedNotes: input });
             const parts = notes?.chunks ?? [];
-            const sameNotes = !includeNotes || (parts.length === input.notes.length &&
-              parts.every((c, j) => c.text === input.notes[j].text && c.noteKey === input.notes[j].noteKey));
+            const sameNotes = parts.length === input.notes.length &&
+              parts.every((c, j) => c.text === input.notes[j].text && c.noteKey === input.notes[j].noteKey);
             if (sameNotes && summary.length === input.summary.length &&
                 summary.every((c, j) => c.text === input.summary[j]) &&
                 (!notes?.wasTruncated || input.wasTruncated)) continue;
@@ -133,7 +151,7 @@ export async function selectManualChanges(
         } catch {
           // Let normal extraction report unreadable items in the progress window.
         }
-        updates.set(item.id, updateInput(input, includeNotes));
+        updates.set(item.id, await updateInput(store, id, modelId, input, includeNotes));
       }
       targets.push(item);
     }
@@ -203,12 +221,6 @@ export async function filterReindexTargets(
     if (updates && !updates.has(e.itemId)) {
       targets.push(e);
       continue;
-    }
-    const previousNotes = updates?.get(e.itemId)?.notes;
-    if (previousNotes?.length) {
-      const extra = previousNotes.map((c, i) => ({...c, type: 'note' as const, index: e.chunks.length + i}));
-      const chunks = [...e.chunks, ...extra];
-      e = { ...e, chunks, contentHash: hashPassages(chunks) };
     }
     if (e.pendingReplacement) {
       // Remove the detached source even if the remaining file is offline.

@@ -25,13 +25,16 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     getDisplayTitle() { return this.title; },
     abstract: 'Observations of insects in two experimental orchards in spring.',
     getField() { return this.abstract; },
-    isRegularItem: () => true, getTags: () => [],
+    isRegularItem: () => true, isNote: () => false, isAttachment: () => false, getTags: () => [],
     getAttachments() {
       if (this.readFailure === 'attachment list') throw Error('Cannot list attachments');
       if (this.readFailure === 'unavailable list') return undefined;
       return this.extraSnapshot ? [2, 6] : this.attached ? [2] : [];
     },
-    getNotes() { return this.notes; },
+    getNotes() {
+      if (this.readFailure === 'note list') throw Error('Cannot list notes');
+      return this.notes;
+    },
   };
   const source = {
     id: 2, key: 'FILE2345', parentID: 1, libraryID: 1, online: true, snapshot: 'WebMarker',
@@ -42,13 +45,16 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     cached: '', blank: false, knownCount: true, pageReads: 0,
     get attachmentText() { return this.online && kind === 'snapshot' ? (this.blank ? '  ' : passage(this.snapshot).repeat(3)) : this.cached; },
   };
+  const inputs: string[] = [];
   const note = {
-    id: 3, key: 'NOTE2345',
+    id: 3, key: 'NOTE2345', text: 'ChildMarker: new observations in May.', reads: 0,
     getNote() {
+      this.reads++;
       if (item.readFailure === 'note text') throw Error('Cannot read note text');
-      return '<p>ChildMarker: new observations in May.</p>';
+      return '<p>' + this.text + '</p>';
     },
   };
+  const later = { ...note, id: 7, key: 'NOTE6789', text: 'LaterMarker: observations made in June.' };
   const control = { ...item, id: 4, key: 'TEST6789', getAttachments: () => [5] };
   const readable = {
     ...source, id: 5, key: 'FILE6789', parentID: control.id, attachmentText: passage('ControlMarker').repeat(3),
@@ -61,8 +67,9 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   z.Libraries.get = () => ({ libraryType: 'user' });
   z.itemIds.set('1/' + item.key, item.id);
   z.itemIds.set('1/' + control.key, control.id);
-  z.Items.get = (id: number) => [item, source, note, control, readable, snapshot][id - 1];
-  z.Items.getAsync = async (id: number) => {
+  z.Items.get = (id: number) => [item, source, note, control, readable, snapshot, later][id - 1];
+  z.Items.getAsync = async (id: number | number[]) => {
+    if (Array.isArray(id)) return id.map(z.Items.get);
     if (id === source.id && item.readFailure === 'attachment lookup') throw Error('Cannot load attachment');
     if (id === source.id && item.readFailure === 'unresolved child') return false;
     if (id === source.id && item.readFailure === 'file preflight') item.readFailure = 'attachment lookup';
@@ -81,6 +88,7 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const engine = new IndexingEngine({
     async init() {}, getModelId: () => modelId, isServerBacked: () => true,
     async embedDocuments(texts) {
+      inputs.push(...texts);
       if (item.rejectNote && texts.some(text => text.includes('ChildMarker'))) throw new ServerInputError(400);
       if (item.rejectPages && texts.some(text => text.includes('Field observations'))) throw new ServerInputError(400);
       return texts.map(t => t.includes('WebMarker') ? [1, 0] : [0, 1]);
@@ -95,10 +103,22 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const ctx = { ready: async () => store, logger, invalidate() {} };
   const bulk = (backfill = false) => runBulkIndex(ctx, kind === 'snapshot' && !backfill ? [item, control] : [item],
     backfill ? { type: 'notes-backfill', libraryIds: [1] } : undefined, false, engine);
-  const auto = () => engine.run(async () => {
-    const { targets } = await engine.select(store, [item], 'auto');
+  const automatic = async (items: any[]) => {
+    const { targets } = await engine.select(store, items, 'auto');
     return engine.process(store, logger, targets, modelId, { kind: 'auto', mode: 'full' }, ctx.invalidate);
-  });
+  };
+  const auto = () => engine.run(() => automatic([item]));
+  const queueAuto = async (beforeFlush: () => void) => {
+    let done!: () => void, fail!: (e: unknown) => void;
+    const flushed = new Promise<void>((resolve, reject) => { done = resolve; fail = reject; });
+    await engine.run(async () => {
+      await engine.auto([item], async batch => {
+        try { await automatic(batch); done(); } catch (e) { fail(e); }
+      });
+      beforeFlush();
+    });
+    await flushed;
+  };
   const repair = (all = false) => engine.run(() =>
     runIndexRepair({ store, modelId, logger, items: all ? undefined : [item] }, ctx.invalidate, engine));
   const fillModel = (mode: 'abstract' | 'full') => engine.run(async () => {
@@ -110,7 +130,8 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const body = async () => (await rows()).filter(r => r.textSource !== 'summary' && r.textSource !== 'note');
   const coverage = () => store.getCoverage(modelId);
   const hits = () => search.search('Bee survey', { queryEmbedding: new Float32Array([0, 1]), returnAllChunks: true });
-  return { item, control, source, warnings, search, bulk, auto, repair, fillModel, rows, body, prefs: z.prefs, coverage, hits, store };
+  return { item, control, source, warnings, search, bulk, auto, repair, fillModel, rows, body, prefs: z.prefs,
+    coverage, hits, store, note, later, inputs, queueAuto, db };
 }
 
 for (const path of ['manual', 'auto', 'backfill'] as const) {
@@ -341,7 +362,7 @@ for (const indexNotes of [false, true]) {
     assert.ok(note);
     source.errors.clear();
     prefs.set('zotseek.indexNotes', indexNotes);
-    for (const failure of ['note text', 'note lookup']) {
+    for (const failure of ['note list', 'note lookup', ...(indexNotes ? ['note text'] : [])]) {
       item.readFailure = failure;
       const { summary } = await repair(true);
       assert.equal(summary.repaired, 0);
@@ -363,6 +384,147 @@ for (const indexNotes of [false, true]) {
     assert.equal((await bulk()).status, 'unchanged');
   });
 }
+
+for (const partial of [false, true]) {
+  for (const change of ['add', 'edit', 'replace'] as const) {
+    test(`repair with notes off reads no child text after ${change}, partial=${partial}`, async t => {
+      const { item, source, note, later, inputs, prefs, bulk, repair, rows, hits, coverage } = await fixture(t, 'pdf');
+      item.notes = [note.id];
+      if (partial) source.errors.add(2);
+      assert.equal((await bulk()).status, partial ? 'partial' : 'completed');
+      const original = (await rows()).find(r => r.noteKey === note.key)!;
+      assert.match(original.chunkText!, /ChildMarker/);
+      prefs.set('zotseek.indexNotes', false);
+      source.errors.clear();
+      inputs.length = note.reads = 0;
+      if (change === 'edit') note.text = 'LaterMarker: changed observations in June.';
+      else item.notes = change === 'replace' ? [later.id] : [note.id, later.id];
+      const { summary } = await repair(true);
+      assert.equal(summary.repaired, Number(partial || change === 'replace'));
+      assert.equal(summary.skippedUnreadable, 0);
+      const after = await rows();
+      assert.deepEqual(after.filter(r => r.pageNumber).map(r => r.pageNumber), [1, 2, 3]);
+      assert.deepEqual(after.filter(r => r.noteKey).map(r => [r.noteKey, r.chunkText, r.embedding]),
+        change === 'replace' ? [] : [[note.key, original.chunkText, original.embedding]]);
+      assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+      assert.equal((await bulk()).status, 'unchanged');
+      assert.equal(note.reads + later.reads, 0);
+      assert.ok(!inputs.some(text => /LaterMarker|ChildMarker/.test(text)));
+      assert.ok((await hits()).every(r => !r.chunkText?.includes('LaterMarker')));
+    });
+  }
+
+  test(`queued Auto honors disabled notes and still refreshes the PDF, partial=${partial}`, async t => {
+    const { item, source, note, inputs, prefs, bulk, queueAuto, rows, coverage } = await fixture(t, 'pdf');
+    item.notes = [note.id];
+    if (partial) source.errors.add(2);
+    await bulk();
+    const before = (await rows()).find(r => r.noteKey === note.key)!;
+    source.errors.clear();
+    note.text = 'LaterMarker: changed while the writer was busy.';
+    inputs.length = note.reads = 0;
+    await queueAuto(() => prefs.set('zotseek.indexNotes', false));
+    const after = await rows();
+    assert.deepEqual(after.filter(r => r.pageNumber).map(r => r.pageNumber), [1, 2, 3]);
+    assert.deepEqual(after.filter(r => r.noteKey).map(r => [r.noteKey, r.chunkText]), [[note.key, before.chunkText]]);
+    assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+    assert.equal((await bulk()).status, 'unchanged');
+    assert.equal(note.reads, 0);
+    assert.ok(!inputs.some(text => /LaterMarker|ChildMarker/.test(text)));
+    prefs.set('zotseek.indexNotes', true);
+    await queueAuto(() => {});
+    assert.ok((await rows()).some(r => r.chunkText?.includes('LaterMarker')));
+  });
+}
+
+test('repair with notes off can recover PDF pages even when the child body is unloaded', async t => {
+  const { item, note, source, prefs, bulk, repair, rows } = await fixture(t, 'pdf');
+  item.notes = [note.id];
+  source.errors.add(2);
+  assert.equal((await bulk()).status, 'partial');
+  source.errors.clear();
+  prefs.set('zotseek.indexNotes', false);
+  note.reads = 0;
+  item.readFailure = 'note text';
+  assert.equal((await repair(true)).summary.repaired, 1);
+  assert.equal((await bulk()).status, 'unchanged');
+  assert.equal(note.reads, 0);
+  assert.match((await rows()).find(r => r.noteKey === note.key)!.chunkText!, /ChildMarker/);
+});
+
+test('notes off defers ambiguous legacy links and missing child identities until removal is certain', async t => {
+  const { item, note, source, prefs, bulk, repair, rows, db } = await fixture(t, 'pdf');
+  item.notes = [note.id];
+  source.errors.add(2);
+  assert.equal((await bulk()).status, 'partial');
+  source.errors.clear();
+  prefs.set('zotseek.indexNotes', false);
+  note.reads = 0;
+  item.notes = [999];
+  assert.equal((await repair(true)).summary.skippedUnreadable, 1);
+  assert.ok((await rows()).some(r => r.noteKey === note.key));
+  db.exec("UPDATE zotseek.chunks SET note_key=NULL WHERE text_source='note'");
+  item.notes = [note.id];
+  assert.equal((await repair(true)).summary.skippedUnreadable, 1);
+  assert.ok((await rows()).some(r => r.textSource === 'note'));
+  item.notes = [];
+  assert.equal((await repair(true)).summary.repaired, 1);
+  assert.ok((await rows()).every(r => r.textSource !== 'note'));
+  assert.equal(note.reads, 0);
+});
+
+for (const partial of [false, true]) {
+  for (const longNote of [false, true]) {
+    test(`repair preserves only the retained note limit, longNote=${longNote}, partial=${partial}`, async t => {
+      const { item, source, prefs, note, bulk, repair, store, rows } = await fixture(t, 'pdf');
+      item.notes = [note.id];
+      if (longNote) note.text = passage('ChildMarker').repeat(60);
+      prefs.set('zotseek.maxChunksPerPaper', 2);
+      if (partial) source.errors.add(2);
+      assert.equal((await bulk()).status, partial ? 'partial' : 'completed');
+      const id = { libraryKey: 'user', itemKey: item.key };
+      const read = async () => (await store.getIndexedInputs([id])).get('user|' + item.key)!;
+      const before = await read();
+      assert.equal(before.wasTruncated, true);
+      assert.equal(before.needsRetry, partial);
+      assert.equal(before.notes.length, longNote ? 2 : 1);
+      prefs.set('zotseek.indexNotes', false);
+      prefs.set('zotseek.maxChunksPerPaper', 25);
+      source.errors.clear();
+      assert.equal((await repair(true)).summary.repaired, 1);
+      const after = await read();
+      assert.deepEqual(after.notes, before.notes);
+      assert.deepEqual((await rows()).filter(r => r.pageNumber).map(r => r.pageNumber), [1, 2, 3]);
+      assert.equal(after.wasTruncated, longNote);
+      assert.equal(after.needsRetry, false);
+      assert.equal((await repair(true)).summary.untouched, 1);
+    });
+  }
+}
+
+test('repair reads the selected model’s notes even after another model updates the shared row', async t => {
+  const { item, note, source, prefs, bulk, repair, store, rows } = await fixture(t, 'pdf');
+  const model = getActiveModelId();
+  item.notes = [note.id];
+  source.errors.add(2);
+  assert.equal((await bulk()).status, 'partial');
+  const old = (await rows()).find(r => r.noteKey === note.key)!;
+  await store.put({ ...old, modelId: 'bge-m3', contentHash: 'unrelated', chunkText: 'Other model', wasTruncated: true });
+  prefs.set('zotseek.embeddingModel', 'bge-m3');
+  const id = { libraryKey: 'user', itemKey: item.key };
+  const read = async (idModel: string) => (await store.getIndexedInputs([id], idModel)).get('user|' + item.key)!;
+  const previous = await read(model);
+  assert.deepEqual(previous.notes, [{ noteKey: note.key, text: old.chunkText }]);
+  assert.equal(previous.needsRetry, true);
+  assert.equal(previous.wasTruncated, false);
+  assert.equal(previous.contentHash, undefined);
+  prefs.set('zotseek.embeddingModel', model);
+  prefs.set('zotseek.indexNotes', false);
+  source.errors.clear();
+  assert.equal((await repair(true)).summary.repaired, 1);
+  assert.deepEqual((await read(model)).notes, previous.notes);
+  assert.equal((await read('bge-m3')).notes[0].text, 'Other model');
+});
 
 test('#205 repair drops deliberately removed notes when completing a partial PDF', async t => {
   const { item, source, bulk, repair, rows, coverage } = await fixture(t, 'pdf');

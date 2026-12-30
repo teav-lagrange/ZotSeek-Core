@@ -4,9 +4,9 @@ import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { warnFailedPdf, pdfAttachmentState, documentFilesPresent } from './indexing-targets';
+import { warnFailedPdf, pdfAttachmentState, documentFilesPresent, savedNotes } from './indexing-targets';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
-import { textExtractor, type ExtractedChunks } from './text-extractor';
+import { textExtractor, type ExtractedChunks, type StoredNotes } from './text-extractor';
 import {
   DOCUMENT_TEXT_SOURCES, canRunRepair, inferIndexedMode, shouldIncludeNotes, repairReasons,
   keepExistingOnEmptyFullExtraction, keepExistingWhenFileMissing, emptyRepairSummary, type RepairSummary,
@@ -103,7 +103,7 @@ export async function runIndexRepair(
           const profile = identity
             ? await store.getItemChunkProfile(identity.libraryKey, identity.itemKey, modelId)
             : null;
-          if (!profile) {
+          if (!identity || !profile) {
             summary.skippedMissing++;
             continue;
           }
@@ -142,9 +142,21 @@ export async function runIndexRepair(
               continue;
             }
           }
+          const includeNotes = shouldIncludeNotes(profile);
+          let storedNotes: StoredNotes | undefined;
+          if (includeNotes && !Zotero.Prefs.get('zotseek.indexNotes', true)) {
+            const inputs = await store.getIndexedInputs([identity], modelId);
+            const old = inputs.get(`${identity.libraryKey}|${identity.itemKey}`);
+            if (!old || old.notes.length !== profile.sourceCounts.note) {
+              summary.skippedUnreadable++;
+              logger.warn(`Repair: could not recover stored notes for item ${item.id}`);
+              continue;
+            }
+            storedNotes = await savedNotes(store, identity, modelId, old);
+          }
           const extracted = await textExtractor.extractChunksFromItem(item, mode, {
             ...getChunkOptionsFromPrefs(Zotero),
-            includeNotes: shouldIncludeNotes(profile),
+            includeNotes, storedNotes,
             requireCompleteNotes: true,
           }, undefined, profile.pdfKey);
           if (!extracted) {

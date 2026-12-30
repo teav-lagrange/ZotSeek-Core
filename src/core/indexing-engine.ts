@@ -279,7 +279,7 @@ export class IndexingEngine {
       const batch = { start, number: 1 + start / CHECKPOINT_SIZE, total, items: items.slice(start, start + CHECKPOINT_SIZE) };
       options.onStart?.(batch);
       const failuresBefore = stats.failedTitles.length;
-      const sources = options.kind === 'repair' ? undefined : await indexedSources(store, batch.items, options.updates);
+      const sources = options.kind === 'repair' ? undefined : await indexedSources(store, batch.items, modelId, options.updates);
       // Missing model coverage can include a partial first pass. Refresh
       // those items like Update so an abstract pass cannot erase PDF pages.
       const updates = options.kind === 'model' ? sources : options.updates;
