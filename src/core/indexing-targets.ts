@@ -18,9 +18,10 @@ declare const Zotero: any;
  */
 export async function documentFilesPresent(item: any): Promise<boolean[]> {
   const present: boolean[] = [];
-  for (const attId of (item?.getAttachments?.() || []) as number[]) {
+  for (const attId of item.getAttachments()) {
     const att = await Zotero.Items.getAsync(attId);
-    if (!att || !att.isAttachment?.()) continue;
+    if (!att) throw new Error(`Cannot resolve attachment ${attId}`);
+    if (att.deleted || !att.isAttachment?.()) continue;
     if (!(att.isPDFAttachment() || att.isSnapshotAttachment())) continue;
     if (att.attachmentLinkMode === Zotero.Attachments.LINK_MODE_LINKED_URL) continue;
     try {
@@ -36,22 +37,25 @@ export async function documentFilesPresent(item: any): Promise<boolean[]> {
  * Whether the item has a PDF attachment registered in Zotero, regardless of
  * whether its file can be opened right now. An unreachable file is precisely
  * the case this is used to detect, so file existence is deliberately not part
- * of the test.
+ * of the test. Only a successful lookup can confirm a removal.
  */
-export async function hasPDFAttachment(item: any): Promise<boolean> {
+export async function pdfAttachmentState(item: any): Promise<'present' | 'absent' | 'unknown'> {
   try {
-    const attachmentIDs: number[] = item?.getAttachments?.() || [];
+    const attachmentIDs = item?.getAttachments?.();
+    if (!Array.isArray(attachmentIDs)) return 'unknown';
     for (const attId of attachmentIDs) {
       const att = await Zotero.Items.getAsync(attId);
-      if (!att || typeof att.isAttachment !== 'function' || !att.isAttachment()) continue;
-      if (att.isPDFAttachment?.() || att.attachmentMIMEType === 'application/pdf') return true;
+      if (!att) return 'unknown';
+      if (att.deleted || !att.isAttachment?.()) continue;
+      if (att.isPDFAttachment?.() || att.attachmentMIMEType === 'application/pdf') return 'present';
       const path = att.getFilePath?.() || '';
-      if (path && /\.pdf$/i.test(path)) return true;
+      if (path && /\.pdf$/i.test(path)) return 'present';
     }
+    return 'absent';
   } catch (e: any) {
-    nativeLog.debug(`hasPDFAttachment failed for item ${item?.id}: ${e?.message || e}`);
+    nativeLog.debug(`Cannot check attachments for item ${item?.id}: ${e?.message || e}`);
+    return 'unknown';
   }
-  return false;
 }
 
 /** Blank pages and user limits do not appear in the reader's error list. */
@@ -115,7 +119,7 @@ export async function selectManualChanges(
             : item.getAttachments?.()?.length === 0);
           // An abstract pass cannot restore missing document pages. It only
           // needs to run if its own inputs changed.
-          const retry = input.needsRetry && (full || (!input.hasDocument && !await hasPDFAttachment(item)));
+          const retry = input.needsRetry && (full || (!input.hasDocument && await pdfAttachmentState(item) === 'absent'));
           if (!detached && !retry && input.title === title && input.abstract === abstract) {
             const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
             const notes = includeNotes ? await collectNoteChunks(item, title, options) : null;
@@ -213,7 +217,8 @@ export async function filterReindexTargets(
     }
     if (identity && (indexingMode === 'abstract' || e.snapshotUnavailable)) {
       const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
-      if (!doc && indexingMode === 'abstract' && sources?.get(e.itemId)?.needsRetry && await hasPDFAttachment(item)) {
+      if (!doc && indexingMode === 'abstract' && sources?.get(e.itemId)?.needsRetry
+          && await pdfAttachmentState(item) !== 'absent') {
         // A metadata-only edit cannot finish an earlier PDF extraction.
         e = { ...e, incompletePdf: true };
       }
@@ -227,7 +232,7 @@ export async function filterReindexTargets(
     }
     // A missing PDF can produce the same summary as a previous run. Check
     // this before comparing hashes, so that case never looks up to date.
-    if (indexingMode === 'full' && shouldRetainPdf(e, sources?.get(e.itemId)) && await hasPDFAttachment(item)) {
+    if (indexingMode === 'full' && shouldRetainPdf(e, sources?.get(e.itemId)) && await pdfAttachmentState(item) !== 'absent') {
       logger.warn(`Item ${e.itemId}: PDF yielded no text. Keeping the previous passages for a retry.`);
       retainedPdfs++;
       continue;

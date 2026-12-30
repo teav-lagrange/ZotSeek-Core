@@ -111,6 +111,8 @@ If only part of a PDF can be read on the first pass, you can still search the su
 
 Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
 
+If Zotero cannot list a paper’s attachments or read a previously indexed note, repair leaves that paper’s passages intact. An incomplete paper stays pending. Run **Verify and Repair Index** again once the data is readable. If you deliberately removed a note, a successful repair removes its old passages.
+
 If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
 
 During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. If you quit Zotero or disable Core during a scoped job of at least 25 items, ZotSeek can offer to resume that job at the next startup. Clicking **Cancel** or closing the progress window yourself dismisses the offer for that job. Resuming a rebuild does not clear the index again.

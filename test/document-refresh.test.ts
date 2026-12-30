@@ -21,12 +21,16 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const logger = { info() {}, debug() {}, error() {}, warn(message: string) { warnings.push(message); } };
   const item = {
     id: 1, libraryID: 1, key: 'TEST2345', title: 'Bee survey', attached: true, notes: [] as number[],
-    extraSnapshot: false, rejectNote: false,
+    extraSnapshot: false, rejectNote: false, rejectPages: false, readFailure: '',
     getDisplayTitle() { return this.title; },
     abstract: 'Observations of insects in two experimental orchards in spring.',
     getField() { return this.abstract; },
     isRegularItem: () => true, getTags: () => [],
-    getAttachments() { return this.extraSnapshot ? [2, 6] : this.attached ? [2] : []; },
+    getAttachments() {
+      if (this.readFailure === 'attachment list') throw Error('Cannot list attachments');
+      if (this.readFailure === 'unavailable list') return undefined;
+      return this.extraSnapshot ? [2, 6] : this.attached ? [2] : [];
+    },
     getNotes() { return this.notes; },
   };
   const source = {
@@ -38,7 +42,13 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     cached: '', blank: false, knownCount: true, pageReads: 0,
     get attachmentText() { return this.online && kind === 'snapshot' ? (this.blank ? '  ' : passage(this.snapshot).repeat(3)) : this.cached; },
   };
-  const note = { id: 3, key: 'NOTE2345', getNote: () => '<p>ChildMarker: new observations in May.</p>' };
+  const note = {
+    id: 3, key: 'NOTE2345',
+    getNote() {
+      if (item.readFailure === 'note text') throw Error('Cannot read note text');
+      return '<p>ChildMarker: new observations in May.</p>';
+    },
+  };
   const control = { ...item, id: 4, key: 'TEST6789', getAttachments: () => [5] };
   const readable = {
     ...source, id: 5, key: 'FILE6789', parentID: control.id, attachmentText: passage('ControlMarker').repeat(3),
@@ -52,7 +62,13 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   z.itemIds.set('1/' + item.key, item.id);
   z.itemIds.set('1/' + control.key, control.id);
   z.Items.get = (id: number) => [item, source, note, control, readable, snapshot][id - 1];
-  z.Items.getAsync = async (id: number) => z.Items.get(id);
+  z.Items.getAsync = async (id: number) => {
+    if (id === source.id && item.readFailure === 'attachment lookup') throw Error('Cannot load attachment');
+    if (id === source.id && item.readFailure === 'unresolved child') return false;
+    if (id === source.id && item.readFailure === 'file preflight') item.readFailure = 'attachment lookup';
+    if (id === note.id && item.readFailure === 'note lookup') throw Error('Cannot load note');
+    return z.Items.get(id);
+  };
   z.Attachments = { LINK_MODE_LINKED_URL: 3 };
   z.Fulltext = { getPages: async () => source.knownCount ? { total: source.pages.length } : {} };
   z.PDFWorker = {
@@ -66,6 +82,7 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     async init() {}, getModelId: () => modelId, isServerBacked: () => true,
     async embedDocuments(texts) {
       if (item.rejectNote && texts.some(text => text.includes('ChildMarker'))) throw new ServerInputError(400);
+      if (item.rejectPages && texts.some(text => text.includes('Field observations'))) throw new ServerInputError(400);
       return texts.map(t => t.includes('WebMarker') ? [1, 0] : [0, 1]);
     },
     async embed() { throw Error('unexpected local inference'); },
@@ -272,6 +289,94 @@ for (const recovery of ['Update', 'targeted repair', 'library repair']) {
     assert.equal((await rows()).length, 5);
   });
 }
+
+for (const failure of ['attachment list', 'unavailable list', 'attachment lookup', 'unresolved child', 'file preflight']) {
+  test('#186 repair cannot certify a partial summary after a failed ' + failure, async t => {
+    const { item, source, bulk, repair, body, rows, coverage } = await fixture(t, 'pdf');
+    item.rejectPages = true;
+    assert.equal((await bulk()).status, 'partial');
+    const before = await rows();
+    assert.deepEqual(before.map(r => r.textSource), ['summary']);
+    assert.equal(source.pageReads, 3);
+    item.rejectPages = false;
+    item.readFailure = failure;
+    const { summary } = await repair(true);
+    assert.equal(summary.repaired, 0);
+    assert.equal(summary.skippedUnreadable, 1);
+    assert.deepEqual(await rows(), before);
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    item.readFailure = '';
+    assert.equal((await bulk()).status, 'completed');
+    assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+    assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+test('#186 only confirmed removal lets abstract repair complete a pending summary', async t => {
+  const { item, source, bulk, repair, prefs, coverage } = await fixture(t, 'pdf');
+  source.online = false;
+  assert.equal((await bulk()).status, 'partial');
+  prefs.set('zotseek.indexingMode', 'abstract');
+  item.readFailure = 'attachment list';
+  item.title = 'Edited while attachments are unavailable';
+  await bulk();
+  assert.equal((await repair()).summary.skippedUnreadable, 1);
+  assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+  item.readFailure = '';
+  item.attached = false;
+  assert.equal((await repair()).summary.repaired, 1);
+  assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+  assert.equal((await bulk()).status, 'unchanged');
+});
+
+for (const indexNotes of [false, true]) {
+  test('#205 repair preserves unreadable notes and partial pages, indexNotes=' + indexNotes, async t => {
+    const { item, source, bulk, repair, rows, coverage, prefs } = await fixture(t, 'pdf');
+    item.notes = [3];
+    source.errors.add(3);
+    assert.equal((await bulk()).status, 'partial');
+    const before = await rows();
+    const note = before.find(r => r.noteKey === 'NOTE2345');
+    assert.ok(note);
+    source.errors.clear();
+    prefs.set('zotseek.indexNotes', indexNotes);
+    for (const failure of ['note text', 'note lookup']) {
+      item.readFailure = failure;
+      const { summary } = await repair(true);
+      assert.equal(summary.repaired, 0);
+      assert.equal(summary.skippedUnreadable, 1);
+      assert.deepEqual(await rows(), before);
+      assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    }
+    if (indexNotes) {
+      // An Update attempted too early must not erase the stored note either.
+      assert.equal((await bulk()).status, 'partial');
+      assert.deepEqual(await rows(), before);
+    }
+    item.readFailure = '';
+    assert.equal((await bulk()).status, 'completed');
+    const after = await rows();
+    assert.deepEqual(after.filter(r => r.pageNumber).map(r => r.pageNumber), [1, 2, 3]);
+    assert.deepEqual(after.filter(r => r.noteKey).map(r => [r.noteKey, r.chunkText]), [[note.noteKey, note.chunkText]]);
+    assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+test('#205 repair drops deliberately removed notes when completing a partial PDF', async t => {
+  const { item, source, bulk, repair, rows, coverage } = await fixture(t, 'pdf');
+  item.notes = [3];
+  source.errors.add(3);
+  assert.equal((await bulk()).status, 'partial');
+  assert.ok((await rows()).some(r => r.noteKey));
+  source.errors.clear();
+  item.notes = [];
+  assert.equal((await repair()).summary.repaired, 1);
+  assert.ok((await rows()).every(r => !r.noteKey));
+  assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+  assert.equal((await bulk()).status, 'unchanged');
+});
 
 for (const initial of ['failed note embedding', 'missing PDF']) {
   test('#53 #186 abstract repair leaves a partial summary pending after ' + initial, async t => {
