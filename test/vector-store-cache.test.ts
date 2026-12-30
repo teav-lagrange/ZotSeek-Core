@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PaperEmbedding, VectorStoreSQLite } from '../src/core/vector-store-sqlite';
+import { IndexChangedError } from '../src/core/index-revision';
 import type { CachedEmbedding } from '../src/core/embedding-cache';
 
 function paper(itemKey: string, overrides: Partial<PaperEmbedding> = {}): PaperEmbedding {
@@ -100,10 +101,11 @@ for (const name of ['deleteItem', 'deleteChunksForItem', 'clear', 'deleteModelEm
     const { store, db, zotero } = await filledStore();
     const before = stored(db);
     const query = zotero.DB.queryAsync;
-    let during: string[] = [];
+    let rejected = false;
     zotero.DB.queryAsync = async (sql: string, ...rest: any[]) => {
       if (/DELETE FROM zotseek\.item_models/.test(sql)) {
-        during = byIdentity(await store.getAllCached());
+        await assert.rejects(store.getAllCached(), IndexChangedError);
+        rejected = true;
         throw new Error('locked');
       }
       return query(sql, ...rest);
@@ -111,7 +113,7 @@ for (const name of ['deleteItem', 'deleteChunksForItem', 'clear', 'deleteModelEm
     await assert.rejects(writes[name](store), /locked/);
     zotero.DB.queryAsync = query;
 
-    assert.notDeepEqual(during, before);
+    assert.equal(rejected, true);
     assert.deepEqual(stored(db), before);
     assert.deepEqual(byIdentity(await store.getAllCached()), before);
   });
@@ -313,7 +315,7 @@ test('every method that writes chunks or items invalidates the cache', () => {
     'getOrCreateItemPk', // only put() and putBatch() call it, and they invalidate
   ]);
   const silent = writers
-    .filter((m) => !allowed.has(m.name) && !/\b(invalidateCache|invalidatingTransaction)\(/.test(m.body))
+    .filter((m) => !allowed.has(m.name) && !/\b(invalidateCache|invalidatingTransaction|invalidatingWrite)\(/.test(m.body))
     .map((m) => m.name);
   assert.deepEqual(silent, [], 'these write to the index and leave the cache stale');
 

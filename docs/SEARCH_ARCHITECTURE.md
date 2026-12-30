@@ -1121,18 +1121,34 @@ See [Chunking Strategy](#chunking-strategy) for detailed trade-offs. Summary:
 ### Embedding Cache
 
 The main store owns one cache and one pending load. All interfaces use
-`getAllCached(libraryId, modelId)` with the active model. The no-argument
+`getAllCached(libraryId, modelId, generation)` with the active model. The no-argument
 form is reserved for diagnostics that need every model. An unresolved
 library ID returns no candidates. A cold library request restricts the
 SQL query, while a warm model-wide cache can serve any library by filtering.
 
 Compatible callers share a load. An incompatible request waits, rechecks
 its scope and releases the previous cache before loading another partition.
-There is no timer. Index writes and database reattachment advance a shared
-generation. A load overtaken by a write retries once. A second invalidation
-or a failed read reports an error. The next search can load again. A
-successful empty index can be cached. The search engine also checks the
-generation around excerpt retrieval so stale scores cannot gain new text.
+A successful empty index can be cached. Index writes and database
+reattachment advance a shared generation. Each writer announces its batch
+before entering SQLite. Zotero uses a shared connection, so another reader
+could otherwise see changes before commit. Both commit and rollback
+invalidate the cache before waking readers.
+
+Search checks the generation across inputs, candidate scoring, Similar's
+source and target passages, keyword backfill and excerpt retrieval. A
+conflict discards that attempt. The service waits for any active batch
+outside the maintenance lock, then retries the entire request. It reuses
+only the input vectors for the same model. Other index errors and model
+changes propagate to the caller. Keyword mode skips inference and vector
+loads. Its automatic choice of groups still requires committed coverage.
+
+The first read leaves writers free to proceed. Concurrent retries can defer
+new writes for up to 200 ms in total before SQLite admission. A waiting
+writer gets the next turn. Expiry releases the writer and the generation
+checks still apply. Repeated invalidations trigger a short backoff. The
+two-second recovery budget starts at the first conflict. The dialogs show
+localized feedback and cancel obsolete requests. See the [scheduling
+comparison](SEARCH_WRITE_COMPARISON.md) and [JavaScript options](API.md#search-during-indexing).
 
 `loadForCache()` reads at most 1,024 passages per statement. Its cursor is
 `(item_pk, chunk_index, model_id)`, including when the page ends inside a

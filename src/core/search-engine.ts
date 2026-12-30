@@ -18,6 +18,8 @@ import { bestChunkPerItem, ChunkMatch, countMatchingTerms } from './keyword-back
 import { excludedItems } from './search-scope';
 import { trackSearch } from './search-activity';
 import { simdShortlist } from './similarity-simd';
+import { checkGeneration, IndexChangedError, indexGeneration } from './index-revision';
+import type { QueryVectorProvider } from './search-recovery';
 import { SearchIndexError, type CachedEmbedding } from './embedding-cache';
 
 declare const Zotero: any;
@@ -48,13 +50,13 @@ async function loadResultMetadata(rows: SearchResult[]): Promise<void> {
 }
 
 function indexRevision() {
-  return { model: getActiveModelId(), generation: Zotero.zotseekIndexGeneration?.value ?? 0 };
+  return { model: getActiveModelId(), generation: indexGeneration().value };
 }
 
 function checkRevision(revision: ReturnType<typeof indexRevision>): void {
   const current = indexRevision();
   if (revision.model !== current.model) throw new SearchIndexError('Model changed during search. Please retry.');
-  if (revision.generation !== current.generation) throw new SearchIndexError('Index changed during search. Please retry.');
+  checkGeneration(indexGeneration(), revision.generation);
 }
 
 type Candidate = CachedEmbedding & { libraryId?: number };
@@ -195,8 +197,8 @@ export class SearchEngine {
    * Search for papers similar to a query string
    * Filter passages before scoring, then rank papers (MaxSim) or individual passages.
    */
-  async search(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
-    return trackSearch(() => this.searchInternal(query, options));
+  async search(query: string, options: SearchOptions = {}, vectors?: QueryVectorProvider): Promise<SearchResult[]> {
+    return trackSearch(() => this.searchInternal(query, options, vectors));
   }
 
   private async shortlist(
@@ -213,17 +215,18 @@ export class SearchEngine {
     return keep;
   }
 
-  private async searchInternal(query: string, options: SearchOptions = {}): Promise<SearchResult[]> {
+  private async searchInternal(query: string, options: SearchOptions = {}, vectors?: QueryVectorProvider): Promise<SearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
 
     this.logger.info('Semantic search started');
     const startTime = Date.now();
 
-    const queryFloat32 = opts.queryEmbedding ?? (await this.embedQueryNormalized(query));
+    const queryFloat32 = opts.queryEmbedding ?? (await this.embedQueryNormalized(query, vectors));
 
     const excludeSet = await excludedItems(opts.libraryId, opts.excludeItemIds);
-    let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
     const revision = indexRevision();
+    let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
+    checkRevision(revision);
 
     // Filter out excluded items (by resolved local itemId; orphans are never excluded here)
     if (excludeSet.size) {
@@ -321,6 +324,7 @@ export class SearchEngine {
     const revision = indexRevision();
     // Get all chunks for the source paper via identity
     const sourceChunks = await store.getItemChunksByIdentity(libraryKey, itemKey);
+    checkRevision(revision);
     // The active-model SELECT includes single-chunk papers. A second lookup
     // cannot supply another source without crossing a model or index revision.
     if (!sourceChunks.length) throw new Error(`Paper (${libraryKey}, ${itemKey}) not indexed`);
@@ -346,6 +350,7 @@ export class SearchEngine {
     const opts = { ...DEFAULT_OPTIONS, ...options, excludeItemIds };
 
     let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
+    checkRevision(revision);
     this.logger.info(`Retrieved ${embeddings.length} embedding chunks from store`);
 
     // Filter out the source paper by identity (covers both orphan and live cases)
@@ -550,7 +555,9 @@ export class SearchEngine {
   private async loadCandidateEmbeddings(libraryId?: number): Promise<Candidate[]> {
     const model = getActiveModelId();
     try {
-      const rows = await this.getStore().getAllCached(libraryId, model);
+      const generation = indexGeneration().value;
+      const rows = await this.getStore().getAllCached(libraryId, model, generation);
+      checkGeneration(indexGeneration(), generation);
       if (model !== getActiveModelId()) throw new SearchIndexError('Model changed during search. Please retry.');
       // Preserve the library-specific API's local ID without mutating shared rows.
       return libraryId === undefined ? rows : rows.map(row => ({
@@ -566,7 +573,12 @@ export class SearchEngine {
    * Embed a search query and return it L2-normalized, so a dot product against
    * a stored chunk vector is the cosine similarity.
    */
-  async embedQueryNormalized(query: string): Promise<Float32Array> {
+  async embedQueryNormalized(query: string, vectors?: QueryVectorProvider): Promise<Float32Array> {
+    const embed = () => this.computeQueryVector(query);
+    return vectors ? vectors(query, embed) : embed();
+  }
+
+  private async computeQueryVector(query: string): Promise<Float32Array> {
     // Auto-initialize pipeline if needed (supports cold-start from API)
     if (!this.pipeline.isReady()) {
       this.logger.info('Auto-initializing embedding pipeline for search...');
@@ -617,8 +629,9 @@ export class SearchEngine {
   ): Promise<Map<number, ChunkMatch>> {
 
     const wanted = new Set(itemIds);
-    const embeddings = await this.loadCandidateEmbeddings(options.libraryId);
     const revision = indexRevision();
+    const embeddings = await this.loadCandidateEmbeddings(options.libraryId);
+    checkRevision(revision);
     const candidates = embeddings.filter(e => e.itemId !== undefined && wanted.has(e.itemId));
 
     const termHits = await this.countTermHits(candidates, revision.model, options.terms);
@@ -653,6 +666,7 @@ export class SearchEngine {
     try {
       texts = await store.getChunkTextsContaining(itemPks, terms, modelId);
     } catch (e) {
+      if (e instanceof IndexChangedError) throw e;
       this.logger.debug(`countTermHits failed (non-fatal): ${e}`);
       return undefined;
     }
@@ -678,6 +692,7 @@ export class SearchEngine {
     try {
       return await trackSearch(() => store.getChunkTexts(pairs, modelId));
     } catch (e) {
+      if (e instanceof IndexChangedError) throw e;
       this.logger.debug(`fetchChunkTexts failed (non-fatal): ${e}`);
       return new Map();
     }
@@ -707,6 +722,7 @@ export class SearchEngine {
         if (text) r.chunkText = text;
       }
     } catch (e) {
+      if (e instanceof IndexChangedError) throw e;
       this.logger.debug(`populateChunkText failed (non-fatal): ${e}`);
     }
   }

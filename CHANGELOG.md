@@ -4,6 +4,10 @@ This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
 ## [Unreleased]
 
+### Search
+
+- Search and Find Similar retry automatically when indexing changes the passages being scored. Both dialogs report retries and cancel superseded requests. If the index stays busy, ZotSeek asks you to try again (#193).
+
 ### Plugin shutdown
 
 - Disabling ZotSeek during startup now prevents late registration of menus, observers and local HTTP endpoints (#192).

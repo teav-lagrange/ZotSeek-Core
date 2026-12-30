@@ -2,13 +2,12 @@ import { boundedSetting } from './index-settings';
 import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult } from './hybrid-search';
 import { excludeBooks } from './search-scope';
-import { withSearchAccess } from './search-activity';
-import { SearchIndexError } from './embedding-cache';
+import { withConsistentSearch, type SearchControl } from './search-recovery';
 import { getActiveModelId } from './model-registry';
 
 declare const Zotero: any;
 
-export interface QueryOptions extends HybridSearchOptions {
+export interface QueryOptions extends HybridSearchOptions, SearchControl {
   autoAdjustWeights?: boolean;
   operator?: 'and' | 'or';
   andFormula?: 'min' | 'average' | 'product';
@@ -119,9 +118,7 @@ export function createSearchService(
     if (!smart) opts.semanticWeight = manual ? requestedWeight : defaults.semanticWeight;
     else delete opts.semanticWeight;
     if (opts.rrfK === undefined || !Number.isSafeInteger(opts.rrfK) || opts.rrfK <= 0) opts.rrfK = defaults.rrfK;
-    return withSearchAccess(async () => {
-      // A settings change outside the model picker can bypass the writer.
-      const model = getActiveModelId();
+    return withConsistentSearch(options, async vectors => {
       const multi = inputs.length > 1;
       // Combined rows represent items. MaxSim gives each item one slot even
       // when a single paper contains hundreds of high-scoring passages.
@@ -130,29 +127,28 @@ export function createSearchService(
         : opts;
       const groups = await Promise.all(inputs.map(query =>
         opts.mode === 'hybrid' && smart
-          ? hybrid.smartSearch(query, perQuery)
-          : hybrid.search(query, perQuery)
+          ? hybrid.smartSearch(query, perQuery, vectors)
+          : hybrid.search(query, perQuery, vectors)
       ));
-      if (opts.mode !== 'keyword' && getActiveModelId() !== model) {
-        throw new SearchIndexError('Model changed during search. Please retry.');
-      }
       const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
       const raw = opts.excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== opts.excludeItemId);
       return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };
-    });
+    }, opts.mode === 'keyword');
   }
 
   return {
     searchQueries,
     searchPreferences,
     // Preserve the public semantic API, including candidateFilter and passage results.
-    search: (query: string, options?: SearchOptions) =>
-      withSearchAccess(() => semantic.search(query, options)),
-    findSimilar: (itemId: number, options?: SearchOptions) =>
-      withSearchAccess(() => semantic.findSimilar(itemId, options)),
-    findSimilarByIdentity: (libraryKey: string, itemKey: string, options?: SearchOptions) =>
-      withSearchAccess(() => semantic.findSimilarByIdentity(libraryKey, itemKey, options)),
-    searchRevision: () => JSON.stringify([getActiveModelId(), Zotero.zotseekIndexGeneration?.value, searchPreferences()]),
+    search: (query: string, options: SearchOptions & SearchControl = {}) =>
+      withConsistentSearch(options, vectors => semantic.search(query, options, vectors)),
+    findSimilar: (itemId: number, options: SearchOptions & SearchControl = {}) =>
+      withConsistentSearch(options, () => semantic.findSimilar(itemId, options)),
+    findSimilarByIdentity: (libraryKey: string, itemKey: string, options: SearchOptions & SearchControl = {}) =>
+      withConsistentSearch(options, () => semantic.findSimilarByIdentity(libraryKey, itemKey, options)),
+    searchRevision: () => JSON.stringify([
+      getActiveModelId(), Zotero.zotseekIndexGeneration?.value ?? 0, searchPreferences(),
+    ]),
   };
 }
 

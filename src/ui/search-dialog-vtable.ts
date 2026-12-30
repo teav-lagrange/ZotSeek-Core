@@ -127,6 +127,7 @@ export class ZotSeekDialogVTable {
   private latest?: DialogQuery;
   private pending?: DialogQuery;
   private running?: Promise<void>;
+  private activeSearch?: AbortController;
   private searchTimeout: number | null = null;
   private readonly autoSearchDelay = 500;
   private readonly minQueryLength = 3;
@@ -441,6 +442,7 @@ export class ZotSeekDialogVTable {
     this.cancelDelay();
     this.pending = undefined;
     this.latest = undefined;
+    this.activeSearch?.abort();
     this.clearResults();
     this.setSearching(false);
     if (!queries.length) {
@@ -480,6 +482,8 @@ export class ZotSeekDialogVTable {
 
   private async runSearch(request: DialogQuery): Promise<void> {
     const { queries, mainQuery, options } = request;
+    const controller = new AbortController();
+    this.activeSearch = controller;
     try {
       const modeLabel = options.mode === 'hybrid' ? getString('search-hybrid') :
                         options.mode === 'semantic' ? getString('search-semantic') : getString('search-keyword');
@@ -488,7 +492,15 @@ export class ZotSeekDialogVTable {
         : getString('search-findingMulti', { mode: modeLabel, op: getString(this.combineOperator === 'and' ? 'search-andOperator' : 'search-orOperator') }));
 
       const api: SearchAPI = getZotero().ZotSeek.api;
-      const { raw, results } = await api.searchQueries(queries, options);
+      const { raw, results } = await api.searchQueries(queries, {
+        ...options,
+        signal: controller.signal,
+        onRetry: () => {
+          if (this.activeSearch === controller && this.isCurrent(request)) {
+            this.setStatus(getString('search-retrying'));
+          }
+        },
+      });
       if (!this.isCurrent(request)) return;
       this.rawResults = raw;
       this.displayedResults = results;
@@ -503,11 +515,16 @@ export class ZotSeekDialogVTable {
         ? this.buildStatusMessage() : this.buildMultiQueryStatusMessage(queries));
     } catch (error) {
       if (!this.isCurrent(request)) return;
-      const message = error instanceof Error ? error.message : String(error);
       this.clearResults();
+      if ((error as Error)?.name === 'SearchBusyError') {
+        this.setStatus(getString('search-indexBusy'));
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
       this.setStatus(getString('search-failed', { error: message }));
       this.logger.error('Search failed:', error);
     } finally {
+      this.activeSearch = undefined;
       if (this.isCurrent(request)) this.setSearching(false);
     }
   }
@@ -1095,6 +1112,7 @@ export class ZotSeekDialogVTable {
     this.cancelDelay();
     this.latest = undefined;
     this.pending = undefined;
+    this.activeSearch?.abort();
     this.resultsTable?.destroy();
     this.resultsTable = null;
     this.rawResults = [];

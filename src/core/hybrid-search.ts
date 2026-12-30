@@ -18,6 +18,7 @@ import { nativeLog } from '../utils/logger';
 import { Logger } from '../utils/logger';
 import { SearchEngine, SearchResult } from './search-engine';
 import { SearchIndexError } from './embedding-cache';
+import type { QueryVectorProvider } from './search-recovery';
 import type { TextSourceType } from './text-source-type';
 import { ChunkMatch, keywordTerms } from './keyword-backfill';
 import { KeywordMatchFacts, resolveKeywordMatches } from './keyword-parents';
@@ -243,7 +244,7 @@ export class HybridSearchEngine {
   /**
    * Perform hybrid search combining semantic and keyword results
    */
-  async search(query: string, options: HybridSearchOptions = {}): Promise<HybridSearchResult[]> {
+  async search(query: string, options: HybridSearchOptions = {}, vectors?: QueryVectorProvider): Promise<HybridSearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
     opts.semanticTopK = Math.max(opts.semanticTopK, opts.finalTopK);
     opts.keywordTopK = Math.max(opts.keywordTopK, opts.finalTopK);
@@ -257,7 +258,7 @@ export class HybridSearchEngine {
 
     // Handle mode overrides
     if (opts.mode === 'semantic') {
-      return this.semanticOnlySearch(query, opts);
+      return this.semanticOnlySearch(query, opts, vectors);
     } else if (opts.mode === 'keyword') {
       return this.keywordOnlySearch(query, opts);
     }
@@ -265,7 +266,7 @@ export class HybridSearchEngine {
     // Embed the query once. The semantic leg needs it, and so does the keyword
     // back-fill below; embedding twice would double the inference cost.
     const modelId = getActiveModelId();
-    const queryEmbedding = await this.semanticSearch.embedQueryNormalized(query);
+    const queryEmbedding = await this.semanticSearch.embedQueryNormalized(query, vectors);
 
     // Run both searches in parallel
     const [semanticResults, keywordResults] = await Promise.all([
@@ -417,9 +418,10 @@ export class HybridSearchEngine {
    */
   private async semanticOnlySearch(
     query: string,
-    opts: SearchSettings
+    opts: SearchSettings,
+    vectors?: QueryVectorProvider,
   ): Promise<HybridSearchResult[]> {
-    const results = await this.semanticSearchQuery(query, opts);
+    const results = await this.semanticSearchQuery(query, opts, undefined, vectors);
 
     const hybridResults: HybridSearchResult[] = results.map((r, index) => ({
       itemId: r.itemId,
@@ -485,7 +487,8 @@ export class HybridSearchEngine {
   private async semanticSearchQuery(
     query: string,
     opts: SearchSettings,
-    queryEmbedding?: Float32Array
+    queryEmbedding?: Float32Array,
+    vectors?: QueryVectorProvider,
   ): Promise<SemanticHit[]> {
     if (!this.semanticSearch.isReady()) await this.semanticSearch.init();
     const results = await this.semanticSearch.search(query, {
@@ -495,7 +498,7 @@ export class HybridSearchEngine {
       returnAllChunks: opts.returnAllChunks,
       candidateFilter: await eligibleCandidates(opts),
       queryEmbedding,
-    });
+    }, vectors);
 
     return results
       .filter((r): r is SearchResult & { itemId: number } => r.itemId !== undefined && r.itemId > 0)
@@ -861,14 +864,14 @@ export class HybridSearchEngine {
   /**
    * Smart search that auto-adjusts weights based on query analysis
    */
-  async smartSearch(query: string, options: HybridSearchOptions = {}): Promise<HybridSearchResult[]> {
+  async smartSearch(query: string, options: HybridSearchOptions = {}, vectors?: QueryVectorProvider): Promise<HybridSearchResult[]> {
     const analysis = this.analyzeQuery(query);
     this.logger.info(`Query analysis: weight=${analysis.semanticWeight.toFixed(2)}, ${analysis.reasoning}`);
 
     return this.search(query, {
       ...options,
       semanticWeight: options.semanticWeight ?? analysis.semanticWeight,
-    });
+    }, vectors);
   }
 
 }

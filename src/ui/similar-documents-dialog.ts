@@ -20,6 +20,7 @@ class SimilarDocumentsDialog {
   private results: SearchResult[] = [];
   private sourceItemId: number | null = null;
   private sourceTitle: string | null = null;
+  private activeSearch?: AbortController;
 
   constructor() {
     this.logger = new Logger('SimilarDocumentsDialog');
@@ -57,6 +58,7 @@ class SimilarDocumentsDialog {
       });
 
       await this.resultsTable.init(win);
+      if (!this.resultsTable || win.closed) return;
       this.logger.debug('Results table initialized');
 
       // Set up event handlers
@@ -114,6 +116,10 @@ class SimilarDocumentsDialog {
       return;
     }
 
+    this.activeSearch?.abort();
+    const controller = new AbortController();
+    this.activeSearch = controller;
+    const isCurrent = () => this.activeSearch === controller && !controller.signal.aborted && !window.closed;
     try {
       this.setStatus(getString('similar-finding'), 'loading');
 
@@ -132,12 +138,14 @@ class SimilarDocumentsDialog {
         // Fallback: fetch title from Zotero if not passed
         try {
           const sourceItem = await Z.Items.getAsync(this.sourceItemId);
+          if (!isCurrent()) return;
           if (sourceItem) {
             const fetchedTitle: string = itemTitle(sourceItem);
             this.sourceTitle = fetchedTitle;
             this.setSourceInfo(fetchedTitle);
           }
         } catch (e) {
+          if (!isCurrent()) return;
           this.logger.warn('Could not fetch source item title:', e);
         }
       }
@@ -147,8 +155,14 @@ class SimilarDocumentsDialog {
       this.logger.debug('Source item ID:', this.sourceItemId);
 
       const { topK, minSimilarity } = api.searchPreferences();
-      const results = await api.findSimilar(this.sourceItemId, { topK, minSimilarity });
-      if (window.closed) return;
+      const results = await api.findSimilar(this.sourceItemId, {
+        topK, minSimilarity,
+        signal: controller.signal,
+        onRetry: () => {
+          if (isCurrent()) this.setStatus(getString('search-retrying'), 'loading');
+        },
+      });
+      if (!isCurrent()) return;
       if (results.length === 0) {
         this.setStatus(getString('similar-noResults'), 'info');
         this.results = [];
@@ -160,6 +174,7 @@ class SimilarDocumentsDialog {
       this.results = results;
 
       await this.resultsTable?.setResults(this.results);
+      if (!isCurrent()) return;
 
       // Update status
       this.setStatus(getString('similar-found', { count: results.length }), 'success');
@@ -172,6 +187,11 @@ class SimilarDocumentsDialog {
       this.resultsTable?.selectIndex(0);
 
     } catch (error) {
+      if (!isCurrent()) return;
+      if ((error as Error)?.name === 'SearchBusyError') {
+        this.setStatus(getString('search-indexBusy'), 'error');
+        return;
+      }
       this.logger.error('Search failed:', error);
       const errorMessage = error instanceof Error ? error.message : String(error);
       this.setStatus(getString('similar-searchFailed', { error: errorMessage }), 'error');
@@ -179,6 +199,8 @@ class SimilarDocumentsDialog {
       if (error instanceof Error && error.stack) {
         this.logger.error('Error stack:', error.stack);
       }
+    } finally {
+      if (this.activeSearch === controller) this.activeSearch = undefined;
     }
   }
 
@@ -350,6 +372,7 @@ class SimilarDocumentsDialog {
    * Clean up resources
    */
   cleanup(): void {
+    this.activeSearch?.abort();
     this.resultsTable?.destroy();
     this.resultsTable = null;
     this.results = [];
