@@ -45,7 +45,7 @@ Right-click selected papers and choose **ZotSeek → Index Selected Items**. For
 
 | Indexing mode | What it reads |
 | --- | --- |
-| **Full paper** (default) | Title, abstract and available document text. ZotSeek uses the first PDF with readable page text. Cached text can provide passages with estimated locations. |
+| **Full paper** (default) | Title, abstract and available document text. On the first pass, ZotSeek uses the first PDF with readable pages. Cached text can provide passages with estimated locations. |
 | **Abstract only** | Title and abstract. Useful for a quick first pass over a large collection. |
 
 ### Include child notes
@@ -107,7 +107,9 @@ The server receives the text to embed, including queries and passages. Saved key
 | Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. This checks the active model’s entire index, skipping excluded items and using each paper’s previous mode and note coverage. It can take time to reread the files. |
 | Apply a new indexing mode throughout the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
 
-If a full-text update cannot read a previously indexed PDF, ZotSeek warns you and keeps the existing passages. Restore access to the file and retry. If only the file changed, run **Verify and Repair Index**.
+Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
+
+If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
 
 During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. After an interruption, ZotSeek can offer to resume a large job in its original scope. Resuming a rebuild does not clear the index again.
 

@@ -5,7 +5,7 @@ import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
-import { filterReindexTargets, warnFailedPages, selectManualChanges, type ManualUpdates } from './indexing-targets';
+import { filterReindexTargets, indexedPdfSources, warnFailedPdf, selectManualChanges, type ManualUpdates } from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
@@ -218,24 +218,34 @@ export class IndexingEngine {
       const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       options.onStart?.(batch);
       const failuresBefore = stats.failedTitles.length;
+      const sources = options.kind !== 'repair' && options.mode === 'full'
+        ? await indexedPdfSources(store, batch.items, options.updates) : undefined;
       const raw = options.kind === 'repair' ? await options.extract(batch)
         : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
           if (progress.status === 'error') stats.failedTitles.push(progress.currentTitle);
           options.onExtract?.(batch, progress);
-        });
+        }, sources);
       // Failed extractions have a separate warning. Only count empty input here.
       stats.skipped += batch.items.length - raw.length - (stats.failedTitles.length - failuresBefore);
       // Reject incomplete page reads before comparing hashes or writing a
       // coverage marker. A first pass has no prior passages to report as kept.
       const readable: ExtractedChunks[] = [];
       for (const row of raw) {
-        if (row.failedPages?.length) {
+        if (row.unavailablePdfKey) {
+          warnFailedPdf(row, logger);
+          stats.retainedPdfs++;
+          continue;
+        }
+        if (row.pendingReplacement) {
+          stats.failedTitles.push(row.title);
+          logger.warn(`Item ${row.itemId}: previous PDF removed. Retry when the replacement PDF is available.`);
+        } else if (row.failedPages?.length) {
           const identity = identityFromItem(Zotero.Items.get(row.itemId));
           const stored = identity && await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
           // Keep the existing first-pass fallback policy for cached text.
           // It must never displace a document after a page read error.
           if (stored || !row.pageFallback) {
-            warnFailedPages(row, logger);
+            warnFailedPdf(row, logger);
             if (stored) stats.retainedPdfs++;
             else stats.failedTitles.push(row.title);
             continue;

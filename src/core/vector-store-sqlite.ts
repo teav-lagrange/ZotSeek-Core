@@ -985,9 +985,11 @@ export class VectorStoreSQLite {
     let found = false;
     let chunkCount = 0;
     let nullNoteKeyCount = 0;
+    let pdfKey: string | undefined;
     await this.readRows(
       `SELECT im.content_hash, c.text_source, COUNT(c.chunk_index),
-              SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END)
+              SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END),
+              MAX(CASE WHEN c.page_number > 0 THEN c.attachment_key END)
        FROM ${DB_NAME}.items i
        JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
        LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
@@ -1001,8 +1003,9 @@ export class VectorStoreSQLite {
         sourceCounts[column(1)] = count;
         chunkCount += count;
         nullNoteKeyCount += Number(column(3));
+        if (DOCUMENT_TEXT_SOURCES.has(column(1)) && column(4)) pdfKey = column(4);
       });
-    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount } : null;
+    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount, pdfKey } : null;
   }
 
   /** Every item with an item_models row for the model, in insertion order. */
@@ -1511,8 +1514,9 @@ export class VectorStoreSQLite {
     await this.readRows(
       `SELECT i.library_key, i.item_key, i.title, i.abstract, im.was_truncated,
               c.text_source, c.chunk_text, c.note_key, im.content_hash,
-              EXISTS (SELECT 1 FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
-                      AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
+              (SELECT MAX(COALESCE(CASE WHEN body.page_number > 0 THEN body.attachment_key END, ''))
+               FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
+                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
        FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
@@ -1531,7 +1535,10 @@ export class VectorStoreSQLite {
           // a snapshot refresh was deferred. Neither is a completed read.
           row = {
             title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [],
-            needsRetry: !col(8), hasDocument: !!col(9),
+            // A paper has one page source per model, but legacy rows may
+            // lack its key. MAX yields NULL without a body, '' without a
+            // location and the verified key even if the first row lacks it.
+            needsRetry: !col(8), hasDocument: col(9) != null, pdfKey: col(9) || undefined,
           };
           rows.set(key, row);
         }

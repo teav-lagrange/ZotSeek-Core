@@ -9,6 +9,7 @@ This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 - Updating summaries and notes keeps usable PDF passages even after an incomplete first pass. A full-text retry can finish the index (#188).
 - When a web snapshot is unavailable, its previous text stays searchable while title and note edits take effect. Run Update again after restoring access (#182).
 - If only some PDF pages can be read, Update, automatic indexing and repair keep the previous entry and log the failed page numbers (#183).
+- Full-text updates and repairs keep using the indexed PDF when attachments change order. If the file or its page information is unavailable, the original passages and page links stay searchable. Removing the PDF lets another attachment supply the text (#185, #184).
 
 ## [2.1.0-alpha-5] - 2026-12-30
 

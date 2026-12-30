@@ -4,7 +4,7 @@ import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { warnFailedPages, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
+import { warnFailedPdf, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks } from './text-extractor';
 import {
@@ -106,7 +106,10 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           summary.checked++;
 
           const mode = inferIndexedMode(profile);
-          if (mode === 'full' && keepExistingWhenFileMissing(mode, await (ctx.filesPresent ?? documentFilesPresent)(item))) {
+          // A located PDF is checked by the page reader. Other attachments
+          // (for example an offline supplement) do not supply its text.
+          if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)
+              && keepExistingWhenFileMissing(mode, await (ctx.filesPresent ?? documentFilesPresent)(item))) {
             summary.keptUnreachable++;
             logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
             continue;
@@ -114,13 +117,19 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           const extracted = await textExtractor.extractChunksFromItem(item, mode, {
             ...getChunkOptionsFromPrefs(Zotero),
             includeNotes: shouldIncludeNotes(profile),
-          });
+          }, undefined, profile.pdfKey);
           if (!extracted) {
             summary.skippedUnreadable++;
             continue;
           }
-          if (extracted.failedPages?.length || extracted.snapshotUnavailable) {
-            if (extracted.failedPages?.length) warnFailedPages(extracted, logger);
+          if (extracted.pendingReplacement) {
+            // The old article is gone. Clear its stale links and leave the
+            // replacement eligible for a full Update.
+            toRewrite.push(extracted);
+            continue;
+          }
+          if (extracted.unavailablePdfKey || extracted.failedPages?.length || extracted.snapshotUnavailable) {
+            if (!extracted.snapshotUnavailable) warnFailedPdf(extracted, logger);
             summary.keptUnreachable++;
             if (extracted.snapshotUnavailable) logger.warn(`Repair: kept item ${item.id}, snapshot unavailable`);
             continue;
@@ -151,8 +160,13 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
       onCommit(_, write) {
         summary.retryLater += write.keptOldItemIds.size + write.skipItemModelsFor.size;
         for (const itemId of write.recordedItemIds) {
+          const reasons = reasonsByItem.get(itemId);
+          if (!reasons) {
+            summary.retryLater++;
+            continue;
+          }
           summary.repaired++;
-          for (const reason of reasonsByItem.get(itemId) || []) summary.reasons[reason]++;
+          for (const reason of reasons) summary.reasons[reason]++;
         }
       },
     }, invalidate);
