@@ -42,7 +42,9 @@ class RepairStopped extends Error {}
  * Returns completed: false when cancelled or when the active model is not the
  * one the run is for; the caller records the model as done only on completion.
  */
-export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: number[]) => void): Promise<{ summary: RepairSummary; completed: boolean }> {
+export async function runIndexRepair(
+  ctx: RepairContext, invalidate: (ids: number[]) => void, engine = indexingEngine,
+): Promise<{ summary: RepairSummary; completed: boolean }> {
   const { store, logger, modelId, progress } = ctx;
   const summary = emptyRepairSummary();
   if (!canRunRepair(modelId, getActiveModelId())) {
@@ -55,7 +57,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     items = ctx.items;
     await waitForLibraryItems(items.map(item => item?.libraryID));
   } else {
-    const identities = await store.listIndexedIdentities(modelId);
+    const identities = await store.listIndexedIdentities(modelId, true);
     await waitForLibraryItems(identities.map(id => localLibraryIDFromKey(id.libraryKey)));
     items = identities.map((identity) => {
       const id = localItemIDFromIdentity(identity);
@@ -63,11 +65,11 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     });
   }
 
-  indexingEngine.checkRunning();
+  engine.checkRunning();
   const clearMarker = rememberScope(ctx.items ? undefined : { type: 'repair', modelId }, items.length, logger);
 
   const checkpoint = async () => {
-    indexingEngine.checkRunning();
+    engine.checkRunning();
     if (progress) {
       await progress.waitIfPaused();
       if (progress.isCancelled()) throw new RepairStopped('Cancelled by user');
@@ -79,7 +81,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
 
   try {
     const reasonsByItem = new Map<number, ReturnType<typeof repairReasons>>();
-    await indexingEngine.process(store, logger, items, modelId, {
+    await engine.process(store, logger, items, modelId, {
       kind: 'repair',
       checkpoint,
       async extract({ items: batch, start }) {
@@ -107,7 +109,11 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           }
           summary.checked++;
 
-          const mode = inferIndexedMode(profile);
+          // A completed summary-only pass is intentional. A partial first
+          // pass may have saved only the summary of an offline PDF.
+          const storedMode = inferIndexedMode(profile);
+          const mode = profile.partial && storedMode === 'abstract' && await hasPDFAttachment(item)
+            ? 'full' : storedMode;
           // A located PDF is checked by the page reader. Other attachments
           // (for example an offline supplement) do not supply its text.
           if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)
@@ -130,14 +136,15 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
             toRewrite.push(extracted);
             continue;
           }
-          if (extracted.unavailablePdfKey || extracted.failedPages?.length || extracted.snapshotUnavailable) {
+          if (extracted.unavailablePdfKey || extracted.incompletePdf ||
+              extracted.failedPages?.length || extracted.snapshotUnavailable) {
             if (!extracted.snapshotUnavailable) warnFailedPdf(extracted, logger);
             summary.keptUnreachable++;
             if (extracted.snapshotUnavailable) logger.warn(`Repair: kept item ${item.id}, snapshot unavailable`);
             continue;
           }
           const hasDocument = extracted.chunks.some((c) => DOCUMENT_TEXT_SOURCES.has(c.type));
-          if (mode === 'full' && !hasDocument
+          if (mode === 'full' && !hasDocument && (!extracted.blankPdf || storedMode === 'full')
               && keepExistingOnEmptyFullExtraction(mode, hasDocument, await hasPDFAttachment(item))) {
             summary.keptUnreachable++;
             logger.warn(`Repair: kept item ${item.id} as is, its PDF gave no text (unreachable?)`);

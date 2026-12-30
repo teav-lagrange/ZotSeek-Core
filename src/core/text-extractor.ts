@@ -154,7 +154,10 @@ export interface ExtractedChunks {
   unavailablePdfKey?: string;
   /** The old source was detached and its replacement has no physical pages yet. */
   pendingReplacement?: boolean;
-  pageFallback?: boolean;
+  /** A first pass may save readable passages without completing coverage. */
+  incompletePdf?: boolean;
+  /** A successful read of every page found no text. */
+  blankPdf?: boolean;
 
   // Indexing status — populated from the chunker so callers can detect
   // when the maxChunksPerPaper limit cut off content from a long paper.
@@ -162,6 +165,23 @@ export interface ExtractedChunks {
   wasTruncated: boolean;
   pagesIndexed: number;
   pagesTotal: number;
+}
+
+/** Cache offsets are estimates. A short cache that produced only a
+ * summary cannot establish full coverage for an unreadable PDF. */
+async function cachedDocument(
+  api: ZoteroAPI, id: number, title: string, abstract: string | null, options: ChunkOptions,
+  previousKey: string | undefined, blankPdf: boolean,
+) {
+  const cached = await api.getFullText(id);
+  const totalPages = cached?.singlePdfId ? await api.getPageCount(cached.singlePdfId) : undefined;
+  const result = chunkDocumentEx(title, abstract, cached?.text ?? null, 'full', { ...options, totalPages });
+  // A registered source already returned above. If it was removed, its
+  // stale links must go even if the replacement is still unavailable.
+  const pendingReplacement = !!previousKey && !!cached?.hasPdf;
+  const incompletePdf = !!cached?.hasPdf && !blankPdf && !pendingReplacement &&
+    result.chunks.every(c => c.type === 'summary');
+  return { ...result, pendingReplacement, incompletePdf, snapshotUnavailable: !!cached?.snapshotUnavailable };
 }
 
 export interface ExtractionProgress {
@@ -228,7 +248,8 @@ export class TextExtractor {
     pdfKey?: string,
   ): Promise<ExtractedChunks | null> {
     try {
-      const title = itemTitle(item) || 'Untitled';
+      const displayTitle = itemTitle(item);
+      const title = displayTitle || 'Untitled';
       const abstract = item.getField('abstractNote') || null;
 
       // Get indexing mode from preference if not specified
@@ -241,7 +262,8 @@ export class TextExtractor {
       let pagesTotal = 0;
       let failedPages: number[] | undefined;
       let snapshotUnavailable = false;
-      let pageFallback = false;
+      let incompletePdf = false;
+      let blankPdf = false;
       let pendingReplacement = false;
 
       if (indexingMode === 'full') {
@@ -259,6 +281,7 @@ export class TextExtractor {
           };
         }
         if (source?.pages.length) {
+          incompletePdf = !!failedPages?.length;
           const result = chunkDocumentWithPagesEx(title, abstract, source.pages, indexingMode, chunkOptions);
           chunks = result.chunks;
           for (const chunk of chunks) {
@@ -268,24 +291,11 @@ export class TextExtractor {
           pagesIndexed = result.pagesIndexed;
           pagesTotal = source.totalPages;
         } else {
-          pageFallback = true;
+          blankPdf = !!source && !failedPages?.length;
           // Fallback to legacy chunker if page extraction fails
           this.logger.debug(`Falling back to legacy chunking for item ${item.id}`);
-          const cached = await this.zoteroAPI.getFullText(item.id);
-          // A still-attached source would have returned above. Once detached,
-          // its stale links must go even if the next PDF is not ready yet.
-          pendingReplacement = !!pdfKey && !!cached?.hasPdf;
-          snapshotUnavailable = !!cached?.snapshotUnavailable;
-          // Batch options are shared. Calibration belongs to this PDF alone.
-          const totalPages = cached?.singlePdfId
-            ? await this.zoteroAPI.getPageCount(cached.singlePdfId) : undefined;
-          const result = chunkDocumentEx(title, abstract, cached?.text ?? null, indexingMode, {
-            ...chunkOptions, totalPages,
-          });
-          chunks = result.chunks;
-          wasTruncated = result.wasTruncated;
-          pagesIndexed = result.pagesIndexed;
-          pagesTotal = result.pagesTotal;
+          ({ chunks, wasTruncated, pagesIndexed, pagesTotal, pendingReplacement, incompletePdf, snapshotUnavailable } =
+            await cachedDocument(this.zoteroAPI, item.id, title, abstract, chunkOptions, pdfKey, blankPdf));
         }
       } else {
         // Abstract mode - no fulltext needed
@@ -303,7 +313,12 @@ export class TextExtractor {
         wasTruncated ||= notes.wasTruncated;
       }
 
+      // Do not turn the display placeholder alone into a search result.
+      if (incompletePdf && !displayTitle.trim()) {
+        chunks = chunks.filter(c => c.type !== 'summary' || c.text !== title);
+      }
       if (chunks.length === 0) {
+        if (incompletePdf) onError?.('PDF unavailable and no usable passages');
         this.logger.warn(`No chunks generated for item ${item.id}`);
         return null;
       }
@@ -333,7 +348,8 @@ export class TextExtractor {
         chunks,
         contentHash,
         failedPages,
-        pageFallback,
+        incompletePdf,
+        blankPdf,
         pendingReplacement,
         snapshotUnavailable,
         notesTruncated: notes?.wasTruncated,

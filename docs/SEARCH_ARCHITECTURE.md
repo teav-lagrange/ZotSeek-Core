@@ -905,6 +905,8 @@ All indexing modes use `writeIndexBatch()` and `planBatchWrites()`. A local embe
 
 The last row means a failed re-index never leaves an item worse than it was before the run. `putBatch(…, { skipItemModelsFor })` is the store side: those items get their chunks without an `item_models` upsert.
 
+A first full-text read with failed PDF pages uses the same partial-write rule. A readable summary, notes and verified pages can be searched immediately. If the file and cache are both unavailable, a summary alone can be pending. Update and repair check active-model passages even when there is no coverage row. Completed abstract-only and image-only entries retain their original scope. Older complete summary-only entries cannot establish whether a PDF was originally missing.
+
 ### Index Repair (Verify and Repair Index)
 
 The repair pass checks for partial writes (#53), missing note links (#52),
@@ -917,7 +919,7 @@ the existing vector.
 runIndexRepair(context, invalidate)          (src/core/index-repair.ts)
         │   stops at once, and between items, if getActiveModelId() !== modelId
         ▼
-listIndexedIdentities(modelId)                     every item with an item_models row,
+listIndexedIdentities(modelId, true)               coverage or passages for this model,
         │                                          any library, whatever indexScope says now
         ▼
 per item:
@@ -928,11 +930,12 @@ per item:
         │
         ▼
   extract the way it was indexed:
-    mode  = 'full' if it has content/methods/findings chunks, else 'abstract'
+    mode  = 'full' for document chunks or a partial first pass with an attached PDF
+            'abstract' for completed items with just a summary or notes
     notes = only if it already has note chunks (ChunkOptions.includeNotes)
     chunk size and cap from the current preferences
         │
-        ├── full mode, no document text, item has a PDF ───► kept as is (PDF unreadable)
+        ├── full mode, PDF still unreadable ──────────────► keep existing passages
         │
         ▼
   repairReasons(profile, extracted)

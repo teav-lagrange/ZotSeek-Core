@@ -259,7 +259,7 @@ async function buildBatchWrite(
     if (!libraryKey || plan.keptOldItemIds.has(e.itemId)) continue;
     if (e.preservedDocument) out.preserveDocumentFor.add(`${libraryKey}|${e.itemKey}`);
     // Refreshing summary and notes cannot complete a partial first pass.
-    if (plan.skipItemModelsFor.has(e.itemId) || e.preservedDocument === 'partial') {
+    if (plan.skipItemModelsFor.has(e.itemId) || e.preservedDocument === 'partial' || e.incompletePdf) {
       out.skipItemModelsFor.add(`${libraryKey}|${e.itemKey}`);
     } else {
       out.recordedItemIds.push(e.itemId);
