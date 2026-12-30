@@ -30,7 +30,7 @@ export interface IVectorStore {
   getItemChunksByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding[]>;
   getStoredDocument(libraryKey: string, itemKey: string, modelId: string): Promise<StoredDocument | null>;
   getChunkTextEmbeddings(libraryKey: string, itemKey: string, modelId: string, omitDocument?: boolean): Promise<Map<string, number[]>>;
-  deleteItem(libraryKey: string, itemKey: string): Promise<boolean>;
+  deleteItem(libraryKey: string, itemKey: string, condition?: 'if-trashed'): Promise<boolean>;
   deleteChunksForItem(libraryKey: string, itemKey: string, modelId?: string): Promise<void>;
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;
   needsReindexByIdentity(libraryKey: string, itemKey: string, contentHash: string, modelId?: string): Promise<boolean>;
