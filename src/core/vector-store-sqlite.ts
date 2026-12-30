@@ -227,7 +227,7 @@ export class VectorStoreSQLite {
    * Detach the ZotSeek database from Zotero's connection
    */
   async detachDatabase(): Promise<void> {
-    if (!this.attached) return;
+    if (!this.attached && !this.generation.rejected) return;
 
     try {
       // Another plugin may have claimed this name since our last access.
@@ -236,8 +236,24 @@ export class VectorStoreSQLite {
         this.logger.info('Database detached successfully');
       }
       this.attached = false;
+      this.generation.rejected = undefined;
     } catch (error: any) {
       this.logger.warn(`Failed to detach database: ${error?.message || error}`);
+    }
+  }
+
+  /** Never wait for the caller's own transaction on its query path. A retry
+   * or a replacement may already have released this particular rejection. */
+  private async detachAfterTransaction(): Promise<void> {
+    const index = this.generation;
+    const rejected = index.rejected;
+    try {
+      await Zotero.DB.waitForTransaction();
+      await changeAttachment(index, async () => {
+        if (index.rejected === rejected) await this.detachDatabase();
+      });
+    } catch (error) {
+      this.logger.warn(`Cannot release rejected index after transaction: ${error}`);
     }
   }
 
@@ -300,7 +316,7 @@ export class VectorStoreSQLite {
   protected checkAttachment(): Promise<void> {
     const index = this.generation;
     return index.checking ??= Promise.resolve().then(async () => {
-      if (!await this.isAttachmentLive()) await this.reattachAfterConnectionLoss();
+      if (index.rejected || !await this.isAttachmentLive()) await this.reattachAfterConnectionLoss();
     }).finally(() => { index.checking = undefined; });
   }
 
@@ -343,13 +359,22 @@ export class VectorStoreSQLite {
   }
 
   private async openIndex(reconnecting = false): Promise<void> {
+    const index = this.generation;
+    // Sharing a path does not make the last failed validation successful.
+    // Retry DETACH before reopening, even from a different store.
+    if (index.rejected) {
+      if (!Zotero.DB.inTransaction()) await this.detachDatabase();
+      if (index.rejected) throw new Error(index.rejected.message);
+    }
     await this.attachDatabase();
     try {
       await this.prepareSchema(reconnecting);
     } catch (error) {
-      // Host maintenance can write SQLite statistics to any attached file.
-      // Release a rejected index immediately, even when startup is retried.
-      await this.detachDatabase();
+      index.rejected = { message: error instanceof Error ? error.message : String(error) };
+      this.invalidateCache();
+      // Host maintenance can write statistics to any attached file.
+      if (Zotero.DB.inTransaction()) void this.detachAfterTransaction();
+      else await this.detachDatabase();
       throw error;
     }
   }
@@ -903,8 +928,10 @@ export class VectorStoreSQLite {
   }
 
   private invalidatingTransaction(body: () => Promise<void>): Promise<void> {
-    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(() => {
-      // Zotero may have queued this transaction behind another writer.
+    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(async () => {
+      // Zotero may have queued this transaction across a reconnect.
+      this.requireRunning();
+      await this.checkAttachment();
       this.requireRunning();
       return body();
     }));

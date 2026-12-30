@@ -34,7 +34,7 @@ class MemoryStore extends VectorStoreSQLite {
 type AfterStatement = (sql: string, db: DatabaseSync) => void;
 
 export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
-  let inTransaction = false;
+  let transaction: Promise<void> | undefined;
 
   const run = (sql: string, params: any = [], returnArrays = false): any[] => {
     const statement = db.prepare(sql);
@@ -64,7 +64,8 @@ export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
       run(sql, params).map((row) => Object.values(row)[0]),
     executeTransaction: async (body: () => Promise<void>) => {
       db.exec('BEGIN');
-      inTransaction = true;
+      let finish!: () => void;
+      transaction = new Promise<void>(resolve => { finish = resolve; });
       try {
         await body();
         db.exec('COMMIT');
@@ -72,10 +73,12 @@ export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
         db.exec('ROLLBACK');
         throw e;
       } finally {
-        inTransaction = false;
+        transaction = undefined;
+        finish();
       }
     },
-    inTransaction: () => inTransaction,
+    inTransaction: () => !!transaction,
+    waitForTransaction: () => transaction ?? Promise.resolve(),
     onConnect() {},
   };
 }
