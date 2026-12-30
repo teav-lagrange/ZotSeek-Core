@@ -2,7 +2,7 @@
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** [Download v2.1.0-alpha-4 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-4). This pre-release is for testing.
+**Requires Zotero 11.x.** [Download v2.1.0-alpha-5 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-5). This pre-release is for testing. If you already use alpha-4, you can keep it and read the updated guides below.
 
 **Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
 
