@@ -227,7 +227,7 @@ export class VectorStoreSQLite {
    * Detach the ZotSeek database from Zotero's connection
    */
   async detachDatabase(): Promise<void> {
-    if (!this.attached) return;
+    if (!this.attached && !this.generation.rejected) return;
 
     try {
       // Another plugin may have claimed this name since our last access.
@@ -236,8 +236,24 @@ export class VectorStoreSQLite {
         this.logger.info('Database detached successfully');
       }
       this.attached = false;
+      this.generation.rejected = undefined;
     } catch (error: any) {
       this.logger.warn(`Failed to detach database: ${error?.message || error}`);
+    }
+  }
+
+  /** Never wait for the caller's own transaction on its query path. A retry
+   * or a replacement may already have released this particular rejection. */
+  private async detachAfterTransaction(): Promise<void> {
+    const index = this.generation;
+    const rejected = index.rejected;
+    try {
+      await Zotero.DB.waitForTransaction();
+      await changeAttachment(index, async () => {
+        if (index.rejected === rejected) await this.detachDatabase();
+      });
+    } catch (error) {
+      this.logger.warn(`Cannot release rejected index after transaction: ${error}`);
     }
   }
 
@@ -262,9 +278,8 @@ export class VectorStoreSQLite {
    * something has already failed. This restores the ATTACH before anything
    * observes it missing, whenever a recycle happens.
    *
-   * The callback must never throw: Zotero invokes it from inside
-   * _getConnectionAsync(), before the connection is handed out, so an escaping
-   * error would poison every subsequent reconnect. Re-entrancy is safe --
+   * Zotero awaits each onConnect callback during connection opening. Keep any
+   * error local to Core so the host can use the main database. Re-entry is safe:
    * _getConnectionAsync() assigns this._connection well before it runs the
    * callbacks, so the queries below hit its early return rather than recursing.
    */
@@ -278,9 +293,7 @@ export class VectorStoreSQLite {
 
   /**
    * Restore the ATTACH after Zotero recycled its connection. This is what the
-   * onConnect hook calls, and it never rejects: Zotero runs it from inside
-   * _getConnectionAsync(), so an escaping error would poison every subsequent
-   * reconnect. Also the seam the dev self-test drives.
+   * onConnect hook calls, and it never rejects. Also the seam the dev self-test drives.
    */
   async recoverAttachment(): Promise<void> {
     const index = this.generation;
@@ -288,11 +301,19 @@ export class VectorStoreSQLite {
     // Never await that query's own probe, or an exclusive change waiting for
     // it. During replacement only the owner may reopen the file.
     if (!this.isReady() || index.checking || (index.changing && !index.accessing)) return;
-    try {
-      await useAttachment(index, () => this.checkAttachment(), 'onConnect');
-    } catch (e: any) {
-      this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
-    }
+    await useAttachment(index, async () => {
+      try {
+        await this.checkAttachment();
+      } catch (e: any) {
+        // Zotero 11 reserves a transaction before it waits for this connection.
+        // inTransaction() can therefore be true before SQLite has run BEGIN.
+        // Release a rejected attachment before a statement already waiting on
+        // the connection resumes. If SQLite is actually busy, openIndex has
+        // scheduled another attempt after the transaction. Never wait for it.
+        if (index.rejected && Zotero.DB.inTransaction()) await this.detachDatabase();
+        this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
+      }
+    }, 'onConnect');
   }
 
   /** Share the probe and its outcome across stores, including failed attempts.
@@ -300,7 +321,7 @@ export class VectorStoreSQLite {
   protected checkAttachment(): Promise<void> {
     const index = this.generation;
     return index.checking ??= Promise.resolve().then(async () => {
-      if (!await this.isAttachmentLive()) await this.reattachAfterConnectionLoss();
+      if (index.rejected || !await this.isAttachmentLive()) await this.reattachAfterConnectionLoss();
     }).finally(() => { index.checking = undefined; });
   }
 
@@ -343,13 +364,22 @@ export class VectorStoreSQLite {
   }
 
   private async openIndex(reconnecting = false): Promise<void> {
+    const index = this.generation;
+    // Sharing a path does not make the last failed validation successful.
+    // Retry DETACH before reopening, even from a different store.
+    if (index.rejected) {
+      if (!Zotero.DB.inTransaction()) await this.detachDatabase();
+      if (index.rejected) throw new Error(index.rejected.message);
+    }
     await this.attachDatabase();
     try {
       await this.prepareSchema(reconnecting);
     } catch (error) {
-      // Host maintenance can write SQLite statistics to any attached file.
-      // Release a rejected index immediately, even when startup is retried.
-      await this.detachDatabase();
+      index.rejected = { message: error instanceof Error ? error.message : String(error) };
+      this.invalidateCache();
+      // Host maintenance can write statistics to any attached file.
+      if (Zotero.DB.inTransaction()) void this.detachAfterTransaction();
+      else await this.detachDatabase();
       throw error;
     }
   }
@@ -903,8 +933,10 @@ export class VectorStoreSQLite {
   }
 
   private invalidatingTransaction(body: () => Promise<void>): Promise<void> {
-    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(() => {
-      // Zotero may have queued this transaction behind another writer.
+    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(async () => {
+      // Zotero may have queued this transaction across a reconnect.
+      this.requireRunning();
+      await this.checkAttachment();
       this.requireRunning();
       return body();
     }));
@@ -1581,11 +1613,12 @@ export class VectorStoreSQLite {
     return result;
   }
 
-  /** Read the active model's summary and notes, even if a different model
+  /** Read the requested model's summary and notes, even if a different model
    * updated the shared items row last. Never load body text or vectors here. */
-  async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
+  async getIndexedInputs(
+    identities: Array<{ libraryKey: string; itemKey: string }>, modelId = getActiveModelId(),
+  ): Promise<Map<string, IndexedInput>> {
     await this.ensureInit();
-    const modelId = getActiveModelId();
     const rows = new Map<string, IndexedInput>();
     if (!identities.length) return rows;
     await this.readRows(
@@ -1593,7 +1626,8 @@ export class VectorStoreSQLite {
               c.text_source, c.chunk_text, c.note_key, im.content_hash,
               (SELECT MAX(COALESCE(CASE WHEN body.page_number > 0 THEN body.attachment_key END, ''))
                FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
-                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
+                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS})),
+              i.model_id, i.was_truncated, i.content_hash
        FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
@@ -1610,8 +1644,13 @@ export class VectorStoreSQLite {
         if (!row) {
           // Missing coverage means a partial write. An empty digest means
           // a snapshot refresh was deferred. Neither is a completed read.
+          // A first partial write records truncation only on the shared row.
+          // Never use another model's metadata or infer coverage from it.
+          const ownPartial = col(8) == null && col(10) === modelId;
           row = {
-            title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [],
+            title: col(2), abstract: col(3), summary: [], notes: [],
+            wasTruncated: !!(ownPartial ? col(11) : col(4)),
+            contentHash: ownPartial ? col(12) : col(8) ?? undefined,
             // A paper has one page source per model, but legacy rows may
             // lack its key. MAX yields NULL without a body, '' without a
             // location and the verified key even if the first row lacks it.

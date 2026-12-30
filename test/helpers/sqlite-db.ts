@@ -34,7 +34,7 @@ class MemoryStore extends VectorStoreSQLite {
 type AfterStatement = (sql: string, db: DatabaseSync) => void;
 
 export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
-  let inTransaction = false;
+  let transaction: Promise<void> | undefined;
 
   const run = (sql: string, params: any = [], returnArrays = false): any[] => {
     const statement = db.prepare(sql);
@@ -62,20 +62,27 @@ export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
     },
     columnQueryAsync: async (sql: string, params?: any) =>
       run(sql, params).map((row) => Object.values(row)[0]),
-    executeTransaction: async (body: () => Promise<void>) => {
-      db.exec('BEGIN');
-      inTransaction = true;
+    executeTransaction: async (body: () => Promise<void>, beforeBegin?: () => Promise<void>) => {
+      let finish!: () => void;
+      transaction = new Promise<void>(resolve => { finish = resolve; });
       try {
-        await body();
-        db.exec('COMMIT');
-      } catch (e) {
-        db.exec('ROLLBACK');
-        throw e;
+        // Zotero reserves the transaction before waiting for a connection.
+        if (beforeBegin) await beforeBegin();
+        db.exec('BEGIN');
+        try {
+          await body();
+          db.exec('COMMIT');
+        } catch (e) {
+          db.exec('ROLLBACK');
+          throw e;
+        }
       } finally {
-        inTransaction = false;
+        transaction = undefined;
+        finish();
       }
     },
-    inTransaction: () => inTransaction,
+    inTransaction: () => !!transaction,
+    waitForTransaction: () => transaction ?? Promise.resolve(),
     onConnect() {},
   };
 }

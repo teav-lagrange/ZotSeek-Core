@@ -163,7 +163,9 @@ Both `completed` and `partial` include the counts `recorded` (items), `chunks` (
 - `retainedPdfs` counts items whose indexed PDF could not be read in full or whose physical pages could not be verified. The previous entry stays intact even if another PDF or cached text is readable. The debug log identifies failed pages when individual page reads fail.
 - `retainedSnapshots` counts items whose web snapshot was unavailable. The previous text stays searchable while the title and enabled notes can be updated. The content hash remains pending until the snapshot can be read again.
 
-On a first full-text pass with an incomplete PDF read, the summary and any readable pages remain searchable. The result is `partial`. These passages contribute to `chunks`, while the item stays out of `recorded` and active-model coverage until a successful retry. If the file and its cache were missing, restoring the PDF and running Update or repair can complete the item without a metadata change. A successfully read blank page does not count as a failure.
+If some pages fail on the first full-text pass and others supply text, the summary and readable pages remain searchable. If neither the PDF nor its cache can supply document text, any usable summary remains searchable. Both cases return `partial`. Saved passages contribute to `chunks`. The item stays out of `recorded` and active-model coverage until a successful retry. A successfully read blank page does not count as a failure.
+
+When no physical page yields text but Zotero's PDF cache supplies usable passages, the first pass can return `completed`. Cached passages may have estimated locations. They do not carry verified PDF page links.
 
 Removing the source PDF from the parent allows a replacement. If the replacement is unavailable, a full update removes obsolete page links and counts a failed extraction without incrementing `retainedPdfs`.
 

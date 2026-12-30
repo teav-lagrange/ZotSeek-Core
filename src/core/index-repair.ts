@@ -4,9 +4,9 @@ import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { warnFailedPdf, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
+import { warnFailedPdf, pdfAttachmentState, documentFilesPresent, savedNotes } from './indexing-targets';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
-import { textExtractor, type ExtractedChunks } from './text-extractor';
+import { textExtractor, type ExtractedChunks, type StoredNotes } from './text-extractor';
 import {
   DOCUMENT_TEXT_SOURCES, canRunRepair, inferIndexedMode, shouldIncludeNotes, repairReasons,
   keepExistingOnEmptyFullExtraction, keepExistingWhenFileMissing, emptyRepairSummary, type RepairSummary,
@@ -103,7 +103,7 @@ export async function runIndexRepair(
           const profile = identity
             ? await store.getItemChunkProfile(identity.libraryKey, identity.itemKey, modelId)
             : null;
-          if (!profile) {
+          if (!identity || !profile) {
             summary.skippedMissing++;
             continue;
           }
@@ -113,24 +113,51 @@ export async function runIndexRepair(
           // A partial summary can mean a missing PDF or a failed note
           // embedding in abstract mode. Neither read the PDF nor complete
           // coverage from the summary unless a full pass is authorized.
-          const pendingPdf = profile.partial && storedMode === 'abstract' && await hasPDFAttachment(item);
-          if (pendingPdf && getIndexingMode(Zotero) === 'abstract') {
+          const pendingPdf = profile.partial && storedMode === 'abstract' ? await pdfAttachmentState(item) : undefined;
+          if (pendingPdf === 'unknown') {
+            summary.skippedUnreadable++;
+            logger.warn(`Repair: could not check attachments for item ${item.id}, leaving it pending`);
+            continue;
+          }
+          if (pendingPdf === 'present' && getIndexingMode(Zotero) === 'abstract') {
             summary.untouched++;
             logger.info(`Repair: left item ${item.id} pending in abstract mode`);
             continue;
           }
-          const mode = pendingPdf ? 'full' : storedMode;
+          const mode = pendingPdf === 'present' ? 'full' : storedMode;
           // A located PDF is checked by the page reader. Other attachments
           // (for example an offline supplement) do not supply its text.
-          if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)
-              && keepExistingWhenFileMissing(mode, await (ctx.filesPresent ?? documentFilesPresent)(item))) {
-            summary.keptUnreachable++;
-            logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
-            continue;
+          if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)) {
+            let files: boolean[];
+            try {
+              files = await (ctx.filesPresent ?? documentFilesPresent)(item);
+            } catch (error) {
+              summary.skippedUnreadable++;
+              logger.warn(`Repair: could not check files for item ${item.id}`, error);
+              continue;
+            }
+            if (keepExistingWhenFileMissing(mode, files)) {
+              summary.keptUnreachable++;
+              logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
+              continue;
+            }
+          }
+          const includeNotes = shouldIncludeNotes(profile);
+          let storedNotes: StoredNotes | undefined;
+          if (includeNotes && !Zotero.Prefs.get('zotseek.indexNotes', true)) {
+            const inputs = await store.getIndexedInputs([identity], modelId);
+            const old = inputs.get(`${identity.libraryKey}|${identity.itemKey}`);
+            if (!old || old.notes.length !== profile.sourceCounts.note) {
+              summary.skippedUnreadable++;
+              logger.warn(`Repair: could not recover stored notes for item ${item.id}`);
+              continue;
+            }
+            storedNotes = await savedNotes(store, identity, modelId, old);
           }
           const extracted = await textExtractor.extractChunksFromItem(item, mode, {
             ...getChunkOptionsFromPrefs(Zotero),
-            includeNotes: shouldIncludeNotes(profile),
+            includeNotes, storedNotes,
+            requireCompleteNotes: true,
           }, undefined, profile.pdfKey);
           if (!extracted) {
             summary.skippedUnreadable++;
@@ -151,7 +178,7 @@ export async function runIndexRepair(
           }
           const hasDocument = extracted.chunks.some((c) => DOCUMENT_TEXT_SOURCES.has(c.type));
           if (mode === 'full' && !hasDocument && (!extracted.blankPdf || storedMode === 'full')
-              && keepExistingOnEmptyFullExtraction(mode, hasDocument, await hasPDFAttachment(item))) {
+              && keepExistingOnEmptyFullExtraction(mode, hasDocument, await pdfAttachmentState(item) !== 'absent')) {
             summary.keptUnreachable++;
             logger.warn(`Repair: kept item ${item.id} as is, its PDF gave no text (unreachable?)`);
             continue;

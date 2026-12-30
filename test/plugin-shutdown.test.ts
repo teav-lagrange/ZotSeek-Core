@@ -64,6 +64,36 @@ test('uninstall does not remove a file while a slow transaction finishes', async
   assert.deepEqual(events, ['removed']);
 });
 
+test('uninstall from a fresh scope waits for a preceding disable to release the index', async () => {
+  const cleanup = barrier(), index = barrier();
+  const instance = { hooks: { onShutdown: async () => {
+    await cleanup.wait();
+    return { indexClosed: index.wait() };
+  } } };
+  const z = { ZotSeek: instance, logError: assert.fail };
+  const events: string[] = [];
+  function scope(current?: typeof instance) {
+    return runInNewContext(bootstrap + '\n({ shutdown, uninstall })', {
+      instance: current, Zotero: z, APP_SHUTDOWN: 2, ADDON_DISABLE: 4, ADDON_UNINSTALL: 6,
+      Services: { prefs: { getChildList: () => [] } },
+      ZotSeekIndex: { removeOwnedIndex() { events.push('removed'); } },
+    });
+  }
+  const stop = scope(instance).shutdown({}, 4);
+  await cleanup.entered;
+  const removing = scope().uninstall({}, 6);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(z.ZotSeek, undefined);
+  assert.deepEqual(events, []);
+  cleanup.release();
+  await index.entered;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  index.release();
+  await Promise.all([stop, removing]);
+  assert.deepEqual(events, ['removed']);
+});
+
 function plugin(z: ZoteroStub, engine: IndexingEngine, store: IVectorStore, hold = '', closeTimeoutMs?: number) {
   const calls: string[] = [];
   const wait = barrier();
@@ -306,6 +336,8 @@ for (const readers of [1, 3]) {
     const writing = store.clear();
     await gate.entered;
     await old.stop();
+    // The host callback returns before the bounded store shutdown ends.
+    assert.ok((await lifecycle.stop()).indexClosed);
     assert.equal(z.ZotSeek, undefined);
     assert.ok(attached());
     const starting = next.start(7);
@@ -319,6 +351,7 @@ for (const readers of [1, 3]) {
     await replacement.setMetadata('test', 'written');
     assert.equal(await replacement.getMetadata('test'), 'written');
     await next.stop();
+    await z.zotseekIndexGeneration?.pluginClosed;
     assert.equal(attached(), false);
   });
 }

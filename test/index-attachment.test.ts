@@ -184,3 +184,124 @@ test('#196 refuse a different file using our schema name, even if its layout is 
   await status(peer);
   await writes(peer);
 });
+
+function changeOwner(path: string, owner: string | null) {
+  const file = new sqlite.DatabaseSync(path);
+  try {
+    if (owner === null) file.exec("DELETE FROM metadata WHERE key='schema_owner'");
+    else file.prepare("INSERT OR REPLACE INTO metadata VALUES ('schema_owner', ?)").all(owner);
+  } finally { file.close(); }
+}
+
+for (const operation of ['status', 'metadata']) for (const valid of [false, true]) {
+  test(`#196 ${operation} waits for a new connection before BEGIN, valid index: ${valid}`, async t => {
+    const { z, db, path, hooks, connections, store, status, attached } = await setup(t);
+    // Both the admitted statement and a host transaction await the same open.
+    // Zotero.DB.inTransaction() is already true in onConnect, before SQL BEGIN.
+    const opening = barrier();
+    hooks.beforeBegin = opening.wait;
+    let host: Promise<void> | undefined;
+    let before: Buffer | undefined;
+    hooks.beforeQuery = async sql => {
+      if (!sql.includes(operation === 'status' ? 'AS wanted' : 'INSERT OR REPLACE INTO zotseek.metadata')) return;
+      hooks.beforeQuery = undefined;
+      db.exec('DETACH DATABASE zotseek');
+      if (!valid) changeOwner(path, 'other');
+      before = readFileSync(path);
+      host = z.DB.executeTransaction(async () => { db.exec('CREATE TABLE main.host_work(id)'); });
+      await opening.entered;
+      try {
+        assert.ok(z.DB.inTransaction());
+        for (const reconnect of connections) await reconnect();
+      } finally {
+        opening.release();
+      }
+    };
+    const pending = operation === 'status' ? status() : store.setMetadata('indexingMode', 'full');
+    if (valid) await pending;
+    else await assert.rejects(pending, /no such table|Incompatible/);
+    assert.ok(host);
+    await host;
+    assert.deepEqual(db.prepare('SELECT * FROM main.host_work').all(), []);
+    assert.equal(attached(), valid);
+    if (!valid) {
+      assert.deepEqual(readFileSync(path), before);
+      changeOwner(path, 'zotseek-core');
+      await status();
+    } else if (operation === 'metadata') {
+      assert.equal(await store.getMetadata('indexingMode'), 'full');
+    }
+  });
+}
+
+test('#196 onConnect leaves an active host transaction free to commit and release the index', async t => {
+  const { z, db, path, connections, status, attached } = await setup(t);
+  db.exec('DETACH DATABASE zotseek');
+  changeOwner(path, 'other');
+  const before = readFileSync(path);
+  await z.DB.executeTransaction(async () => {
+    await connections[0]();
+    assert.ok(attached(), 'SQLite holds the file until the real transaction ends');
+    await assert.rejects(status(), /Incompatible/);
+    db.exec('CREATE TABLE main.host_work(id)');
+  });
+  await setImmediate();
+  assert.deepEqual(db.prepare('SELECT * FROM main.host_work').all(), []);
+  assert.equal(attached(), false);
+  assert.deepEqual(readFileSync(path), before);
+});
+
+for (const owner of ['other', null]) {
+  test(`#196 reject a reattached file with owner ${owner} across stores until validated`, async t => {
+    const { z, db, path, peer, store, status, writes, attached } = await setup(t);
+    db.exec('DETACH DATABASE zotseek');
+    changeOwner(path, owner);
+    const before = readFileSync(path);
+    const incompatible = /Incompatible zotseek-core.sqlite/;
+    const transaction = z.DB.executeTransaction(async () => {
+      await assert.rejects(status(), incompatible);
+      // SQLite cannot DETACH the file while this transaction holds it.
+      assert.ok(attached());
+      await assert.rejects(status(peer), incompatible);
+      await assert.rejects(peer.setMetadata('indexingMode', 'full'), incompatible);
+      if (!owner) throw Error('roll back');
+    });
+    if (owner) await transaction;
+    else await assert.rejects(transaction, /roll back/);
+    await setImmediate();
+    assert.equal(attached(), false, 'release the rejected file even without a new access');
+    await Promise.all([status(), status(peer), peer.putBatch([article('DDDD4444')])]
+      .map(operation => assert.rejects(operation, incompatible)));
+    await assert.rejects(store.deleteItem('user', 'AAAA1111'), incompatible);
+    assert.equal(attached(), false);
+    assert.deepEqual(readFileSync(path), before);
+    changeOwner(path, 'zotseek-core');
+    await Promise.all([status(), status(peer)]);
+    await writes(peer);
+  });
+}
+
+test('#196 a queued transaction cannot write through a later rejection', async t => {
+  const { db, path, peer, store, status, hooks, attached } = await setup(t);
+  const queue = barrier();
+  hooks.queued = queue.wait;
+  const writing = store.putBatch([article('DDDD4444')]);
+  await queue.entered;
+  db.exec('DETACH DATABASE zotseek');
+  changeOwner(path, 'other');
+  const before = readFileSync(path);
+  hooks.beforeQuery = async sql => {
+    if (sql.startsWith('DETACH')) throw Error('forced detach failure');
+  };
+  await assert.rejects(status(peer), /Incompatible/);
+  assert.ok(attached());
+  queue.release();
+  await assert.rejects(writing, /Incompatible/);
+  await assert.rejects(store.compactDatabase(), /Incompatible/);
+  await assert.rejects(new VectorStoreSQLite().init(), /Incompatible/);
+  assert.deepEqual(readFileSync(path), before);
+  hooks.beforeQuery = undefined;
+  await assert.rejects(status(), /Incompatible/);
+  assert.equal(attached(), false);
+  assert.deepEqual(readFileSync(path), before);
+});

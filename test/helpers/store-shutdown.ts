@@ -26,6 +26,7 @@ export function fixture(t: TestContext) {
     beforeQuery?: (sql: string) => Promise<void>;
     beforeMove?: () => Promise<void>;
     queued?: () => Promise<void>;
+    beforeBegin?: () => Promise<void>;
     commit?: () => Promise<void>;
   } = {};
   const connections: Array<() => Promise<void>> = [];
@@ -42,7 +43,7 @@ export function fixture(t: TestContext) {
       await driver.executeTransaction(async () => {
         await body();
         await hooks.commit?.();
-      });
+      }, hooks.beforeBegin);
     },
   };
   z.DataDirectory = { dir };

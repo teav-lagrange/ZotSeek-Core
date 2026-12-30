@@ -8,6 +8,8 @@ export interface IndexedInput {
   summary: string[];
   notes: { text: string; noteKey?: string }[];
   wasTruncated: boolean;
+  /** Digest for this model only. Partial writes still need a retry. */
+  contentHash?: string;
   needsRetry?: boolean;
   hasDocument?: boolean;
   /** A verified physical page identifies the PDF to refresh. */

@@ -131,10 +131,17 @@ progress messages. `src/core/indexing-resume.ts` validates the saved scope and
 resolves it against the current library before prompting. Resumed rebuilds
 select missing items without clearing the index again. A notes backfill uses
 the original library IDs. Repair markers apply only to the active model.
+When Zotero grants a quit, Core stops the writer before progress windows
+unload. Explicit cancellation clears the matching marker. During a restart,
+the new bootstrap waits for the old store to finish closing, even if the
+disable callback timed out.
 
 `src/core/index-cleanup-observer.ts` captures the identity of a deleted or
 trashed item before the host can forget it. The engine drains deferred
 deletions before replaying automatic changes, including when a writer fails.
+A trash notification deletes passages only if the stable identity is still
+in Zotero's deleted items table inside the cleanup transaction. Permanent
+deletions use the captured identity without that check.
 Leaving a group invalidates local IDs and preserves its embeddings. An
 explicit orphan purge removes chunks, model coverage and item rows in one
 transaction for the reserved `orphan` library key.
@@ -142,8 +149,12 @@ transaction for the reserved `orphan` library key.
 Normal indexing and searches share the existing embedding pipeline and
 SQLite store. Maintenance operations, including switching models and
 compacting the database, wait for active queries to finish before admitting
-new ones. A rebuild requires two confirmations. The second names the scope
-to repopulate. The writer selects eligible items and prepares the active
+new ones. Stores on the same connection share attachment checks and wait
+for file replacement to finish before starting a new read. After a failed
+move, compaction reopens the original file.
+
+A rebuild requires two confirmations. The second names the scope to
+repopulate. The writer selects eligible items and prepares the active
 model before clearing the index. The clear removes all libraries, all models
 and the last writing mode and duration in one transaction. Schema and migration
 metadata survive. Subsequent batches cover only the confirmed scope and active
@@ -934,7 +945,9 @@ per item:
             'abstract' for completed items with just a summary or notes
             a partial summary with an attached PDF stays pending in abstract mode
             and can retry the PDF when full mode is enabled
-    notes = only if it already has note chunks (ChunkOptions.includeNotes)
+    notes = skip notes if there are no stored note passages
+            with note indexing on, read the current child notes
+            with note indexing off, keep stored passages for surviving keys
     chunk size and cap from the current preferences
         │
         ├── full mode, PDF still unreadable ──────────────► keep existing passages
@@ -952,7 +965,9 @@ For a verified PDF, repair checks the source identified by the stored page passa
 
 Auto-index batches that arrive while the pass (or any other run) holds the indexer are not dropped: `indexItemsSilent()` adds them to a deferred set, and the `finally` of every run hands them back to auto-indexing once the indexer is free.
 
-The pass is conservative by design: it repairs what is in the index and never resyncs it to today's preferences. Following the current `indexingMode` would strip the full text of every item if the setting had moved to Abstract, and following `indexNotes` would delete note chunks; a deliberate resync is clearing and re-indexing. Adding notes to items without them stays the job of the notes backfill.
+Repair preserves each paper’s indexed mode. Switching to Abstract therefore leaves a previously indexed PDF intact. Use the notes backfill to add notes to papers that have no note passages.
+
+With `indexNotes` off, Repair, Update and automatic indexing preserve the saved text for each surviving child-note key. An edited note keeps its old indexed text. New keys contribute no text. The extractor checks child identities without reading their bodies and removes passages only for confirmed deletions. If the identities cannot be resolved reliably, the write is deferred. This also applies when a note notification was queued while the option was on and processed after it was turned off.
 
 Delivery: a `BulkScope` variant `{ type: 'repair'; modelId }` is persisted for runs of 25 items or more, so a crash offers to resume (the resumed run re-checks every item; unchanged ones cost an extraction and no write). Two prefs, `zotseek.repair.done` and `zotseek.repair.offered`, hold JSON maps `modelId → REPAIR_VERSION`. After startup, once crash resume has settled, `maybeOfferRepair()` asks once per model; a model with nothing indexed is marked done without asking, and so is a model that `reindexForActiveModel` built from nothing. A completed pass records `done`; a cancelled one does not. Bumping `REPAIR_VERSION` offers the pass again to everyone.
 

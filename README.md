@@ -2,7 +2,7 @@
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** [Download v2.1.0-alpha-6 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-6). This pre-release is for testing. Alpha-6 protects indexed passages during incomplete updates and retries searches when indexing changes the results.
+**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). Alpha-7 is for testing. It keeps readable PDF pages searchable after a partial first pass and can offer to resume interrupted library indexing jobs of at least 25 items when Zotero restarts.
 
 **Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
 

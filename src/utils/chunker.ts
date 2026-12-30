@@ -48,9 +48,8 @@ export interface ChunkOptions {
   maxChunks?: number;      // Passage limit per paper
   maxChars?: number;       // Hard character limit per chunk (must match embedding worker MAX_CHARS)
   totalPages?: number;     // Total pages from Zotero.Fulltext.getPages() for calibrated estimation
-  // Index child notes for this run regardless of the zotseek.indexNotes pref.
-  // Set by the repair pass, which keeps the notes an item already has and adds
-  // none (#52/#53); undefined means "follow the pref".
+  // Repair excludes notes on items with no prior note passages (#52/#53).
+  // Including notes never overrides a disabled zotseek.indexNotes preference.
   includeNotes?: boolean;
 }
 

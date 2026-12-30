@@ -15,6 +15,8 @@ export interface IndexGeneration {
   accessing?: Group;
   changing?: Promise<void>;
   checking?: Promise<void>;
+  /** SQLite may keep a rejected file attached until the host transaction ends. */
+  rejected?: { message: string };
 }
 
 export function indexGeneration(): IndexGeneration {
