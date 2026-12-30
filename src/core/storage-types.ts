@@ -8,16 +8,21 @@ export interface IndexedInput {
   summary: string[];
   notes: { text: string; noteKey?: string }[];
   wasTruncated: boolean;
+  needsRetry?: boolean;
+  hasDocument?: boolean;
 }
 
 export interface BatchOptions {
   replaceItems?: boolean;
-  /** Abstract-mode updates only replace the summary and child notes. */
-  preserveDocument?: boolean;
+  /** Stable item keys whose existing document slots were reserved. */
+  preserveDocumentFor?: ReadonlySet<string>;
   skipItemModelsFor?: ReadonlySet<string>;
 }
 
 export interface StoredDocument {
+  /** Partial writes have searchable passages but no model coverage row. */
+  partial: boolean;
+  retrySnapshot: boolean;
   passages: Array<{ index: number; text: string; attachmentKey?: string; pageNumber?: number }>;
   wasTruncated: boolean;
   pagesIndexed: number;

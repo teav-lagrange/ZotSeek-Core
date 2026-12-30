@@ -141,23 +141,22 @@ async function embedChunks(
  */
 async function embedChunksWithReuse(
   store: IVectorStore,
-  extracted: Array<{ itemId: number; chunks: Array<{ index: number; text: string }> }>,
+  extracted: ExtractedChunks[],
   chunks: ChunkForEmbedding[],
   onProgress: (processed: number) => Promise<void> | void,
   pipeline: BatchPipeline,
-  preserveDocument: boolean,
 ): Promise<EmbedChunksResult> {
   const modelId = getActiveModelId();
 
   const stored: StoredEmbeddings = { modelId, byItem: new Map() };
-  for (const { itemId } of extracted) {
+  for (const { itemId, preservedDocument } of extracted) {
     if (stored.byItem.has(itemId)) continue;
     const item = Zotero.Items.get(itemId);
     const identity = item ? identityFromItem(item) : null;
     if (!identity) continue;
     stored.byItem.set(
       itemId,
-      await store.getChunkTextEmbeddings(identity.libraryKey, identity.itemKey, modelId, preserveDocument)
+      await store.getChunkTextEmbeddings(identity.libraryKey, identity.itemKey, modelId, !!preservedDocument)
     );
   }
 
@@ -195,6 +194,7 @@ export interface BatchWrite {
   embeddings: PaperEmbedding[];
   /** `${libraryKey}|${itemKey}` of items written without an item_models row. */
   skipItemModelsFor: Set<string>;
+  preserveDocumentFor: Set<string>;
   /** Already-indexed items with a failed chunk: nothing written, old chunks kept. */
   keptOldItemIds: Set<number>;
   /** Items written with their item_models row, i.e. now counted as indexed. */
@@ -232,7 +232,12 @@ async function buildBatchWrite(
     for (const e of extracted) {
       const libraryKey = libraryKeys.get(e.itemId);
       if (!libraryKey || !result.failedItemIds.has(e.itemId)) continue;
-      if (await store.isIndexedByIdentity(libraryKey, e.itemKey)) alreadyIndexedIds.add(e.itemId);
+      // A retry can itself fail. Do not trade one set of missing pages for
+      // another, even if the previous pass never wrote a coverage marker.
+      if (e.preservedDocument || await store.isIndexedByIdentity(libraryKey, e.itemKey)
+          || await store.getStoredDocument(libraryKey, e.itemKey, getActiveModelId())) {
+        alreadyIndexedIds.add(e.itemId);
+      }
     }
   }
 
@@ -243,11 +248,16 @@ async function buildBatchWrite(
     alreadyIndexedIds,
   });
 
-  const out: BatchWrite = { embeddings: [], skipItemModelsFor: new Set(), keptOldItemIds: plan.keptOldItemIds, recordedItemIds: [] };
+  const out: BatchWrite = {
+    embeddings: [], skipItemModelsFor: new Set(), preserveDocumentFor: new Set(),
+    keptOldItemIds: plan.keptOldItemIds, recordedItemIds: [],
+  };
   for (const e of extracted) {
     const libraryKey = libraryKeys.get(e.itemId);
     if (!libraryKey || plan.keptOldItemIds.has(e.itemId)) continue;
-    if (plan.skipItemModelsFor.has(e.itemId)) {
+    if (e.preservedDocument) out.preserveDocumentFor.add(`${libraryKey}|${e.itemKey}`);
+    // Refreshing summary and notes cannot complete a partial first pass.
+    if (plan.skipItemModelsFor.has(e.itemId) || e.preservedDocument === 'partial') {
       out.skipItemModelsFor.add(`${libraryKey}|${e.itemKey}`);
     } else {
       out.recordedItemIds.push(e.itemId);
@@ -296,7 +306,6 @@ export async function writeIndexBatch(
   logger: { warn(...args: any[]): void },
   options: {
     knownUnindexed: boolean;
-    preserveDocument: boolean;
     checkpoint(): Promise<void>;
     progress(processed: number, total: number): void;
     saving(embedded: EmbedChunksResult): void;
@@ -313,7 +322,7 @@ export async function writeIndexBatch(
   // No reuse lookup for first coverage. Updates can reuse unchanged text.
   const embedded = options.knownUnindexed
     ? await embedChunks(chunks, onProgress, pipeline)
-    : await embedChunksWithReuse(store, extracted, chunks, onProgress, pipeline, options.preserveDocument);
+    : await embedChunksWithReuse(store, extracted, chunks, onProgress, pipeline);
   options.saving(embedded);
   for (const vector of embedded.embeddings.values()) {
     if (vector.modelId !== modelId) throw new Error('Embedding model changed during indexing');
@@ -339,7 +348,7 @@ export async function writeIndexBatch(
   if (write.embeddings.length) {
     await store.putBatch(write.embeddings, {
       replaceItems: true,
-      preserveDocument: options.preserveDocument,
+      preserveDocumentFor: write.preserveDocumentFor,
       skipItemModelsFor: write.skipItemModelsFor,
     });
   }

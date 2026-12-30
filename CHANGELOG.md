@@ -2,6 +2,14 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [Unreleased]
+
+### Indexing
+
+- Updating summaries and notes keeps usable PDF passages even after an incomplete first pass. A full-text retry can finish the index (#188).
+- When a web snapshot is unavailable, its previous text stays searchable while title and note edits take effect. Run Update again after restoring access (#182).
+- If only some PDF pages can be read, Update, automatic indexing and repair keep the previous entry and log the failed page numbers (#183).
+
 ## [2.1.0-alpha-5] - 2026-12-30
 
 Alpha-5 updates the documentation. Plugin behavior, the local API and the v33 index format are unchanged from alpha-4. No reindexing is needed when upgrading from alpha-4.
