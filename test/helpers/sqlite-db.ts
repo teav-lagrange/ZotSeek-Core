@@ -62,16 +62,20 @@ export function makeDB(db: DatabaseSync, afterStatement?: AfterStatement) {
     },
     columnQueryAsync: async (sql: string, params?: any) =>
       run(sql, params).map((row) => Object.values(row)[0]),
-    executeTransaction: async (body: () => Promise<void>) => {
-      db.exec('BEGIN');
+    executeTransaction: async (body: () => Promise<void>, beforeBegin?: () => Promise<void>) => {
       let finish!: () => void;
       transaction = new Promise<void>(resolve => { finish = resolve; });
       try {
-        await body();
-        db.exec('COMMIT');
-      } catch (e) {
-        db.exec('ROLLBACK');
-        throw e;
+        // Zotero reserves the transaction before waiting for a connection.
+        if (beforeBegin) await beforeBegin();
+        db.exec('BEGIN');
+        try {
+          await body();
+          db.exec('COMMIT');
+        } catch (e) {
+          db.exec('ROLLBACK');
+          throw e;
+        }
       } finally {
         transaction = undefined;
         finish();

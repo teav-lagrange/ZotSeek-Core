@@ -278,9 +278,8 @@ export class VectorStoreSQLite {
    * something has already failed. This restores the ATTACH before anything
    * observes it missing, whenever a recycle happens.
    *
-   * The callback must never throw: Zotero invokes it from inside
-   * _getConnectionAsync(), before the connection is handed out, so an escaping
-   * error would poison every subsequent reconnect. Re-entrancy is safe --
+   * Zotero awaits each onConnect callback during connection opening. Keep any
+   * error local to Core so the host can use the main database. Re-entry is safe:
    * _getConnectionAsync() assigns this._connection well before it runs the
    * callbacks, so the queries below hit its early return rather than recursing.
    */
@@ -294,9 +293,7 @@ export class VectorStoreSQLite {
 
   /**
    * Restore the ATTACH after Zotero recycled its connection. This is what the
-   * onConnect hook calls, and it never rejects: Zotero runs it from inside
-   * _getConnectionAsync(), so an escaping error would poison every subsequent
-   * reconnect. Also the seam the dev self-test drives.
+   * onConnect hook calls, and it never rejects. Also the seam the dev self-test drives.
    */
   async recoverAttachment(): Promise<void> {
     const index = this.generation;
@@ -304,11 +301,19 @@ export class VectorStoreSQLite {
     // Never await that query's own probe, or an exclusive change waiting for
     // it. During replacement only the owner may reopen the file.
     if (!this.isReady() || index.checking || (index.changing && !index.accessing)) return;
-    try {
-      await useAttachment(index, () => this.checkAttachment(), 'onConnect');
-    } catch (e: any) {
-      this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
-    }
+    await useAttachment(index, async () => {
+      try {
+        await this.checkAttachment();
+      } catch (e: any) {
+        // Zotero 11 reserves a transaction before it waits for this connection.
+        // inTransaction() can therefore be true before SQLite has run BEGIN.
+        // Release a rejected attachment before a statement already waiting on
+        // the connection resumes. If SQLite is actually busy, openIndex has
+        // scheduled another attempt after the transaction. Never wait for it.
+        if (index.rejected && Zotero.DB.inTransaction()) await this.detachDatabase();
+        this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
+      }
+    }, 'onConnect');
   }
 
   /** Share the probe and its outcome across stores, including failed attempts.

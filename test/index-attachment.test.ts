@@ -193,6 +193,64 @@ function changeOwner(path: string, owner: string | null) {
   } finally { file.close(); }
 }
 
+for (const operation of ['status', 'metadata']) for (const valid of [false, true]) {
+  test(`#196 ${operation} waits for a new connection before BEGIN, valid index: ${valid}`, async t => {
+    const { z, db, path, hooks, connections, store, status, attached } = await setup(t);
+    // Both the admitted statement and a host transaction await the same open.
+    // Zotero.DB.inTransaction() is already true in onConnect, before SQL BEGIN.
+    const opening = barrier();
+    hooks.beforeBegin = opening.wait;
+    let host: Promise<void> | undefined;
+    let before: Buffer | undefined;
+    hooks.beforeQuery = async sql => {
+      if (!sql.includes(operation === 'status' ? 'AS wanted' : 'INSERT OR REPLACE INTO zotseek.metadata')) return;
+      hooks.beforeQuery = undefined;
+      db.exec('DETACH DATABASE zotseek');
+      if (!valid) changeOwner(path, 'other');
+      before = readFileSync(path);
+      host = z.DB.executeTransaction(async () => { db.exec('CREATE TABLE main.host_work(id)'); });
+      await opening.entered;
+      try {
+        assert.ok(z.DB.inTransaction());
+        for (const reconnect of connections) await reconnect();
+      } finally {
+        opening.release();
+      }
+    };
+    const pending = operation === 'status' ? status() : store.setMetadata('indexingMode', 'full');
+    if (valid) await pending;
+    else await assert.rejects(pending, /no such table|Incompatible/);
+    assert.ok(host);
+    await host;
+    assert.deepEqual(db.prepare('SELECT * FROM main.host_work').all(), []);
+    assert.equal(attached(), valid);
+    if (!valid) {
+      assert.deepEqual(readFileSync(path), before);
+      changeOwner(path, 'zotseek-core');
+      await status();
+    } else if (operation === 'metadata') {
+      assert.equal(await store.getMetadata('indexingMode'), 'full');
+    }
+  });
+}
+
+test('#196 onConnect leaves an active host transaction free to commit and release the index', async t => {
+  const { z, db, path, connections, status, attached } = await setup(t);
+  db.exec('DETACH DATABASE zotseek');
+  changeOwner(path, 'other');
+  const before = readFileSync(path);
+  await z.DB.executeTransaction(async () => {
+    await connections[0]();
+    assert.ok(attached(), 'SQLite holds the file until the real transaction ends');
+    await assert.rejects(status(), /Incompatible/);
+    db.exec('CREATE TABLE main.host_work(id)');
+  });
+  await setImmediate();
+  assert.deepEqual(db.prepare('SELECT * FROM main.host_work').all(), []);
+  assert.equal(attached(), false);
+  assert.deepEqual(readFileSync(path), before);
+});
+
 for (const owner of ['other', null]) {
   test(`#196 reject a reattached file with owner ${owner} across stores until validated`, async t => {
     const { z, db, path, peer, store, status, writes, attached } = await setup(t);
