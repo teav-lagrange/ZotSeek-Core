@@ -7,7 +7,7 @@ import { nativeLog } from '../utils/logger';
  */
 
 import { Logger } from '../utils/logger';
-import { ZoteroAPI, ZoteroItem } from '../utils/zotero-api';
+import { registeredPdfId, ZoteroAPI, ZoteroItem } from '../utils/zotero-api';
 import {
   Chunk,
   ChunkOptions,
@@ -151,6 +151,9 @@ export interface ExtractedChunks {
   preservedDocument?: 'partial' | 'complete';
   snapshotUnavailable?: boolean;
   failedPages?: number[];
+  unavailablePdfKey?: string;
+  /** The old source was detached and its replacement has no physical pages yet. */
+  pendingReplacement?: boolean;
   pageFallback?: boolean;
 
   // Indexing status — populated from the chunker so callers can detect
@@ -221,7 +224,8 @@ export class TextExtractor {
     item: ZoteroItem,
     mode?: IndexingMode,
     options?: ChunkOptions,
-    onError?: (message: string) => void
+    onError?: (message: string) => void,
+    pdfKey?: string,
   ): Promise<ExtractedChunks | null> {
     try {
       const title = itemTitle(item) || 'Untitled';
@@ -238,11 +242,22 @@ export class TextExtractor {
       let failedPages: number[] | undefined;
       let snapshotUnavailable = false;
       let pageFallback = false;
+      let pendingReplacement = false;
 
       if (indexingMode === 'full') {
         // Use page-by-page extraction for accurate page numbers
-        const source = await this.zoteroAPI.getFullTextByPage(item.id);
+        const sourceId = pdfKey ? await registeredPdfId(item, pdfKey) : undefined;
+        const source = await this.zoteroAPI.getFullTextByPage(item.id, sourceId);
         failedPages = source?.failedPages;
+        if (sourceId != null && (!source?.pages.length || source.attachmentKey !== pdfKey)) {
+          // A cached string cannot confirm the source or physical positions.
+          // Return a failed read, never a summary or substitute to write.
+          return {
+            itemId: item.id, itemKey: item.key, libraryId: item.libraryID, title, abstract,
+            unavailablePdfKey: pdfKey, failedPages, chunks: [], contentHash: '',
+            wasTruncated: false, pagesIndexed: 0, pagesTotal: 0,
+          };
+        }
         if (source?.pages.length) {
           const result = chunkDocumentWithPagesEx(title, abstract, source.pages, indexingMode, chunkOptions);
           chunks = result.chunks;
@@ -257,6 +272,9 @@ export class TextExtractor {
           // Fallback to legacy chunker if page extraction fails
           this.logger.debug(`Falling back to legacy chunking for item ${item.id}`);
           const cached = await this.zoteroAPI.getFullText(item.id);
+          // A still-attached source would have returned above. Once detached,
+          // its stale links must go even if the next PDF is not ready yet.
+          pendingReplacement = !!pdfKey && !!cached?.hasPdf;
           snapshotUnavailable = !!cached?.snapshotUnavailable;
           // Batch options are shared. Calibration belongs to this PDF alone.
           const totalPages = cached?.singlePdfId
@@ -303,7 +321,8 @@ export class TextExtractor {
       this.logger.debug(`Item ${item.id}: ${chunks.length} chunks across pages [${pageInfo}]`);
 
       // Generate content hash from all chunk texts
-      const contentHash = hashPassages(chunks, notes?.wasTruncated);
+      // An empty digest schedules a full retry without another parent edit.
+      const contentHash = pendingReplacement ? '' : hashPassages(chunks, notes?.wasTruncated);
 
       return {
         itemId: item.id,
@@ -315,6 +334,7 @@ export class TextExtractor {
         contentHash,
         failedPages,
         pageFallback,
+        pendingReplacement,
         snapshotUnavailable,
         notesTruncated: notes?.wasTruncated,
         wasTruncated,
@@ -400,7 +420,8 @@ export class TextExtractor {
     items: ZoteroItem[],
     mode?: IndexingMode,
     options?: ChunkOptions,
-    onProgress?: ExtractionProgressCallback
+    onProgress?: ExtractionProgressCallback,
+    sources?: ReadonlyMap<number, { pdfKey?: string }>,
   ): Promise<ExtractedChunks[]> {
     const results: ExtractedChunks[] = [];
     let skipped = 0;
@@ -443,7 +464,7 @@ export class TextExtractor {
       let extracted: ExtractedChunks | null = null;
       try {
         extracted = await this.extractChunksFromItem(
-          item, indexingMode, chunkOptions, (message) => failures.push(message),
+          item, indexingMode, chunkOptions, (message) => failures.push(message), sources?.get(item.id)?.pdfKey,
         );
       } catch (error: any) {
         // extractChunksFromItem catches its own errors, so arriving here means

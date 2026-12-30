@@ -114,6 +114,22 @@ export function resolveResultTarget(itemId: number, result: ResultLocation): Res
   }
 }
 
+/** A missing file still belongs to the paper. Only a change to the list
+ * of children releases the verified source for a new selection. */
+export async function registeredPdfId(item: ZoteroItem, key: string): Promise<number | undefined> {
+  const ids = item.getAttachments();
+  const id = Zotero.Items.getIDFromLibraryAndKey?.(item.libraryID, key);
+  if (id && ids.includes(id)) return id;
+  // A library lookup may not have loaded this child yet. Check membership
+  // by key before concluding it has been removed.
+  for (const childId of ids) {
+    const child = Zotero.Items.get(childId) || await Zotero.Items.getAsync(childId);
+    if (!child) throw new Error('Cannot resolve a registered attachment');
+    if (!child.deleted && child.key === key) return childId;
+  }
+  return undefined;
+}
+
 /**
  * Wrapper for Zotero API access
  */
@@ -253,10 +269,13 @@ export class ZoteroAPI {
 
   /** Cached text can combine several files. Only a single PDF can supply
    * a page count for estimation. None of these offsets is a reader target. */
-  async getFullText(itemId: number): Promise<{ text: string; singlePdfId?: number; snapshotUnavailable?: boolean } | null> {
+  async getFullText(itemId: number): Promise<{
+    text: string; singlePdfId?: number; snapshotUnavailable: boolean; hasPdf: boolean;
+  } | null> {
     const parts: string[] = [];
     let singlePdfId: number | undefined;
     let snapshotUnavailable = false;
+    let hasPdf = false;
     for (const id of this.attachmentIds(itemId)) {
       // Resolve the registered child before reading it. A lookup failure
       // must not be interpreted as a deliberate deletion.
@@ -266,6 +285,7 @@ export class ZoteroAPI {
       if (!pdf && !attachment.isSnapshotAttachment()) continue;
       if (attachment.attachmentLinkMode != null &&
           attachment.attachmentLinkMode === Zotero.Attachments?.LINK_MODE_LINKED_URL) continue;
+      if (pdf) hasPdf = true;
       try {
         const text = await attachment.attachmentText;
         if (!text?.trim()) {
@@ -279,8 +299,8 @@ export class ZoteroAPI {
         logger.debug('Cannot read cached text for attachment ' + id, error);
       }
     }
-    if (!parts.length && !snapshotUnavailable) return null;
-    return { text: parts.join('\n\n'), singlePdfId, snapshotUnavailable };
+    if (!parts.length && !snapshotUnavailable && !hasPdf) return null;
+    return { text: parts.join('\n\n'), singlePdfId, snapshotUnavailable, hasPdf };
   }
 
   async getPageCount(attachmentId: number): Promise<number | undefined> {
@@ -293,13 +313,14 @@ export class ZoteroAPI {
     }
   }
 
-  /** Return the first PDF with readable text, preserving physical page numbers. */
-  async getFullTextByPage(itemId: number): Promise<PdfPageSource | null> {
+  /** Select the first readable PDF only when no verified source remains. */
+  async getFullTextByPage(itemId: number, sourceId?: number): Promise<PdfPageSource | null> {
     let failedSource: PdfPageSource | null = null;
-    for (const id of this.attachmentIds(itemId)) {
+    for (const id of sourceId == null ? this.attachmentIds(itemId) : [sourceId]) {
       try {
-        const attachment = Zotero.Items.get(id);
-        if (!attachment || !attachment.isPDFAttachment()) continue;
+        const attachment = Zotero.Items.get(id) || await Zotero.Items.getAsync(id);
+        if (!attachment || attachment.deleted || !attachment.isPDFAttachment()) continue;
+        if (sourceId != null && attachment.fileExists && !await attachment.fileExists()) return null;
 
         const totalPages = await this.getPageCount(id);
         if (!totalPages) continue;

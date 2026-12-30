@@ -924,7 +924,7 @@ per item:
   missing / trashed ─────────────────────────────► skipped, counted
   getItemChunkProfile()  hash, chunk count by text_source, note chunks without note_key
         │
-        ├── full mode, a PDF or snapshot file not on this computer ──► kept as is
+        ├── full mode, required document unavailable ──► kept as is
         │
         ▼
   extract the way it was indexed:
@@ -943,7 +943,7 @@ per item:
         embedChunksWithReuse → buildBatchWrite → putBatch(replaceItems)
 ```
 
-The file check comes before extraction because extraction does not fail on a missing PDF. `getFullTextByPage()` gets nothing from `PDFWorker`, and the fallback `getFullText()` reads `attachment.attachmentText`, which for a PDF returns Zotero's full-text cache whether or not the file exists. The item would be rewritten from that text with estimated page numbers and different chunk boundaries, and recorded as current. A missing snapshot gives no text at all, so the item would drop to its summary chunk and the next repair would infer abstract mode for it. `keepExistingWhenFileMissing()` keeps any Full Document item with a PDF or snapshot attachment whose `fileExists()` is false.
+For a verified PDF, repair checks the source identified by the stored page passages. An offline supplement cannot block repair of a readable article. For full-text items without a verified PDF key, `keepExistingWhenFileMissing()` checks all PDF and snapshot files before extraction. Zotero can return cached text even when the file is absent.
 
 Auto-index batches that arrive while the pass (or any other run) holds the indexer are not dropped: `indexItemsSilent()` adds them to a deferred set, and the `finally` of every run hands them back to auto-indexing once the indexer is free.
 
@@ -1400,10 +1400,18 @@ A paper may be fully indexed under one model and truncated under another. Read i
 ### PDF Sources
 
 `chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
-Full Document extraction uses the first PDF with readable page text. Empty pages
-keep their place in the numbering. A summary has no page. When page extraction
-fails, the fallback estimates positions from text offsets and the current item’s
-page count, if known. Its passages have no PDF key.
+Initial Full Document extraction uses the first PDF with readable page text.
+Empty pages keep their place in the numbering. A summary has no page. Cached
+text can supply estimated positions on the first pass. These passages have no
+PDF key.
+
+On refresh, the active model's body passages identify the source by attachment
+key and physical page. As long as that child belongs to the paper, only that
+PDF can refresh the text. An unreadable file, missing page count or failed page
+read defers the write. A complete text cache cannot verify page links. Removing
+the source releases the selection, even if another PDF remains attached.
+If that file is offline, the writer drops stale links and leaves the content
+digest pending so a later full Update can retry.
 
 The writer, cache and search results keep each page with its source. A change of
 PDF key or physical page changes the item hash. Unchanged text can reuse its

@@ -154,8 +154,10 @@ if (result.status === "partial") {
 
 Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A Full Document refresh can return two additional counts with `partial`. Each appears only when nonzero and is already included in `failedExtractions`.
 
-- `retainedPdfs` counts items whose PDF text could not be read in full. The entire previous index entry stays intact. The debug log identifies failed pages when individual page reads fail.
+- `retainedPdfs` counts items whose indexed PDF could not be read in full or whose physical pages could not be verified. The previous entry stays intact even if another PDF or cached text is readable. The debug log identifies failed pages when individual page reads fail.
 - `retainedSnapshots` counts items whose web snapshot was unavailable. The previous text stays searchable while the title and enabled notes can be updated. The content hash remains pending until the snapshot can be read again.
+
+Removing the source PDF from the parent allows a replacement. If the replacement is unavailable, a full update removes obsolete page links and counts a failed extraction without incrementing `retainedPdfs`.
 
 After restoring access, call `indexItems` again with the affected items. No further edit is required.
 

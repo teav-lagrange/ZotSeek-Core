@@ -1,7 +1,7 @@
 /** Records shared by the search, indexing and storage APIs. */
 import type { TextSourceType } from './text-source-type';
 
-/** Only editable metadata and note text are needed to select manual updates. */
+/** Editable inputs and document provenance for manual updates. */
 export interface IndexedInput {
   title: string;
   abstract: string | null;
@@ -10,6 +10,8 @@ export interface IndexedInput {
   wasTruncated: boolean;
   needsRetry?: boolean;
   hasDocument?: boolean;
+  /** A verified physical page identifies the PDF to refresh. */
+  pdfKey?: string;
 }
 
 export interface BatchOptions {
