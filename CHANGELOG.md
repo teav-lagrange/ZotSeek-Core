@@ -2,11 +2,14 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
-## [Unreleased]
+## [2.1.0-alpha-5] - 2026-12-30
+
+Alpha-5 updates the documentation. Plugin behavior, the local API and the v33 index format are unchanged from alpha-4. No reindexing is needed when upgrading from alpha-4.
 
 ### Documentation
 
 - Separated [MCP client setup](docs/MCP.md#setup) from the REST and JavaScript references in the [README](README.md#documentation). Added [contributor instructions](CONTRIBUTING.md#rest-and-mcp) for reviewing the existing OpenAPI mappings and regenerating the REST and MCP references.
+- Updated the [engineering rules](AGENTS.md#local-api-changes) to point coding agents to the OpenAPI contract and MCP guide template.
 
 ## [2.1.0-alpha-4] - 2026-12-29
 
