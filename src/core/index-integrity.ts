@@ -75,6 +75,8 @@ export function planBatchWrites(input: {
 
 /** What the store holds for one item under one model. */
 export interface StoredItemProfile {
+  /** The active model has searchable chunks but no completed coverage. */
+  partial?: boolean;
   pdfKey?: string;
   contentHash: string | null;
   chunkCount: number;

@@ -22,8 +22,8 @@ export interface IVectorStore {
   // Identity-keyed methods (preferred)
   putBatch(embeddings: PaperEmbedding[], options?: BatchOptions): Promise<void>;
   getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<import('./index-integrity').StoredItemProfile | null>;
-  listIndexedIdentities(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
-  countIndexedItems(modelId: string): Promise<number>;
+  listIndexedIdentities(modelId: string, includePartial?: boolean): Promise<Array<{ libraryKey: string; itemKey: string }>>;
+  countIndexedItems(modelId: string, includePartial?: boolean): Promise<number>;
   countIndexedItemsWithDocumentText(modelId: string): Promise<number>;
   put(embedding: PaperEmbedding): Promise<void>;
   getByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding | undefined>;

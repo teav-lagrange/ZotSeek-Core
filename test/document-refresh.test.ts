@@ -1,10 +1,11 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { IndexingEngine, indexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine } from '../src/core/indexing-engine';
 import { runIndexRepair } from '../src/core/index-repair';
 import { getActiveModelId } from '../src/core/model-registry';
 import { SearchEngine } from '../src/core/search-engine';
+import { ServerInputError } from '../src/core/server-embedding-client';
 import { runBulkIndex } from '../src/ui/bulk-index-controller';
 
 const passage = (marker: string) =>
@@ -20,10 +21,12 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const logger = { info() {}, debug() {}, error() {}, warn(message: string) { warnings.push(message); } };
   const item = {
     id: 1, libraryID: 1, key: 'TEST2345', title: 'Bee survey', attached: true, notes: [] as number[],
+    extraSnapshot: false, rejectNote: false,
     getDisplayTitle() { return this.title; },
-    getField: () => 'Observations of insects in two experimental orchards in spring.',
+    abstract: 'Observations of insects in two experimental orchards in spring.',
+    getField() { return this.abstract; },
     isRegularItem: () => true, getTags: () => [],
-    getAttachments() { return this.attached ? [2] : []; },
+    getAttachments() { return this.extraSnapshot ? [2, 6] : this.attached ? [2] : []; },
     getNotes() { return this.notes; },
   };
   const source = {
@@ -32,31 +35,39 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     isAttachment: () => true, isPDFAttachment: () => kind === 'pdf',
     isSnapshotAttachment: () => kind === 'snapshot',
     async fileExists() { return this.online; },
-    cached: '',
-    get attachmentText() { return this.online && kind === 'snapshot' ? passage(this.snapshot).repeat(3) : this.cached; },
+    cached: '', blank: false, knownCount: true, pageReads: 0,
+    get attachmentText() { return this.online && kind === 'snapshot' ? (this.blank ? '  ' : passage(this.snapshot).repeat(3)) : this.cached; },
   };
   const note = { id: 3, key: 'NOTE2345', getNote: () => '<p>ChildMarker: new observations in May.</p>' };
   const control = { ...item, id: 4, key: 'TEST6789', getAttachments: () => [5] };
   const readable = {
     ...source, id: 5, key: 'FILE6789', parentID: control.id, attachmentText: passage('ControlMarker').repeat(3),
   };
+  const snapshot = {
+    ...source, id: 6, key: 'SNAP2345', isPDFAttachment: () => false, isSnapshotAttachment: () => true,
+    attachmentText: passage('WebMarker').repeat(3),
+  };
   z.getMainWindow = () => ({});
   z.Libraries.get = () => ({ libraryType: 'user' });
   z.itemIds.set('1/' + item.key, item.id);
   z.itemIds.set('1/' + control.key, control.id);
-  z.Items.get = (id: number) => [item, source, note, control, readable][id - 1];
+  z.Items.get = (id: number) => [item, source, note, control, readable, snapshot][id - 1];
   z.Items.getAsync = async (id: number) => z.Items.get(id);
   z.Attachments = { LINK_MODE_LINKED_URL: 3 };
-  z.Fulltext = { getPages: async () => ({ total: source.pages.length }) };
+  z.Fulltext = { getPages: async () => source.knownCount ? { total: source.pages.length } : {} };
   z.PDFWorker = {
     async getFullText(_id: number, [page]: number[]) {
-      if (source.errors.has(page + 1)) throw new Error('Temporary PDF read failure');
+      source.pageReads++;
+      if (!source.online || source.errors.has(page + 1)) throw new Error('Temporary PDF read failure');
       return { text: source.pages[page] };
     },
   };
   const engine = new IndexingEngine({
     async init() {}, getModelId: () => modelId, isServerBacked: () => true,
-    async embedDocuments(texts) { return texts.map(t => t.includes('WebMarker') ? [1, 0] : [0, 1]); },
+    async embedDocuments(texts) {
+      if (item.rejectNote && texts.some(text => text.includes('ChildMarker'))) throw new ServerInputError(400);
+      return texts.map(t => t.includes('WebMarker') ? [1, 0] : [0, 1]);
+    },
     async embed() { throw Error('unexpected local inference'); },
     async setModel() { throw Error('unexpected model switch'); },
   });
@@ -71,11 +82,13 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     const { targets } = await engine.select(store, [item], 'auto');
     return engine.process(store, logger, targets, modelId, { kind: 'auto', mode: 'full' }, ctx.invalidate);
   });
-  const repair = () => indexingEngine.run(() =>
-    runIndexRepair({ store, modelId, logger, items: [item] }, ctx.invalidate));
+  const repair = (all = false) => engine.run(() =>
+    runIndexRepair({ store, modelId, logger, items: all ? undefined : [item] }, ctx.invalidate, engine));
   const rows = (article = item) => store.getItemChunksByIdentity('user', article.key);
   const body = async () => (await rows()).filter(r => r.textSource !== 'summary' && r.textSource !== 'note');
-  return { item, control, source, warnings, search, bulk, auto, repair, rows, body, prefs: z.prefs };
+  const coverage = () => store.getCoverage(modelId);
+  const hits = () => search.search('Bee survey', { queryEmbedding: new Float32Array([0, 1]), returnAllChunks: true });
+  return { item, control, source, warnings, search, bulk, auto, repair, rows, body, prefs: z.prefs, coverage, hits, store };
 }
 
 for (const path of ['manual', 'auto', 'backfill'] as const) {
@@ -201,17 +214,223 @@ test('#183 a readable blank page and a stale cache cannot hide the failed pages'
   assert.match(warnings.join(' '), /pages?\D+1\D+3\b/i);
 });
 
-test('#183 a failed initial page read records no false coverage and can be retried', async t => {
-  const { source, bulk, body } = await fixture(t, 'pdf');
-  source.errors.add(1);
+// First-pass matrix. A successful empty read differs from an interrupted
+// read. Refresh controls above cover complete indexes, removal and repair.
+for (const cache of ['none', 'complete']) {
+  test('#205 keep the first readable pages and retry with cache ' + cache, async t => {
+    const { source, bulk, rows, body, hits, coverage } = await fixture(t, 'pdf');
+    if (cache === 'complete') source.cached = source.pages.join(' ');
+    source.errors.add(2);
+    assert.deepEqual(await bulk(), {
+      status: 'partial', recorded: 0, chunks: 3, failedChunks: 0, failedExtractions: 1,
+    });
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    const before = await rows();
+    const matches = await hits();
+    assert.ok(matches.some(hit => hit.textSource === 'summary' && hit.chunkText?.includes('Bee survey')));
+    const pages = matches.filter(hit => hit.pageNumber).sort((a, b) => a.pageNumber! - b.pageNumber!);
+    assert.deepEqual(pages.map(hit => [hit.pageNumber, hit.attachmentKey]), [[1, source.key], [3, source.key]]);
+    assert.match(pages[0].chunkText!, /Orchard/);
+    assert.match(pages[1].chunkText!, /Hedgerow/);
+    source.errors.add(3);
+    assert.equal((await bulk()).status, 'partial');
+    assert.deepEqual(await rows(), before);
+    source.errors.clear();
+    assert.equal((await bulk()).status, 'completed');
+    assert.deepEqual((await body()).map(r => [r.pageNumber, r.attachmentKey]), [[1, source.key], [2, source.key], [3, source.key]]);
+    assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+    assert.equal((await bulk()).status, 'unchanged');
+    assert.equal((await rows()).length, 4);
+  });
+}
+
+for (const recovery of ['Update', 'targeted repair', 'library repair']) {
+  test('#186 restore a missing PDF through ' + recovery + ' without a parent edit', async t => {
+    const { source, bulk, repair, body, hits, coverage, rows } = await fixture(t, 'pdf');
+    source.pages.push(passage('Lake'));
+    source.online = false;
+    source.knownCount = recovery !== 'Update';
+    assert.deepEqual(await bulk(), {
+      status: 'partial', recorded: 0, chunks: 1, failedChunks: 0, failedExtractions: 1,
+    });
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    assert.deepEqual((await hits()).map(hit => hit.textSource), ['summary']);
+    assert.equal((await bulk()).status, 'partial');
+    assert.equal((await rows()).length, 1);
+    source.online = source.knownCount = true;
+    if (recovery === 'Update') assert.equal((await bulk()).status, 'completed');
+    else assert.equal((await repair(recovery === 'library repair')).summary.repaired, 1);
+    assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3, 4]);
+    assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+    assert.equal((await bulk()).status, 'unchanged');
+    assert.equal((await hits()).filter(hit => hit.textSource === 'summary').length, 1);
+    assert.equal((await rows()).length, 5);
+  });
+}
+
+for (const initial of ['failed note embedding', 'missing PDF']) {
+  test('#53 #186 abstract repair leaves a partial summary pending after ' + initial, async t => {
+    const { item, source, prefs, bulk, repair, rows, body, coverage } = await fixture(t, 'pdf');
+    if (initial === 'failed note embedding') {
+      prefs.set('zotseek.indexingMode', 'abstract');
+      item.notes = [3];
+      item.rejectNote = true;
+    } else source.online = false;
+    const result = await bulk();
+    assert.ok(result.status === 'partial');
+    assert.equal(result.failedChunks, initial === 'failed note embedding' ? 1 : 0);
+    const before = await rows();
+    assert.deepEqual(before.map(r => r.textSource), ['summary']);
+    const reads = source.pageReads;
+    prefs.set('zotseek.indexingMode', 'abstract');
+    source.online = true;
+    item.rejectNote = false;
+    assert.equal((await repair()).summary.repaired, 0);
+    assert.equal(source.pageReads, reads);
+    assert.deepEqual(await rows(), before);
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    prefs.set('zotseek.indexingMode', 'full');
+    assert.equal((await bulk()).status, 'completed');
+    assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+test('#186 readable HTML cannot complete coverage of a missing PDF without a cache', async t => {
+  const { item, source, bulk, body, coverage } = await fixture(t, 'pdf');
+  item.extraSnapshot = true;
+  source.online = false;
+  assert.equal((await bulk()).status, 'partial');
+  assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+  const html = await body();
+  assert.match(html[0].chunkText!, /WebMarker/);
+  assert.ok(html.every(row => !row.attachmentKey));
+  assert.equal((await bulk()).status, 'partial');
+  assert.deepEqual(await body(), html);
+  source.online = true;
+  assert.equal((await bulk()).status, 'completed');
+  assert.deepEqual((await body()).map(r => [r.pageNumber, r.attachmentKey]), [[1, source.key], [2, source.key], [3, source.key]]);
+  assert.equal((await bulk()).status, 'unchanged');
+});
+
+test('#186 a missing PDF with no usable metadata remains eligible for Update', async t => {
+  const { item, source, bulk, rows } = await fixture(t, 'pdf');
+  item.title = item.abstract = '';
+  source.online = false;
   assert.deepEqual(await bulk(), {
     status: 'partial', recorded: 0, chunks: 0, failedChunks: 0, failedExtractions: 1,
   });
-  assert.deepEqual(await body(), []);
+  assert.deepEqual(await rows(), []);
+  source.online = true;
+  assert.equal((await bulk()).status, 'completed');
+  assert.equal((await bulk()).status, 'unchanged');
+});
+
+test('#205 repair preserves partial pages, then completes only the active model', async t => {
+  const { source, auto, repair, store, rows, body, item, coverage, bulk } = await fixture(t, 'pdf');
+  const model = getActiveModelId();
+  source.errors.add(2);
+  assert.equal((await auto()).recorded, 0);
+  const partial = await rows();
+  assert.equal(await store.countIndexedItems(model), 0);
+  assert.equal(await store.countIndexedItems(model, true), 1);
+  assert.equal(await store.countIndexedItems('other', true), 0);
+  assert.equal(await store.getItemChunkProfile('user', item.key, 'other'), null);
+  await store.put({ ...partial[0], modelId: 'other', contentHash: 'another digest' });
+  assert.equal((await repair()).summary.keptUnreachable, 1);
+  assert.deepEqual((await body()).map(r => r.pageNumber), [1, 3]);
+  assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+  source.errors.clear();
+  assert.equal((await repair()).summary.repaired, 1);
+  assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+  assert.equal((await store.getItemChunkProfile('user', item.key, 'other'))?.contentHash, 'another digest');
+  assert.equal((await bulk()).status, 'unchanged');
+});
+
+test('#186 an unavailable PDF can return in stages', async t => {
+  const { source, bulk, body, coverage } = await fixture(t, 'pdf');
+  source.online = false;
+  assert.equal((await bulk()).status, 'partial');
+  assert.deepEqual(await bulk(), {
+    status: 'partial', recorded: 0, chunks: 0, failedChunks: 0, failedExtractions: 1, retainedPdfs: 1,
+  });
+  source.online = true;
+  source.errors.add(2);
+  assert.equal((await bulk()).status, 'partial');
+  assert.deepEqual((await body()).map(r => r.pageNumber), [1, 3]);
+  assert.deepEqual(await coverage(), { covered: 0, total: 1 });
   source.errors.clear();
   assert.equal((await bulk()).status, 'completed');
-  assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+  assert.equal((await bulk()).status, 'unchanged');
 });
+
+for (const scenario of ['image-only', 'one blank page', 'abstract only', 'detached']) {
+  test('#186 successful first pass with ' + scenario + ' does not schedule a retry', async t => {
+    const { source, item, bulk, repair, body, coverage, prefs, rows } = await fixture(t, 'pdf');
+    if (scenario === 'abstract only') prefs.set('zotseek.indexingMode', 'abstract');
+    if (scenario === 'image-only') source.pages.fill(' ');
+    if (scenario === 'one blank page') source.pages[1] = ' ';
+    if (scenario === 'detached') item.attached = false;
+    assert.equal((await bulk()).status, 'completed');
+    assert.deepEqual(await coverage(), { covered: 1, total: 1 });
+    assert.equal((await rows())[0].textSource, 'summary');
+    assert.deepEqual((await body()).map(r => r.pageNumber), scenario === 'one blank page' ? [1, 3] : []);
+    prefs.set('zotseek.indexingMode', 'full');
+    assert.equal((await repair()).summary.untouched, 1);
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+for (const partial of [false, true]) {
+  test('an abstract edit preserves pending PDF coverage and notes, partial pages=' + partial, async t => {
+    const { item, source, bulk, rows, prefs, coverage } = await fixture(t, 'pdf');
+    item.notes = [3];
+    source.errors = new Set(partial ? [2] : [1, 2, 3]);
+    assert.equal((await bulk()).status, 'partial');
+    prefs.set('zotseek.indexingMode', 'abstract');
+    prefs.set('zotseek.indexNotes', false);
+    item.title = 'Updated survey';
+    await bulk();
+    assert.equal((await rows())[0].title, item.title);
+    assert.deepEqual((await rows()).filter(r => r.noteKey).map(r => r.noteKey), ['NOTE2345']);
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    prefs.set('zotseek.indexingMode', 'full');
+    source.errors.clear();
+    assert.equal((await bulk()).status, 'completed');
+    assert.equal((await rows()).length, 5);
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+// #208 characterization only. These observations describe the existing web
+// behavior and will change when its empty-snapshot policy is implemented.
+for (const priorBody of [true, false]) {
+  test('#208 present but empty HTML, previously indexed body=' + priorBody, async t => {
+    const { item, source, bulk, repair, body } = await fixture(t, 'snapshot');
+    if (priorBody) await bulk();
+    source.blank = true;
+    assert.equal(await source.fileExists(), true);
+    assert.equal((await bulk()).status, priorBody ? 'unchanged' : 'completed');
+    if (priorBody) item.title = 'Edited';
+    for (let i = 0; i < 3; i++) {
+      const result = await bulk();
+      assert.equal(result.status, priorBody ? 'partial' : 'unchanged');
+      if (result.status === 'partial') assert.equal(result.chunks, 1);
+      assert.equal((await body()).length, priorBody ? 1 : 0);
+    }
+    source.snapshot = 'NewWebText';
+    source.blank = false;
+    assert.equal((await bulk()).status, priorBody ? 'completed' : 'unchanged');
+    assert.equal((await bulk()).status, 'unchanged');
+    if (!priorBody) {
+      await repair();
+      assert.deepEqual(await body(), []);
+      item.title = 'Edited';
+      assert.equal((await bulk()).status, 'completed');
+    }
+    assert.match((await body())[0].chunkText!, /NewWebText/);
+  });
+}
 
 test('#183 successfully read blank pages are not extraction errors', async t => {
   const { item, source, bulk, body } = await fixture(t, 'pdf');

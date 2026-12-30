@@ -129,7 +129,7 @@ async function maybeOfferRepair(
   const modelId = getActiveModelId();
   const done = parseVersionMap(Zotero.Prefs.get(REPAIR_DONE_PREF, true));
   const offered = parseVersionMap(Zotero.Prefs.get(REPAIR_OFFERED_PREF, true));
-  const indexedCount = await store.countIndexedItems(modelId);
+  const indexedCount = await store.countIndexedItems(modelId, true);
   if (indexingEngine.stopped) return 'nothing';
   const decision = decideRepairOffer({ done, offered, modelId, indexedCount });
 
@@ -726,7 +726,7 @@ class ZotSeekPlugin {
     if (!this.vectorStore) return;
 
     const modelId = getActiveModelId();
-    const count = await this.vectorStore.countIndexedItems(modelId);
+    const count = await this.vectorStore.countIndexedItems(modelId, true);
     if (count === 0) {
       this.showAlert(getString('repair-none'));
       return;

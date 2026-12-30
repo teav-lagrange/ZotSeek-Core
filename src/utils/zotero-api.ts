@@ -270,12 +270,13 @@ export class ZoteroAPI {
   /** Cached text can combine several files. Only a single PDF can supply
    * a page count for estimation. None of these offsets is a reader target. */
   async getFullText(itemId: number): Promise<{
-    text: string; singlePdfId?: number; snapshotUnavailable: boolean; hasPdf: boolean;
+    text: string; singlePdfId?: number; snapshotUnavailable: boolean; hasPdf: boolean; hasPdfText: boolean;
   } | null> {
     const parts: string[] = [];
     let singlePdfId: number | undefined;
     let snapshotUnavailable = false;
     let hasPdf = false;
+    let hasPdfText = false;
     for (const id of this.attachmentIds(itemId)) {
       // Resolve the registered child before reading it. A lookup failure
       // must not be interpreted as a deliberate deletion.
@@ -292,6 +293,7 @@ export class ZoteroAPI {
           if (!pdf) snapshotUnavailable = true;
           continue;
         }
+        if (pdf) hasPdfText = true;
         singlePdfId = !parts.length && pdf ? id : undefined;
         parts.push(text);
       } catch (error) {
@@ -300,7 +302,7 @@ export class ZoteroAPI {
       }
     }
     if (!parts.length && !snapshotUnavailable && !hasPdf) return null;
-    return { text: parts.join('\n\n'), singlePdfId, snapshotUnavailable, hasPdf };
+    return { text: parts.join('\n\n'), singlePdfId, snapshotUnavailable, hasPdf, hasPdfText };
   }
 
   async getPageCount(attachmentId: number): Promise<number | undefined> {
@@ -316,14 +318,21 @@ export class ZoteroAPI {
   /** Select the first readable PDF only when no verified source remains. */
   async getFullTextByPage(itemId: number, sourceId?: number): Promise<PdfPageSource | null> {
     let failedSource: PdfPageSource | null = null;
+    let blankSource: PdfPageSource | null = null;
+    let unreadable = false;
     for (const id of sourceId == null ? this.attachmentIds(itemId) : [sourceId]) {
       try {
         const attachment = Zotero.Items.get(id) || await Zotero.Items.getAsync(id);
         if (!attachment || attachment.deleted || !attachment.isPDFAttachment()) continue;
-        if (sourceId != null && attachment.fileExists && !await attachment.fileExists()) return null;
-
+        if (attachment.fileExists && !await attachment.fileExists()) {
+          unreadable = true;
+          continue;
+        }
         const totalPages = await this.getPageCount(id);
-        if (!totalPages) continue;
+        if (!totalPages) {
+          unreadable = true;
+          continue;
+        }
         const pages: Array<{ pageNumber: number; text: string }> = [];
         const failedPages: number[] = [];
 
@@ -356,12 +365,15 @@ export class ZoteroAPI {
         }
         // All successful reads may be blank. Keep the error evidence even
         // when extraction falls back to the attachment cache.
-        if (failedPages.length) failedSource ??= { attachmentKey: attachment.key, totalPages, pages, failedPages };
+        const empty = { attachmentKey: attachment.key, totalPages, pages, failedPages };
+        if (failedPages.length) failedSource ??= empty;
+        else blankSource ??= empty;
       } catch (error) {
+        unreadable = true;
         logger.debug('Cannot read PDF attachment ' + id, error);
       }
     }
-    return failedSource;
+    return failedSource ?? (unreadable ? null : blankSource);
   }
 
   /**

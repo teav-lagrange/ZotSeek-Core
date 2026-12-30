@@ -107,6 +107,8 @@ The server receives the text to embed, including queries and passages. Saved key
 | Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. This checks the active model’s entire index, skipping excluded items and using each paper’s previous mode and note coverage. It can take time to reread the files. |
 | Apply a new indexing mode throughout the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
 
+If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. A blank page read successfully does not prompt a retry.
+
 Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
 
 If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.

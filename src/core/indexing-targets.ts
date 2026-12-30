@@ -55,24 +55,26 @@ export async function hasPDFAttachment(item: any): Promise<boolean> {
 }
 
 /** Blank pages and user limits do not appear in the reader's error list. */
-export function warnFailedPdf(row: ExtractedChunks, logger: { warn(...args: any[]): void }): void {
-  const target = row.failedPages?.length ? 'pages ' + row.failedPages.join(', ') : row.unavailablePdfKey;
-  logger.warn(`Item ${row.itemId}: could not read PDF ${target}. Skipping write.`);
+export function warnFailedPdf(row: ExtractedChunks, logger: { warn(...args: any[]): void }, partial = false): void {
+  const target = row.failedPages?.length ? 'pages ' + row.failedPages.join(', ') : row.unavailablePdfKey ?? 'file';
+  const action = partial ? 'Keeping available passages for a retry.' : 'Skipping write.';
+  logger.warn(`Item ${row.itemId}: could not read PDF ${target}. ${action}`);
 }
 
-export type ManualUpdates = Map<number, Pick<IndexedInput, 'notes' | 'pdfKey'>>;
+export type IndexedSource = Pick<IndexedInput, 'pdfKey' | 'needsRetry' | 'hasDocument'>;
+export type ManualUpdates = Map<number, IndexedSource & Pick<IndexedInput, 'notes'>>;
 
 /** Manual selection already looked up the source. Automatic indexing and
  * backfill read the active model's inputs for just this checkpoint. */
-export async function indexedPdfSources(store: IVectorStore, items: any[], updates?: ManualUpdates) {
+export async function indexedSources(store: IVectorStore, items: any[], updates?: ManualUpdates) {
   if (updates) return updates;
   const ids = items.map(identityFromItem);
   const inputs = await store.getIndexedInputs(ids.filter(id => id != null));
-  const sources = new Map<number, { pdfKey: string }>();
+  const sources = new Map<number, IndexedSource>();
   for (const [i, id] of ids.entries()) {
     if (!id) continue;
-    const key = inputs.get(`${id.libraryKey}|${id.itemKey}`)?.pdfKey;
-    if (key) sources.set(items[i].id, { pdfKey: key });
+    const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
+    if (input) sources.set(items[i].id, input);
   }
   return sources;
 }
@@ -106,7 +108,7 @@ export async function selectManualChanges(
             : item.getAttachments?.()?.length === 0);
           // An abstract pass cannot restore missing document pages. It only
           // needs to run if its own inputs changed.
-          const retry = input.needsRetry && (full || !input.hasDocument);
+          const retry = input.needsRetry && (full || (!input.hasDocument && !await hasPDFAttachment(item)));
           if (!detached && !retry && input.title === title && input.abstract === abstract) {
             const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
             const notes = includeNotes ? await collectNoteChunks(item, title, options) : null;
@@ -121,7 +123,10 @@ export async function selectManualChanges(
           // Let normal extraction report unreadable items in the progress window.
         }
         // Turning note indexing off stops new reads. Preserve earlier notes.
-        updates.set(item.id, { notes: includeNotes ? [] : input.notes, pdfKey: input.pdfKey });
+        updates.set(item.id, {
+          notes: includeNotes ? [] : input.notes, pdfKey: input.pdfKey,
+          needsRetry: input.needsRetry, hasDocument: input.hasDocument,
+        });
       }
       targets.push(item);
     }
@@ -157,6 +162,13 @@ function withStoredDocument(row: ExtractedChunks, doc: StoredDocument): Extracte
   };
 }
 
+/** Preserve a previous document even if the latest extraction returns
+ * only a summary. An image-only first pass can legitimately end there. */
+function shouldRetainPdf(row: ExtractedChunks, source?: IndexedSource) {
+  return !!source && !row.preservedDocument && !row.incompletePdf &&
+    (!row.blankPdf || source.hasDocument) && !row.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type));
+}
+
 /**
  * Auto-indexing and notes backfill may overwrite existing coverage. In abstract
  * mode, include the stored body in change detection and keep its chunk indices.
@@ -169,6 +181,7 @@ export async function filterReindexTargets(
   indexingMode: string,
   logger: { info: (...args: any[]) => void; warn: (...args: any[]) => void },
   updates?: ManualUpdates,
+  sources?: ReadonlyMap<number, IndexedSource>,
 ) {
   const modelId = getActiveModelId();
   const targets: ExtractedChunks[] = [];
@@ -197,6 +210,10 @@ export async function filterReindexTargets(
     }
     if (identity && (indexingMode === 'abstract' || e.snapshotUnavailable)) {
       const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
+      if (!doc && indexingMode === 'abstract' && sources?.get(e.itemId)?.needsRetry && await hasPDFAttachment(item)) {
+        // A metadata-only edit cannot finish an earlier PDF extraction.
+        e = { ...e, incompletePdf: true };
+      }
       if (doc) {
         e = withStoredDocument(e, doc);
         if (e.snapshotUnavailable) {
@@ -207,11 +224,7 @@ export async function filterReindexTargets(
     }
     // A missing PDF can produce the same summary as a previous run. Check
     // this before comparing hashes, so that case never looks up to date.
-    if (identity && indexingMode === 'full' && !e.preservedDocument
-        && !e.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type))
-        && await hasPDFAttachment(item)
-        && (updates?.has(e.itemId) || await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey)
-          || await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId))) {
+    if (indexingMode === 'full' && shouldRetainPdf(e, sources?.get(e.itemId)) && await hasPDFAttachment(item)) {
       logger.warn(`Item ${e.itemId}: PDF yielded no text. Keeping the previous passages for a retry.`);
       retainedPdfs++;
       continue;

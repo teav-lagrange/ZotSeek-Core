@@ -57,6 +57,13 @@ const MAX_TERM_MATCH_CHUNKS = 600;
 const DOCUMENT_SOURCES = [...DOCUMENT_TEXT_SOURCES];
 const DOCUMENT_PARAMS = DOCUMENT_SOURCES.map(() => '?').join(', ');
 
+// Only repair includes partial first passes. Probe chunks by item and model
+// only when the coverage row is absent. Never load text or embeddings here.
+const REPAIR_ITEMS = `FROM ${DB_NAME}.items i WHERE i.library_key != 'orphan' AND (
+  EXISTS (SELECT 1 FROM ${DB_NAME}.item_models im WHERE im.item_pk = i.item_pk AND im.model_id = ?)
+  OR EXISTS (SELECT 1 FROM ${DB_NAME}.chunks c WHERE c.item_pk = i.item_pk AND c.model_id = ?)
+)`;
+
 // Both write paths use the same column order and SQLite parameter budget.
 const CHUNK_COLUMNS = [
   'item_pk', 'chunk_index', 'model_id', 'chunk_text', 'text_source', 'embedding',
@@ -996,9 +1003,8 @@ export class VectorStoreSQLite {
 
   /**
    * What the store holds for one item under one model: the hash it was
-   * indexed at and its chunks counted by text_source. Null when the item has
-   * no item_models row for the model. Backs the repair pass, which compares
-   * this against a fresh extraction.
+   * indexed at and its chunks counted by text_source. A partial write has
+   * chunks without a coverage row. A model with neither has no profile.
    */
   async getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<StoredItemProfile | null> {
     await this.ensureInit();
@@ -1008,17 +1014,20 @@ export class VectorStoreSQLite {
     let chunkCount = 0;
     let nullNoteKeyCount = 0;
     let pdfKey: string | undefined;
+    let partial = false;
     await this.readRows(
       `SELECT im.content_hash, c.text_source, COUNT(c.chunk_index),
               SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END),
               MAX(CASE WHEN c.page_number > 0 THEN c.attachment_key END)
        FROM ${DB_NAME}.items i
-       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
-       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+       LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk AND c.model_id = ?
        WHERE i.library_key = ? AND i.item_key = ?
+         AND (im.item_pk IS NOT NULL OR c.item_pk IS NOT NULL)
        GROUP BY im.content_hash, c.text_source`,
-      [modelId, libraryKey, itemKey], column => {
+      [modelId, modelId, libraryKey, itemKey], column => {
         found = true;
+        partial = column(0) == null;
         contentHash = column(0) || null;
         if (column(1) === null) return;
         const count = Number(column(2));
@@ -1027,12 +1036,17 @@ export class VectorStoreSQLite {
         nullNoteKeyCount += Number(column(3));
         if (DOCUMENT_TEXT_SOURCES.has(column(1)) && column(4)) pdfKey = column(4);
       });
-    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount, pdfKey } : null;
+    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount, pdfKey, partial } : null;
   }
 
-  /** Every item with an item_models row for the model, in insertion order. */
-  async listIndexedIdentities(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>> {
-    return this.identitiesByCoverage(modelId, true);
+  /** Completed items by default, plus pending first passes for repair. */
+  async listIndexedIdentities(modelId: string, includePartial = false): Promise<Array<{ libraryKey: string; itemKey: string }>> {
+    if (!includePartial) return this.identitiesByCoverage(modelId, true);
+    await this.ensureInit();
+    const rows: Array<{ libraryKey: string; itemKey: string }> = [];
+    await this.readRows(`SELECT i.library_key, i.item_key ${REPAIR_ITEMS} ORDER BY i.item_pk`,
+      [modelId, modelId], col => rows.push({ libraryKey: col(0), itemKey: col(1) }));
+    return rows;
   }
 
   private async identitiesByCoverage(modelId: string, covered: boolean) {
@@ -1065,9 +1079,12 @@ export class VectorStoreSQLite {
     return Number(n) || 0;
   }
 
-  /** How many items have an item_models row for the model. */
-  async countIndexedItems(modelId: string): Promise<number> {
+  /** Count the same identities that the corresponding listing will return. */
+  async countIndexedItems(modelId: string, includePartial = false): Promise<number> {
     await this.ensureInit();
+    if (includePartial) {
+      return Number(await Zotero.DB.valueQueryAsync(`SELECT COUNT(*) ${REPAIR_ITEMS}`, [modelId, modelId]));
+    }
     const n = await Zotero.DB.valueQueryAsync(
       `SELECT COUNT(*) FROM ${DB_NAME}.item_models im JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
         WHERE im.model_id = ? AND i.library_key != 'orphan'`,
