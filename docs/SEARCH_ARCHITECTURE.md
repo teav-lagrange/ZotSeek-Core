@@ -131,10 +131,17 @@ progress messages. `src/core/indexing-resume.ts` validates the saved scope and
 resolves it against the current library before prompting. Resumed rebuilds
 select missing items without clearing the index again. A notes backfill uses
 the original library IDs. Repair markers apply only to the active model.
+When Zotero grants a quit, Core stops the writer before progress windows
+unload. Explicit cancellation clears the matching marker. During a restart,
+the new bootstrap waits for the old store to finish closing, even if the
+disable callback timed out.
 
 `src/core/index-cleanup-observer.ts` captures the identity of a deleted or
 trashed item before the host can forget it. The engine drains deferred
 deletions before replaying automatic changes, including when a writer fails.
+A trash notification deletes passages only if the stable identity is still
+in Zotero's deleted items table inside the cleanup transaction. Permanent
+deletions use the captured identity without that check.
 Leaving a group invalidates local IDs and preserves its embeddings. An
 explicit orphan purge removes chunks, model coverage and item rows in one
 transaction for the reserved `orphan` library key.
@@ -142,8 +149,12 @@ transaction for the reserved `orphan` library key.
 Normal indexing and searches share the existing embedding pipeline and
 SQLite store. Maintenance operations, including switching models and
 compacting the database, wait for active queries to finish before admitting
-new ones. A rebuild requires two confirmations. The second names the scope
-to repopulate. The writer selects eligible items and prepares the active
+new ones. Stores on the same connection share attachment checks and wait
+for file replacement to finish before starting a new read. After a failed
+move, compaction reopens the original file.
+
+A rebuild requires two confirmations. The second names the scope to
+repopulate. The writer selects eligible items and prepares the active
 model before clearing the index. The clear removes all libraries, all models
 and the last writing mode and duration in one transaction. Schema and migration
 metadata survive. Subsequent batches cover only the confirmed scope and active

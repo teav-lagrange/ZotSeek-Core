@@ -2,6 +2,26 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-7] - 2026-12-30
+
+Alpha-7 keeps readable passages searchable during an incomplete first index. It also protects the index during maintenance, plugin restarts and restores from Trash. Upgrading from alpha-6 keeps the v33 index.
+
+### Indexing and recovery
+
+- If a PDF page fails on the first pass, the summary and readable pages remain searchable with their original page links. When the file and its cache are missing, the summary alone can be searched. Filling gaps for a model in abstract mode keeps these passages and leaves the PDF pending. Restore access and run a full-text Update or repair to finish indexing without editing the paper (#205, #186).
+- A paper restored before deferred cleanup starts its transaction keeps its passages, even with automatic indexing off (#197).
+- Quitting Zotero during a library or collection job of at least 25 items preserves the offer to resume. Completed batches stay saved. Cancel or close the progress window to stop the job explicitly (#191).
+
+### Maintenance and restart
+
+- Status and statistics reads wait for file replacement during compaction. Concurrent readers share a single reconnection to the index (#195, #196).
+- After a rapid disable and re-enable, Core waits for the previous instance to release the index before registering the new one (#190).
+
+### Known limits
+
+- Older summary-only entries already marked complete cannot reliably be distinguished from intentional abstract-only indexing. This update leaves those entries as they are.
+- A web snapshot that first indexed as empty may still require an edit to the parent item after its text becomes available (#208).
+
 ## [2.1.0-alpha-6] - 2026-12-30
 
 Alpha-6 protects indexed passages during updates, retries searches that overlap index changes and stops pending work when the plugin is disabled. Upgrading from alpha-5 keeps the v33 index. If a previous update lost text, restore access to the source document and run Update again.

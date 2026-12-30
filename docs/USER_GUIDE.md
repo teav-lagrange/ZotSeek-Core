@@ -103,17 +103,17 @@ The server receives the text to embed, including queries and passages. Saved key
 
 | Goal | Action |
 | --- | --- |
-| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. Unchanged inputs skip PDF extraction. |
+| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. Complete, unchanged items skip PDF extraction. |
 | Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. This checks the active model’s entire index, skipping excluded items and using each paper’s previous mode and note coverage. It can take time to reread the files. |
 | Apply a new indexing mode throughout the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
 
-If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. A blank page read successfully does not prompt a retry.
+If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, choose full-text indexing and run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. If the first pass saved no passages at all, use **Update Index**. Repair checks only items already in the index. A blank page read successfully does not prompt a retry.
 
 Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
 
 If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
 
-During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. After an interruption, ZotSeek can offer to resume a large job in its original scope. Resuming a rebuild does not clear the index again.
+During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. If you quit Zotero or disable Core during a scoped job of at least 25 items, ZotSeek can offer to resume that job at the next startup. Clicking **Cancel** or closing the progress window yourself dismisses the offer for that job. Resuming a rebuild does not clear the index again.
 
 > [!WARNING]
 > **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
