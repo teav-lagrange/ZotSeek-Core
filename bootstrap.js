@@ -143,7 +143,14 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   try {
     if (stopping) {
       pendingShutdown = stopping.hooks.onShutdown();
-      if (Zotero.ZotSeek === stopping) shareShutdown(pendingShutdown);
+      if (Zotero.ZotSeek === stopping) {
+        shareShutdown(pendingShutdown);
+        // Zotero 11's onDisabled removes this ID's Fluent resources after
+        // shutdown returns. Waiting for SQLite here can remove the next
+        // enable's translations. onShutdown has already sealed the writer
+        // and removed the UI. Restart and uninstall still await the index.
+        if (reason === ADDON_DISABLE) return;
+      }
       await pendingShutdown;
     }
   } finally {
@@ -177,7 +184,8 @@ async function uninstall(data, reason) {
   // Clear credentials and history even if the data directory is unavailable.
   clearZotSeekPreferences();
   try {
-    // A slow transaction may outlive the bounded disable callback.
+    // A disable can still be draining when an upgrade creates a new scope.
+    await Zotero.zotseekIndexGeneration?.pluginClosed;
     const result = await pendingShutdown;
     await result?.indexClosed;
     // The build includes the same ownership checks used when opening the index.

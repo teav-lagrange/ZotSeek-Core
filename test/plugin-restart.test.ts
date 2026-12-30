@@ -5,6 +5,44 @@ import assert from 'node:assert/strict';
 
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+for (const enableFirst of [false, true]) {
+  test('Zotero keeps the new Fluent resources when enable begins ' +
+      (enableFirst ? 'before' : 'after') + ' the disable callback', async t => {
+    const { z } = fixture(t);
+    z.getMainWindow = () => null;
+    const gate = barrier();
+    const locales = new Map([['test', 'old'], ['other', 'unrelated']]);
+    const starts: (string | undefined)[] = [];
+    const host = bootstrapScope(z, () => ({
+      setInfo() {},
+      hooks: {
+        onStartup() { starts.push(locales.get('test')); },
+        async onShutdown() { await gate.wait(); },
+      },
+    }));
+    await host.start(1);
+    // Zotero 11 plugins.js unregisters locales by ID after shutdown returns.
+    // onEnabling reads the FTL files asynchronously before calling startup.
+    async function enable() {
+      await turn();
+      locales.set('test', 'new');
+      await host.start(3);
+    }
+    const early = enableFirst && enable();
+    const stopped = host.stop().then(() => { locales.delete('test'); });
+    const started = early || enable();
+    await gate.entered;
+    await turn();
+    assert.deepEqual(starts, ['old']);
+    gate.release();
+    await Promise.all([stopped, started]);
+    assert.deepEqual(starts, ['old', 'new']);
+    assert.equal(locales.get('test'), 'new');
+    assert.equal(locales.get('other'), 'unrelated');
+    await host.stop();
+  });
+}
+
 for (const upgrade of [false, true]) {
   for (const overlap of [false, true]) {
     const action = upgrade ? 'upgrade' : 're-enable';
