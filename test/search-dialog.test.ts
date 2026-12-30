@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { version } from '../manifest.json';
 import { buildSync } from 'esbuild';
-import type { QueryOptions } from '../src/core/search-service';
+import type { QueryOptions, SearchAPI } from '../src/core/search-service';
 
-// Exercise the two actual bundles with a private host, clock and table.
+// Exercise the actual bundles with a private host, clock and table.
 // Holding responses lets each test choose the order without sleeping.
 function bundle(entry: string) {
   return buildSync({
@@ -15,7 +15,9 @@ function bundle(entry: string) {
 }
 const dialog = bundle('search-dialog-vtable');
 const opener = bundle('search-dialog-with-vtable');
+const similar = bundle('similar-documents-dialog');
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+const busy = () => Object.assign(new Error('index busy'), { name: 'SearchBusyError' });
 
 class Control extends EventTarget {
   value = '';
@@ -23,7 +25,10 @@ class Control extends EventTarget {
   disabled = false;
   style = {display: ''};
   focus() {}
-  setAttribute() {}
+  setAttribute(key: string, value: string) {
+    if (key === 'value') this.value = value;
+  }
+  removeAttribute() {}
   send(type: string, key?: string) {
     this.dispatchEvent(Object.assign(new Event(type), {key}));
   }
@@ -47,7 +52,9 @@ function fixture() {
     },
     clearTimeout(id: number) { timers.delete(id); },
   });
-  const calls: {queries: string[]; options: QueryOptions; finish(title?: string): void; fail(): void}[] = [];
+  const calls: {queries: string[]; options: QueryOptions; finish(title?: string): void; fail(error?: Error): void}[] = [];
+  type SimilarOptions = NonNullable<Parameters<SearchAPI['findSimilar']>[1]>;
+  const similarCalls: {itemId: number; options: SimilarOptions; finish(title?: string): void; fail(error: Error): void}[] = [];
   const prefs = new Map<string, unknown>();
   const api = {
     searchRevision: () => prefs.get('revision') ?? 'current',
@@ -58,7 +65,14 @@ function fixture() {
           const rows = title ? [{itemId: 1, title, source: 'semantic'}] : [];
           resolve({raw: rows, results: rows});
         },
-        fail() { reject(new Error('offline')); },
+        fail(error = new Error('offline')) { reject(error); },
+      });
+    }),
+    searchPreferences: () => ({ topK: 12, minSimilarity: 0.4 }),
+    findSimilar: (itemId: number, options: SimilarOptions) => new Promise((resolve, reject) => {
+      similarCalls.push({
+        itemId, options, fail: reject,
+        finish(title) { resolve(title ? [{itemId: 8, title}] : []); },
       });
     }),
   };
@@ -69,7 +83,8 @@ function fixture() {
     async init() {}
     async render() {}
     async clear() { visible = ''; }
-    async setResults() { await this.clear(); }
+    async setResults(rows: {title: string}[]) { await this.setHybridResults(rows); }
+    selectIndex() {}
     async setHybridResults(rows: {title: string}[]) {
       visible = rows[0]?.title || '';
       if (visible) rendered.push(visible);
@@ -80,6 +95,7 @@ function fixture() {
     destroy() {}
   }
   const scope = {
+    AbortController,
     window: win, document: win.document, Components: {utils: {isDeadWrapper: () => false}},
     Zotero: {
       ZotSeek: {api},
@@ -105,17 +121,99 @@ function fixture() {
     await flush();
   };
   return {
-    calls, rendered, element, input, timers, fire, win, owner, view,
+    calls, similarCalls, rendered, element, input, timers, fire, win, owner, view,
     init: async () => { await view.init(win); await flush(); },
+    startSimilar() {
+      win.arguments = [{sourceItemId: 7, sourceTitle: 'Example article'}];
+      return load(similar).similarDocumentsDialog.init(win);
+    },
+    unload() { win.dispatchEvent(new Event('unload')); },
     type(value: string, n = 1) { input(n).value = value; input(n).send('input'); },
     enter(n = 1) { input(n).send('keypress', 'Enter'); },
     gate(promise: Promise<void>) { renderGate = promise; },
     revise() { prefs.set('revision', 'updated'); },
     visible: () => visible,
     status: () => element('zotseek-status-text').textContent,
+    similarStatus: () => element('similar-documents-status-text').value,
     history: () => JSON.parse(String(prefs.get('zotseek.searchHistory') || '[]')),
   };
 }
+
+test('a replacement cancels the retry before debounce and only the active search can report a busy index', async () => {
+  const d = fixture();
+  await d.init();
+  d.type('Alpha'); await d.fire();
+  const first = d.calls[0];
+  first.options.onRetry!();
+  assert.equal(d.status(), 'zotseek-search-retrying');
+  d.enter();
+  assert.equal(first.options.signal?.aborted, false, 'identical request is still running');
+  d.type('Beta');
+  assert.equal(first.options.signal?.aborted, true);
+  first.options.onRetry!();
+  first.fail(busy());
+  await flush();
+  assert.equal(d.status(), 'zotseek-search-searchingMoment');
+  await d.fire();
+  const second = d.calls[1];
+  assert.equal(second.options.signal?.aborted, false);
+  second.options.onRetry!();
+  assert.equal(d.status(), 'zotseek-search-retrying');
+  second.fail(busy());
+  await flush();
+  second.options.onRetry!();
+  assert.equal(d.status(), 'zotseek-search-indexBusy');
+  assert.equal(d.element('zotseek-btn').disabled, false);
+  assert.deepEqual(d.history(), []);
+  d.enter();
+  d.calls[2].finish('Recovered');
+  await flush();
+  assert.deepEqual(d.rendered, ['Recovered']);
+});
+
+test('unloading the search window aborts an active request and suppresses late feedback', async () => {
+  const d = fixture();
+  await d.init();
+  d.type('Alpha'); await d.fire();
+  const before = d.status();
+  d.unload();
+  const call = d.calls[0];
+  assert.equal(call.options.signal?.aborted, true);
+  call.options.onRetry!();
+  call.fail(busy());
+  await flush();
+  assert.equal(d.status(), before);
+});
+
+test('Find Similar reports retries, distinguishes a busy index from no matches and cancels on unload', async () => {
+  for (const outcome of ['unload', 'busy', 'empty', 'found'] as const) {
+    const d = fixture();
+    const done = d.startSimilar();
+    await flush();
+    const call = d.similarCalls[0];
+    assert.equal(call.itemId, 7);
+    assert.equal(call.options.topK, 12);
+    assert.equal(call.options.minSimilarity, 0.4);
+    assert.equal(call.options.signal?.aborted, false);
+    const before = d.similarStatus();
+    if (outcome === 'unload') {
+      d.unload();
+      assert.equal(call.options.signal?.aborted, true);
+    }
+    call.options.onRetry!();
+    assert.equal(d.similarStatus(), outcome === 'unload' ? before : 'zotseek-search-retrying');
+    if (outcome === 'empty') call.finish();
+    else if (outcome === 'busy') call.fail(busy());
+    else call.finish('Related article');
+    await done;
+    call.options.onRetry!();
+    assert.equal(d.similarStatus(), {
+      unload: before, busy: 'zotseek-search-indexBusy',
+      empty: 'zotseek-similar-noResults', found: 'zotseek-similar-found',
+    }[outcome]);
+    assert.deepEqual(d.rendered, outcome === 'found' ? ['Related article'] : []);
+  }
+});
 
 test('only the last ready query runs after a slow search, including during debounce', async () => {
   const d = fixture();

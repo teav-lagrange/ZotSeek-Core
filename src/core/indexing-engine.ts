@@ -5,7 +5,7 @@ import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
-import { filterReindexTargets, selectManualChanges, type ManualUpdates } from './indexing-targets';
+import { filterReindexTargets, indexedPdfSources, warnFailedPdf, selectManualChanges, type ManualUpdates } from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
@@ -38,18 +38,36 @@ export const RESUME_THRESHOLD = 25;
  */
 export class IndexingEngine {
   constructor(
-    private readonly pipeline: BatchPipeline & Pick<typeof embeddingPipeline, 'setModel'> = embeddingPipeline,
+    private readonly pipeline: BatchPipeline & Pick<typeof embeddingPipeline, 'setModel'> &
+      Partial<Pick<typeof embeddingPipeline, 'shutdown'>> = embeddingPipeline,
     private readonly extractor: Pick<typeof textExtractor, 'extractChunksFromItems'> = textExtractor,
   ) {}
 
   private active = false;
+  private closed = false;
   private pending = new Set<number>();
   private cleanups: Array<() => Promise<void>> = [];
   private automatic?: (items: any[]) => Promise<void>;
 
   get busy(): boolean { return this.active; }
+  get stopped(): boolean { return this.closed; }
+
+  /** Seal the writer before interrupting inference. The store drains transactions separately. */
+  shutdown(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.pending.clear();
+    this.automatic = undefined;
+    this.cleanups.length = 0;
+    this.pipeline.shutdown?.();
+  }
+
+  checkRunning(): void {
+    if (this.closed) throw new Error('Indexing interrupted by plugin shutdown');
+  }
 
   async run<T>(task: () => Promise<T>): Promise<T> {
+    this.checkRunning();
     if (this.active) throw new Error('Indexing already in progress');
     this.active = true;
     try {
@@ -62,6 +80,7 @@ export class IndexingEngine {
           const batch = this.cleanups.splice(0);
           await withSearchPaused(async () => {
             for (const cleanup of batch) {
+              if (this.closed) break;
               try { await cleanup(); }
               catch (error) { nativeLog.debug('Deferred cleanup failed: ' + error); }
             }
@@ -75,7 +94,7 @@ export class IndexingEngine {
   }
 
   async auto(items: any[], task: (items: any[]) => Promise<void>): Promise<void> {
-    if (!items.length) return;
+    if (this.closed || !items.length) return;
     if (!this.active) return this.run(() => task(items));
     this.automatic = task;
     for (const item of items) if (item?.id != null) this.pending.add(item.id);
@@ -88,6 +107,7 @@ export class IndexingEngine {
     this.pending.clear();
     this.automatic = undefined;
     setTimeout(async () => {
+      if (this.closed) return;
       try {
         const items: any[] = await Zotero.Items.getAsync(ids);
         await this.auto(items.filter(i => i && !i.deleted && !i.isNote() && !i.isAttachment()), task);
@@ -101,11 +121,15 @@ export class IndexingEngine {
    * the initialized model with searches and never resets the worker.
    */
   maintain<T>(task: () => Promise<T>): Promise<T> {
-    return this.run(() => withSearchPaused(task));
+    return this.run(() => withSearchPaused(() => {
+      this.checkRunning();
+      return task();
+    }));
   }
 
   /** A notifier must be able to return while its enclosing writer is active. */
   async cleanup(task: () => Promise<void>): Promise<void> {
+    if (this.closed) return;
     if (this.active) this.cleanups.push(task);
     else await this.maintain(task);
   }
@@ -145,12 +169,15 @@ export class IndexingEngine {
   }
 
   async prepareBulk(store: IVectorStore, modelId: string, checkpoint: () => Promise<void>, rebuild: boolean) {
+    this.checkRunning();
     if (!this.active) throw new Error('Bulk indexing requires an active writer');
     await this.pipeline.init();
+    this.checkRunning();
     await checkpoint();
     if (!rebuild) return;
     await withSearchPaused(async () => {
       await checkpoint();
+      this.checkRunning();
       if (modelId !== getActiveModelId() || modelId !== this.pipeline.getModelId()) {
         throw new Error('Active model changed before rebuilding');
       }
@@ -159,7 +186,9 @@ export class IndexingEngine {
   }
 
   async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model', checkpoint?: () => Promise<void>) {
+    this.checkRunning();
     await waitForLibraryItems(items.map(item => item?.libraryID));
+    this.checkRunning();
     const targets: any[] = [];
     const identities: Array<{ libraryKey: string; itemKey: string }> = [];
     const seen = new Set<number>();
@@ -200,13 +229,16 @@ export class IndexingEngine {
     options: IndexingOptions, invalidate: (ids: number[]) => void,
     pipeline: BatchPipeline = this.pipeline,
   ) {
+    this.checkRunning();
     if (!this.active) throw new Error('Indexing requires an active writer');
     const checkpoint = async () => {
+      this.checkRunning();
       await options.checkpoint?.();
+      this.checkRunning();
       if (modelId !== getActiveModelId()) throw new Error('Active model changed during indexing');
     };
     const stats = {
-      recorded: 0, chunks: 0, failed: 0, skipped: 0, unchanged: 0, retainedPdfs: 0, reused: 0,
+      recorded: 0, chunks: 0, failed: 0, skipped: 0, unchanged: 0, retainedPdfs: 0, retainedSnapshots: 0, reused: 0,
       truncated: [] as string[], failedTitles: [] as string[],
     };
     const total = Math.ceil(items.length / CHECKPOINT_SIZE);
@@ -218,19 +250,51 @@ export class IndexingEngine {
       const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       options.onStart?.(batch);
       const failuresBefore = stats.failedTitles.length;
+      const sources = options.kind !== 'repair' && options.mode === 'full'
+        ? await indexedPdfSources(store, batch.items, options.updates) : undefined;
+      this.checkRunning();
       const raw = options.kind === 'repair' ? await options.extract(batch)
         : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
+          this.checkRunning();
           if (progress.status === 'error') stats.failedTitles.push(progress.currentTitle);
           options.onExtract?.(batch, progress);
-        });
+        }, sources);
+      this.checkRunning();
       // Failed extractions have a separate warning. Only count empty input here.
       stats.skipped += batch.items.length - raw.length - (stats.failedTitles.length - failuresBefore);
-      let extracted = raw;
+      // Reject incomplete page reads before comparing hashes or writing a
+      // coverage marker. A first pass has no prior passages to report as kept.
+      const readable: ExtractedChunks[] = [];
+      for (const row of raw) {
+        if (row.unavailablePdfKey) {
+          warnFailedPdf(row, logger);
+          stats.retainedPdfs++;
+          continue;
+        }
+        if (row.pendingReplacement) {
+          stats.failedTitles.push(row.title);
+          logger.warn(`Item ${row.itemId}: previous PDF removed. Retry when the replacement PDF is available.`);
+        } else if (row.failedPages?.length) {
+          const identity = identityFromItem(Zotero.Items.get(row.itemId));
+          const stored = identity && await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
+          // Keep the existing first-pass fallback policy for cached text.
+          // It must never displace a document after a page read error.
+          if (stored || !row.pageFallback) {
+            warnFailedPdf(row, logger);
+            if (stored) stats.retainedPdfs++;
+            else stats.failedTitles.push(row.title);
+            continue;
+          }
+        }
+        readable.push(row);
+      }
+      let extracted = readable;
       if (overwrite) {
-        const filtered = await filterReindexTargets(store, raw, options.mode, logger, options.updates);
+        const filtered = await filterReindexTargets(store, readable, options.mode, logger, options.updates);
         extracted = filtered.targets;
         stats.unchanged += filtered.unchanged;
         stats.retainedPdfs += filtered.retainedPdfs;
+        stats.retainedSnapshots += filtered.retainedSnapshots;
       }
       await checkpoint();
       if (!extracted.length) continue;
@@ -243,11 +307,11 @@ export class IndexingEngine {
       }
       const { write, embedded } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {
         knownUnindexed,
-        preserveDocument: overwrite && options.mode === 'abstract',
         checkpoint,
         progress: (processed, n) => options.onProgress?.(batch, processed, n),
         saving: result => options.onSaving?.(batch, result),
       }, pipeline);
+      this.checkRunning();
       invalidate(extracted.map(e => e.itemId));
       stats.recorded += write.recordedItemIds.length;
       stats.chunks += write.embeddings.length;

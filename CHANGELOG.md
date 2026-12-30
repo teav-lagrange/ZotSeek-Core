@@ -2,6 +2,26 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-6] - 2026-12-30
+
+Alpha-6 protects indexed passages during updates, retries searches that overlap index changes and stops pending work when the plugin is disabled. Upgrading from alpha-5 keeps the v33 index. If a previous update lost text, restore access to the source document and run Update again.
+
+### Search
+
+- Search and Find Similar retry automatically when indexing changes the passages being scored. Both dialogs report retries and cancel superseded requests. If the index stays busy, ZotSeek asks you to try again (#193).
+
+### Plugin shutdown
+
+- Disabling ZotSeek during startup now prevents late registration of menus, observers and local HTTP endpoints (#192).
+- Disabling ZotSeek stops indexing and keeps committed batches. Uninstalling removes the owned index without a pending embedding recreating it (#189).
+
+### Indexing
+
+- Updating summaries and notes keeps usable PDF passages even after an incomplete first pass. A full-text retry can finish the index (#188).
+- When a web snapshot is unavailable, its previous text stays searchable while title and note edits take effect. Run Update again after restoring access (#182).
+- If only some PDF pages can be read, Update, automatic indexing and repair keep the previous entry and log the failed page numbers (#183).
+- Full-text updates and repairs keep using the indexed PDF when attachments change order. If the file or its page information is unavailable, the original passages and page links stay searchable. Removing the PDF lets another attachment supply the text (#185, #184).
+
 ## [2.1.0-alpha-5] - 2026-12-30
 
 Alpha-5 updates the documentation. Plugin behavior, the local API and the v33 index format are unchanged from alpha-4. No reindexing is needed when upgrading from alpha-4.

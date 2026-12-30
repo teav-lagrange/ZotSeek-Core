@@ -69,10 +69,11 @@ async function usingFile(path: string, schema: 'zs_source' | 'zs_copy' | 'zs_rem
 
 /** VACUUM INTO takes a consistent snapshot including committed WAL pages.
  * Never publish a partial copy, overwrite another writer or stamp the source. */
-export async function importIfNeeded(destination: string): Promise<void> {
+export async function importIfNeeded(destination: string, requireRunning: () => void): Promise<void> {
   if (await IOUtils.exists(destination)) return;
   const legacy = PathUtils.join(Zotero.DataDirectory.dir, 'zotseek.sqlite');
   if (!await IOUtils.exists(legacy)) return;
+  requireRunning();
   const db = Zotero.DB;
   const temp = destination + '.' + Zotero.Utilities.randomString(16) + '.import';
   try {
@@ -92,6 +93,8 @@ export async function importIfNeeded(destination: string): Promise<void> {
         throw new Error('Imported index failed the SQLite integrity check');
       }
     });
+    // Shutdown may have started while SQLite was preparing the private copy.
+    requireRunning();
     await IOUtils.move(temp, destination, { noOverwrite: true });
   } finally {
     await IOUtils.remove(temp, { ignoreAbsent: true });

@@ -70,7 +70,32 @@ export function embeddingTimeoutMs(count: number): number {
 }
 
 export class ServerEmbeddingClient {
+  private stopped?: Error;
+  private pending = new Set<(error: Error) => void>();
+
   constructor(private cfg: ServerClientConfig, private send: typeof fetch = (url, init) => fetch(url, init)) {}
+
+  /** Stop this client's requests and retry delays, including a model probe. */
+  shutdown(error = new Error('Embedding client shut down')): void {
+    if (this.stopped) return;
+    this.stopped = error;
+    for (const cancel of this.pending) cancel(error);
+    this.pending.clear();
+  }
+
+  private waitBeforeRetry(ms: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const cancel = (error: Error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      const timer = setTimeout(() => {
+        this.pending.delete(cancel);
+        resolve();
+      }, ms);
+      this.pending.add(cancel);
+    });
+  }
 
   private headers(): Record<string, string> {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -80,16 +105,21 @@ export class ServerEmbeddingClient {
 
   /** One HTTP round-trip. Throws Error with .status for HTTP errors. */
   private async request(path: string, init: { method: string; body?: string }, timeoutMs = REQUEST_TIMEOUT_MS): Promise<any> {
+    if (this.stopped) throw this.stopped;
     // Loopback validation at request time: the privacy gate, no override.
     const url = assertLoopbackUrl(new URL(path, this.cfg.baseUrl).href);
     const AC = getAbortControllerCtor();
     const ctrl = AC ? new AC() : null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancel!: (error: Error) => void;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new ServerTimeoutError(timeoutMs));
-        ctrl?.abort();
-      }, timeoutMs);
+      cancel = error => {
+        clearTimeout(timer);
+        reject(error);
+        try { ctrl?.abort(); } catch { /* the window that supplied the controller may be gone */ }
+      };
+      this.pending.add(cancel);
+      timer = setTimeout(() => cancel(new ServerTimeoutError(timeoutMs)), timeoutMs);
     });
     try {
       const read = async () => {
@@ -107,6 +137,7 @@ export class ServerEmbeddingClient {
       return await Promise.race([read(), deadline]);
     } finally {
       clearTimeout(timer);
+      this.pending.delete(cancel);
     }
   }
 
@@ -130,9 +161,10 @@ export class ServerEmbeddingClient {
   async embed(texts: string[], retries = 3): Promise<number[][]> {
     let lastErr: any;
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (this.stopped) throw this.stopped;
       if (attempt > 0) {
         const delay = RETRY_DELAYS_MS[Math.min(attempt - 1, RETRY_DELAYS_MS.length - 1)];
-        await new Promise(r => setTimeout(r, delay));
+        await this.waitBeforeRetry(delay);
       }
       try {
         const json = await this.request('/v1/embeddings', {
@@ -148,6 +180,7 @@ export class ServerEmbeddingClient {
         data.sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0));
         return data.map((d: any) => d.embedding as number[]);
       } catch (e: any) {
+        if (this.stopped) throw this.stopped;
         // Loopback-validation errors must propagate untouched (never
         // retried, never wrapped as "unavailable"): validation errors carry
         // code LOOPBACK_REJECTED (see loopback-url.ts).

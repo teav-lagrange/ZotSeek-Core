@@ -6,6 +6,15 @@ import { getString } from '../utils/locale';
 import { getZotero } from '../utils/zotero-helper';
 import { extractionWarnings, type IndexingContext, type IndexingResult } from './indexing-context';
 
+// The single writer owns at most one active native progress window.
+let activeWindow: { close(): void } | undefined;
+
+export function closeAutoIndexProgress(): void {
+  const win = activeWindow;
+  activeWindow = undefined;
+  win?.close();
+}
+
 function showProgress(Z: any, items: any[]) {
   const progressWin = new (Z.ProgressWindow as any)({ closeOnClick: true });
   progressWin.changeHeadline(getString('indexing-progressTitle'));
@@ -60,7 +69,9 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
   const modelId = getActiveModelId();
   ctx.logger.info(`Auto-indexing ${items.length} items...`);
   await waitForLibraryItems(items.map(item => item?.libraryID));
+  if (indexingEngine.stopped) return;
   const { progressWin, itemRow } = showProgress(Z, items);
+  activeWindow = progressWin;
   try {
     const store = await ctx.ready();
     const indexingMode = getIndexingMode(Z);
@@ -83,12 +94,15 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
       onProgress: (_, current, total) => itemRow.setText(getString('indexing-embedding', { current, total })),
       onSaving: () => itemRow.setText(getString('indexing-saving')),
     }, ctx.invalidate);
-    showResult(progressWin, itemRow, stats, filteredItems.length);
+    if (!indexingEngine.stopped) showResult(progressWin, itemRow, stats, filteredItems.length);
   } catch (error: any) {
+    if (indexingEngine.stopped) return;
     ctx.logger.error(`Auto-indexing failed: ${error?.message || error}`);
     const errMsg = error?.message || 'Unknown error';
     itemRow.setError();
     itemRow.setText(`✗ Error: ${errMsg}`);
     progressWin.startCloseTimer(4000);
+  } finally {
+    if (activeWindow === progressWin) activeWindow = undefined;
   }
 }

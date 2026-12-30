@@ -75,6 +75,7 @@ export function planBatchWrites(input: {
 
 /** What the store holds for one item under one model. */
 export interface StoredItemProfile {
+  pdfKey?: string;
   contentHash: string | null;
   chunkCount: number;
   /** Chunk count per text_source. */

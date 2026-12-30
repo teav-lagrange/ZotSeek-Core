@@ -924,7 +924,7 @@ per item:
   missing / trashed ─────────────────────────────► skipped, counted
   getItemChunkProfile()  hash, chunk count by text_source, note chunks without note_key
         │
-        ├── full mode, a PDF or snapshot file not on this computer ──► kept as is
+        ├── full mode, required document unavailable ──► kept as is
         │
         ▼
   extract the way it was indexed:
@@ -943,7 +943,7 @@ per item:
         embedChunksWithReuse → buildBatchWrite → putBatch(replaceItems)
 ```
 
-The file check comes before extraction because extraction does not fail on a missing PDF. `getFullTextByPage()` gets nothing from `PDFWorker`, and the fallback `getFullText()` reads `attachment.attachmentText`, which for a PDF returns Zotero's full-text cache whether or not the file exists. The item would be rewritten from that text with estimated page numbers and different chunk boundaries, and recorded as current. A missing snapshot gives no text at all, so the item would drop to its summary chunk and the next repair would infer abstract mode for it. `keepExistingWhenFileMissing()` keeps any Full Document item with a PDF or snapshot attachment whose `fileExists()` is false.
+For a verified PDF, repair checks the source identified by the stored page passages. An offline supplement cannot block repair of a readable article. For full-text items without a verified PDF key, `keepExistingWhenFileMissing()` checks all PDF and snapshot files before extraction. Zotero can return cached text even when the file is absent.
 
 Auto-index batches that arrive while the pass (or any other run) holds the indexer are not dropped: `indexItemsSilent()` adds them to a deferred set, and the `finally` of every run hands them back to auto-indexing once the indexer is free.
 
@@ -1121,18 +1121,34 @@ See [Chunking Strategy](#chunking-strategy) for detailed trade-offs. Summary:
 ### Embedding Cache
 
 The main store owns one cache and one pending load. All interfaces use
-`getAllCached(libraryId, modelId)` with the active model. The no-argument
+`getAllCached(libraryId, modelId, generation)` with the active model. The no-argument
 form is reserved for diagnostics that need every model. An unresolved
 library ID returns no candidates. A cold library request restricts the
 SQL query, while a warm model-wide cache can serve any library by filtering.
 
 Compatible callers share a load. An incompatible request waits, rechecks
 its scope and releases the previous cache before loading another partition.
-There is no timer. Index writes and database reattachment advance a shared
-generation. A load overtaken by a write retries once. A second invalidation
-or a failed read reports an error. The next search can load again. A
-successful empty index can be cached. The search engine also checks the
-generation around excerpt retrieval so stale scores cannot gain new text.
+A successful empty index can be cached. Index writes and database
+reattachment advance a shared generation. Each writer announces its batch
+before entering SQLite. Zotero uses a shared connection, so another reader
+could otherwise see changes before commit. Both commit and rollback
+invalidate the cache before waking readers.
+
+Search checks the generation across inputs, candidate scoring, Similar's
+source and target passages, keyword backfill and excerpt retrieval. A
+conflict discards that attempt. The service waits for any active batch
+outside the maintenance lock, then retries the entire request. It reuses
+only the input vectors for the same model. Other index errors and model
+changes propagate to the caller. Keyword mode skips inference and vector
+loads. Its automatic choice of groups still requires committed coverage.
+
+The first read leaves writers free to proceed. Concurrent retries can defer
+new writes for up to 200 ms in total before SQLite admission. A waiting
+writer gets the next turn. Expiry releases the writer and the generation
+checks still apply. Repeated invalidations trigger a short backoff. The
+two-second recovery budget starts at the first conflict. The dialogs show
+localized feedback and cancel obsolete requests. See the [scheduling
+comparison](SEARCH_WRITE_COMPARISON.md) and [JavaScript options](API.md#search-during-indexing).
 
 `loadForCache()` reads at most 1,024 passages per statement. Its cursor is
 `(item_pk, chunk_index, model_id)`, including when the page ends inside a
@@ -1400,10 +1416,18 @@ A paper may be fully indexed under one model and truncated under another. Read i
 ### PDF Sources
 
 `chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
-Full Document extraction uses the first PDF with readable page text. Empty pages
-keep their place in the numbering. A summary has no page. When page extraction
-fails, the fallback estimates positions from text offsets and the current item’s
-page count, if known. Its passages have no PDF key.
+Initial Full Document extraction uses the first PDF with readable page text.
+Empty pages keep their place in the numbering. A summary has no page. Cached
+text can supply estimated positions on the first pass. These passages have no
+PDF key.
+
+On refresh, the active model's body passages identify the source by attachment
+key and physical page. As long as that child belongs to the paper, only that
+PDF can refresh the text. An unreadable file, missing page count or failed page
+read defers the write. A complete text cache cannot verify page links. Removing
+the source releases the selection, even if another PDF remains attached.
+If that file is offline, the writer drops stale links and leaves the content
+digest pending so a later full Update can retry.
 
 The writer, cache and search results keep each page with its source. A change of
 PDF key or physical page changes the item hash. Unchanged text can reuse its

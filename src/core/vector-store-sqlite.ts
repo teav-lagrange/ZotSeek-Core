@@ -25,7 +25,8 @@ import {
   libraryKeyFromLocalID,
 } from './identity-resolver';
 import { VectorDecoder } from './vector-decoder';
-import { EmbeddingCache, CachedEmbedding, IndexGeneration, CacheScope } from './embedding-cache';
+import { EmbeddingCache, CachedEmbedding, CacheScope } from './embedding-cache';
+import { checkGeneration, indexGeneration, withIndexWrite } from './index-revision';
 import { escapeLikePattern } from './keyword-backfill';
 import { DOCUMENT_TEXT_SOURCES, type StoredItemProfile } from './index-integrity';
 import type { TextSourceType } from './text-source-type';
@@ -80,14 +81,6 @@ const CACHE_PAGES_PER_GC = 2;
 declare const Components: any;
 
 /**
- * Keep the write generation on Zotero across plugin reloads. A surviving
- * dialog must be able to detect writes even if the store has been replaced.
- */
-function indexGeneration(): IndexGeneration {
-  return (Zotero.zotseekIndexGeneration ??= { value: 0 });
-}
-
-/**
  * SQLite-based Vector Store
  *
  * Uses a separate database file attached to Zotero's connection.
@@ -98,19 +91,38 @@ export class VectorStoreSQLite {
   private initialized = false;
   /** The init attempt in flight, shared by concurrent callers. */
   private initPromise: Promise<void> | null = null;
+  private shutdownPromise?: Promise<void>;
+  private readonly pending = new Set<Promise<unknown>>();
   private attached = false;
   private onConnectRegistered = false;
+  private readonly generation = indexGeneration();
   private cache = new EmbeddingCache(
     scope => this.loadForCache(scope),
     (rows) => {
       const ids = bulkResolve(rows);
       for (const row of rows) row.itemId = ids.get(`${row.libraryKey}|${row.itemKey}`) ?? -1;
     },
-    indexGeneration(),
+    this.generation,
   );
 
   constructor() {
     this.logger = new Logger('VectorStoreSQLite');
+  }
+
+  private requireRunning(): void {
+    if (this.shutdownPromise) throw new Error('ZotSeek store has shut down');
+  }
+
+  /** Register before entering Zotero, whose callbacks may initiate shutdown.
+   * An admitted write must finish its commit or rollback before DETACH. */
+  private keepAttached<T>(work: () => Promise<T>): Promise<T> {
+    this.requireRunning();
+    const operation = Promise.resolve().then(() => {
+      this.requireRunning();
+      return work();
+    });
+    this.pending.add(operation);
+    return operation.finally(() => this.pending.delete(operation));
   }
 
   /**
@@ -127,13 +139,14 @@ export class VectorStoreSQLite {
    * - Creates tables in the attached database
    */
   async init(): Promise<void> {
+    this.requireRunning();
     if (this.initialized) return;
     // Concurrent callers share one attempt. Startup work and the item column's
     // lazy init can both get here first; two attempts each ran ATTACH, and the
     // second failed with "database zotseek is already in use". A failed
     // attempt is not cached, so a later call retries.
     if (this.initPromise) return this.initPromise;
-    this.initPromise = this.runInit();
+    this.initPromise = this.keepAttached(() => this.runInit());
     try {
       await this.initPromise;
     } finally {
@@ -151,6 +164,7 @@ export class VectorStoreSQLite {
       }
 
       await this.openIndex();
+      this.requireRunning();
 
       this.initialized = true;
       this.logger.info('SQLite store initialized successfully');
@@ -162,6 +176,7 @@ export class VectorStoreSQLite {
       // Get count
       const count = await this.getCount();
       const itemCount = await this.getItemCount();
+      this.requireRunning();
       this.logger.info(`SQLite store has ${count} embedding chunks for ${itemCount} items`);
     } catch (error: any) {
       const errorMsg = error?.message || String(error);
@@ -174,6 +189,7 @@ export class VectorStoreSQLite {
    * Attach the ZotSeek database to Zotero's connection
    */
   protected async attachDatabase(): Promise<void> {
+    this.requireRunning();
     if (this.attached) return;
 
     const dbPath = this.getDbPath();
@@ -182,6 +198,7 @@ export class VectorStoreSQLite {
     try {
       // Check if already attached (e.g., from a previous session that didn't clean up)
       const databases = await Zotero.DB.queryAsync("PRAGMA database_list");
+      this.requireRunning();
       const alreadyAttached = databases?.find((db: any) => db.name === DB_NAME);
 
       if (alreadyAttached) {
@@ -191,10 +208,11 @@ export class VectorStoreSQLite {
         return;
       }
 
-      if (!this.initialized) await importIfNeeded(dbPath);
+      if (!this.initialized) await importIfNeeded(dbPath, () => this.requireRunning());
       else if (!await IOUtils.exists(dbPath)) throw new Error('Core index missing after disconnect');
 
-      // Attach the database
+      // ATTACH would recreate a file removed by uninstall.
+      this.requireRunning();
       await Zotero.DB.queryAsync(`ATTACH DATABASE ? AS ${DB_NAME}`, [dbPath]);
       this.attached = true;
       this.logger.info('Database attached successfully');
@@ -263,7 +281,7 @@ export class VectorStoreSQLite {
   async recoverAttachment(): Promise<void> {
     // A reconnect drops the ATTACH, so the `attached` flag is stale by
     // definition -- but if we never finished init() there is nothing to restore.
-    if (!this.initialized) return;
+    if (!this.isReady()) return;
     try {
       await this.reattachAfterConnectionLoss();
     } catch (e: any) {
@@ -293,11 +311,13 @@ export class VectorStoreSQLite {
 
   /** A recycled connection should see the same, already migrated index. */
   private async reattachAfterConnectionLoss(): Promise<void> {
-    this.logger.warn('zotseek database attachment was lost; re-attaching...');
-    this.attached = false;
-    await this.openIndex(true);
-    this.invalidateCache();
-    this.logger.info('zotseek database re-attached successfully');
+    await this.keepAttached(async () => {
+      this.logger.warn('zotseek database attachment was lost; re-attaching...');
+      this.attached = false;
+      await this.openIndex(true);
+      this.invalidateCache();
+      this.logger.info('zotseek database re-attached successfully');
+    });
   }
 
   private async openIndex(reconnecting = false): Promise<void> {
@@ -700,7 +720,7 @@ export class VectorStoreSQLite {
     }
 
     // Separate statements, no transaction: a failure part-way has still written.
-    try {
+    return this.invalidatingWrite(async () => {
       const itemPk = await this.getOrCreateItemPk({
         libraryKey: embedding.libraryKey,
         itemKey: embedding.itemKey,
@@ -728,9 +748,7 @@ export class VectorStoreSQLite {
       `, chunkParameters(itemPk, embedding, embeddingStr));
 
       this.logger.debug(`Stored chunk for (${embedding.libraryKey}, ${embedding.itemKey}) idx=${chunkIndex}`);
-    } finally {
-      this.invalidateCache();
-    }
+    });
   }
 
   /**
@@ -746,7 +764,7 @@ export class VectorStoreSQLite {
    *   write (a crash, a quit, a dropped ATTACH, a throwing insert) would leave
    *   the item with no chunks at all. `item_models` is deliberately left alone:
    *   the write re-upserts it, so an aborted transaction changes nothing.
-   * @param options.preserveDocument Keep the active model's body passages in
+   * @param options.preserveDocumentFor Keep the selected items' body passages in
    *   place while replacing its summary and notes. Collisions abort the batch.
    * @param options.skipItemModelsFor `${libraryKey}|${itemKey}` keys whose
    *   chunks are written without an item_models upsert (#53): an item indexed
@@ -769,97 +787,101 @@ export class VectorStoreSQLite {
       this.logger.info(`${withLocation}/${embeddings.length} chunks have location data`);
     }
 
-    try {
-      await Zotero.DB.executeTransaction(async () => {
-        // Resolve all unique items to item_pks (insert-or-update)
-        const pkByIdent = new Map<string, number>();
-        const seenModels = new Set<string>();
+    await this.invalidatingTransaction(async () => {
+      // Resolve all unique items to item_pks (insert-or-update)
+      const pkByIdent = new Map<string, number>();
+      const seenModels = new Set<string>();
+      for (const e of embeddings) {
+        if (!e.libraryKey || !e.itemKey) {
+          throw new Error('putBatch: embedding missing libraryKey/itemKey');
+        }
+        const key = `${e.libraryKey}|${e.itemKey}`;
+        // Resolve the identity once, but record coverage for every model
+        // contributing passages to this item in the transaction.
+        const pair = `${key}|${e.modelId}`;
+        if (seenModels.has(pair)) continue;
+        seenModels.add(pair);
+        const pk = pkByIdent.get(key) ?? await this.getOrCreateItemPk({
+          libraryKey: e.libraryKey,
+          itemKey: e.itemKey,
+          title: e.title,
+          abstract: e.abstract,
+          modelId: e.modelId,
+          indexedAt: e.indexedAt,
+          contentHash: e.contentHash,
+          wasTruncated: e.wasTruncated,
+          pagesIndexed: e.pagesIndexed,
+          pagesTotal: e.pagesTotal,
+        });
+        // #53: an item with a failed chunk gets its good chunks but no
+        // item_models row, so it still counts as not indexed and is retried.
+        if (!options?.skipItemModelsFor?.has(key)) {
+          await this.upsertItemModel(pk, {
+            modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,
+            wasTruncated: e.wasTruncated, pagesIndexed: e.pagesIndexed, pagesTotal: e.pagesTotal,
+          });
+        }
+        pkByIdent.set(key, pk);
+      }
+
+      // Delete only the rows being replaced, once per item and model.
+      if (options?.replaceItems) {
+        const replaced = new Set<string>();
         for (const e of embeddings) {
-          if (!e.libraryKey || !e.itemKey) {
-            throw new Error('putBatch: embedding missing libraryKey/itemKey');
-          }
-          const key = `${e.libraryKey}|${e.itemKey}`;
-          // Resolve the identity once, but record coverage for every model
-          // contributing passages to this item in the transaction.
-          const pair = `${key}|${e.modelId}`;
-          if (seenModels.has(pair)) continue;
-          seenModels.add(pair);
-          const pk = pkByIdent.get(key) ?? await this.getOrCreateItemPk({
-            libraryKey: e.libraryKey,
-            itemKey: e.itemKey,
-            title: e.title,
-            abstract: e.abstract,
-            modelId: e.modelId,
-            indexedAt: e.indexedAt,
-            contentHash: e.contentHash,
-            wasTruncated: e.wasTruncated,
-            pagesIndexed: e.pagesIndexed,
-            pagesTotal: e.pagesTotal,
-          });
-          // #53: an item with a failed chunk gets its good chunks but no
-          // item_models row, so it still counts as not indexed and is retried.
-          if (!options?.skipItemModelsFor?.has(key)) {
-            await this.upsertItemModel(pk, {
-              modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,
-              wasTruncated: e.wasTruncated, pagesIndexed: e.pagesIndexed, pagesTotal: e.pagesTotal,
-            });
-          }
-          pkByIdent.set(key, pk);
-        }
-
-        // Delete only the rows being replaced, once per item and model.
-        if (options?.replaceItems) {
-          const replaced = new Set<string>();
-          for (const e of embeddings) {
-            const pk = pkByIdent.get(`${e.libraryKey}|${e.itemKey}`);
-            if (!pk) continue;
-            const replaceKey = `${pk}|${e.modelId}`;
-            if (replaced.has(replaceKey)) continue;
-            replaced.add(replaceKey);
-            const keep = options.preserveDocument;
-            await Zotero.DB.queryAsync(
-              `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
-               ${keep ? `AND text_source NOT IN (${DOCUMENT_PARAMS})` : ''}`,
-              [pk, e.modelId, ...(keep ? DOCUMENT_SOURCES : [])]
-            );
-          }
-        }
-
-        // Keep the entire replacement atomic. Bound each statement to 480
-        // parameters and encode only the batch about to be written.
-        for (let start = 0; start < embeddings.length; start += CHUNK_BATCH_SIZE) {
-          const batch = embeddings.slice(start, start + CHUNK_BATCH_SIZE);
-          const params = batch.flatMap(e => {
-            const key = `${e.libraryKey}|${e.itemKey}`;
-            const itemPk = pkByIdent.get(key);
-            if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`);
-            return chunkParameters(itemPk, e, this.embeddingToBase64(e.embedding));
-          });
-          // On a partial replacement, a collision with a retained passage
-          // must roll back the checkpoint, including the metadata changes.
-          const insert = options?.preserveDocument ? 'INSERT' : 'INSERT OR REPLACE';
+          const pk = pkByIdent.get(`${e.libraryKey}|${e.itemKey}`);
+          if (!pk) continue;
+          const replaceKey = `${pk}|${e.modelId}`;
+          if (replaced.has(replaceKey)) continue;
+          replaced.add(replaceKey);
+          const keep = options.preserveDocumentFor?.has(`${e.libraryKey}|${e.itemKey}`);
           await Zotero.DB.queryAsync(
-            `${insert} INTO ${DB_NAME}.chunks
-             (${CHUNK_COLUMNS.join(', ')}) VALUES ${batch.map(() => CHUNK_VALUES).join(',')}`,
-            params);
+            `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
+             ${keep ? `AND text_source NOT IN (${DOCUMENT_PARAMS})` : ''}`,
+            [pk, e.modelId, ...(keep ? DOCUMENT_SOURCES : [])]
+          );
         }
-      });
-      this.logger.info(`Stored ${embeddings.length} embeddings`);
-    } finally {
-      this.invalidateCache();
-    }
+      }
+
+      // Keep the entire replacement atomic. Bound each statement to 480
+      // parameters and encode only the batch about to be written.
+      for (let start = 0; start < embeddings.length; start += CHUNK_BATCH_SIZE) {
+        const batch = embeddings.slice(start, start + CHUNK_BATCH_SIZE);
+        const params = batch.flatMap(e => {
+          const key = `${e.libraryKey}|${e.itemKey}`;
+          const itemPk = pkByIdent.get(key);
+          if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`);
+          return chunkParameters(itemPk, e, this.embeddingToBase64(e.embedding));
+        });
+        // On a partial replacement, a collision with a retained passage
+        // must roll back the checkpoint, including the metadata changes.
+        const insert = options?.preserveDocumentFor?.size ? 'INSERT' : 'INSERT OR REPLACE';
+        await Zotero.DB.queryAsync(
+          `${insert} INTO ${DB_NAME}.chunks
+           (${CHUNK_COLUMNS.join(', ')}) VALUES ${batch.map(() => CHUNK_VALUES).join(',')}`,
+          params);
+      }
+    });
+    this.logger.info(`Stored ${embeddings.length} embeddings`);
   }
 
-  /**
-   * Zotero's queryAsync does not wait for an open transaction, so a load can read
-   * deletions before they commit. Invalidate even on rollback, or it is kept.
-   */
-  private async invalidatingTransaction(body: () => Promise<void>): Promise<void> {
-    try {
-      await Zotero.DB.executeTransaction(body);
-    } finally {
-      this.invalidateCache();
-    }
+  private invalidatingWrite(write: () => Promise<void>): Promise<void> {
+    return this.keepAttached(() => withIndexWrite(this.generation, async () => {
+      this.requireRunning();
+      try {
+        await write();
+      } finally {
+        // Publish the revision before waking readers, even on rollback.
+        this.invalidateCache();
+      }
+    }));
+  }
+
+  private invalidatingTransaction(body: () => Promise<void>): Promise<void> {
+    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(() => {
+      // Zotero may have queued this transaction behind another writer.
+      this.requireRunning();
+      return body();
+    }));
   }
 
   /**
@@ -985,9 +1007,11 @@ export class VectorStoreSQLite {
     let found = false;
     let chunkCount = 0;
     let nullNoteKeyCount = 0;
+    let pdfKey: string | undefined;
     await this.readRows(
       `SELECT im.content_hash, c.text_source, COUNT(c.chunk_index),
-              SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END)
+              SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END),
+              MAX(CASE WHEN c.page_number > 0 THEN c.attachment_key END)
        FROM ${DB_NAME}.items i
        JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
        LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
@@ -1001,8 +1025,9 @@ export class VectorStoreSQLite {
         sourceCounts[column(1)] = count;
         chunkCount += count;
         nullNoteKeyCount += Number(column(3));
+        if (DOCUMENT_TEXT_SOURCES.has(column(1)) && column(4)) pdfKey = column(4);
       });
-    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount } : null;
+    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount, pdfKey } : null;
   }
 
   /** Every item with an item_models row for the model, in insertion order. */
@@ -1085,13 +1110,16 @@ export class VectorStoreSQLite {
     let status: Omit<StoredDocument, 'passages'> | undefined;
     await this.readRows(
       `SELECT c.chunk_index, c.chunk_text, im.was_truncated, im.pages_indexed, im.pages_total,
-              c.attachment_key, c.page_number
+              c.attachment_key, c.page_number, im.content_hash
        FROM ${DB_NAME}.items i JOIN ${DB_NAME}.chunks c USING(item_pk)
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = c.item_pk AND im.model_id = c.model_id
        WHERE i.library_key = ? AND i.item_key = ? AND c.model_id = ?
          AND c.text_source IN (${DOCUMENT_PARAMS}) ORDER BY c.chunk_index`,
       [libraryKey, itemKey, modelId, ...DOCUMENT_SOURCES], col => {
-        status ??= { wasTruncated: !!col(2), pagesIndexed: Number(col(3)), pagesTotal: Number(col(4)) };
+        status ??= {
+          wasTruncated: !!col(2), pagesIndexed: Number(col(3)), pagesTotal: Number(col(4)),
+          partial: col(7) == null, retrySnapshot: col(7) === '',
+        };
         passages.push({ index: Number(col(0)), text: col(1) ?? '',
           attachmentKey: col(5) || undefined, pageNumber: col(6) ?? undefined });
       });
@@ -1157,7 +1185,9 @@ export class VectorStoreSQLite {
   private async readEmbeddings(
     where: string, params: (number | string)[], firstOnly = false,
   ): Promise<PaperEmbedding[]> {
+    const revision = this.generation.value;
     await this.ensureInit();
+    checkGeneration(this.generation, revision);
     const rows: PaperEmbedding[] = [];
     await this.readRows(
       `SELECT i.item_pk, i.library_key, i.item_key, i.title, i.abstract, i.indexed_at, i.content_hash,
@@ -1205,7 +1235,9 @@ export class VectorStoreSQLite {
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (itemPks.length === 0 || terms.length === 0) return out;
+    const revision = this.generation.value;
     await this.ensureInit();
+    checkGeneration(this.generation, revision);
 
     const pks = Array.from(new Set(itemPks));
     const patterns = terms.map(escapeLikePattern);
@@ -1253,6 +1285,7 @@ export class VectorStoreSQLite {
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (pairs.length === 0) return out;
+    const revision = this.generation.value;
     await this.ensureInit();
     const model = modelId || getActiveModelId();
 
@@ -1263,6 +1296,7 @@ export class VectorStoreSQLite {
     const entries = Array.from(unique.values());
     // Each pair probes the complete primary key. 801 parameters at most.
     for (let start = 0; start < entries.length; start += 400) {
+      checkGeneration(this.generation, revision);
       const batch = entries.slice(start, start + 400);
       await this.readRows(
         `SELECT c.item_pk, c.chunk_index, c.chunk_text
@@ -1278,17 +1312,18 @@ export class VectorStoreSQLite {
   }
 
   /** Search supplies its model. A no-argument call still serves all-model diagnostics. */
-  async getAllCached(libraryId?: number, modelId?: string): Promise<CachedEmbedding[]> {
+  async getAllCached(libraryId?: number, modelId?: string, generation?: number): Promise<CachedEmbedding[]> {
     const libraryKey = libraryId === undefined ? undefined : libraryKeyFromLocalID(libraryId);
     if (libraryKey === null) return [];
     await this.ensureInit();
     // Read failures must be distinguishable from a successful empty index.
-    return this.cache.get({ modelId, libraryKey });
+    return this.cache.get({ modelId, libraryKey }, generation);
   }
 
   /** Stream only the metadata and vectors required by the requested scope. */
   private async loadForCache({ modelId, libraryKey }: CacheScope): Promise<CachedEmbedding[]> {
     this.logger.debug('loadForCache(): reading the index...');
+    const revision = this.generation.value;
     const decoder = new VectorDecoder();
     const rows: CachedEmbedding[] = [];
     let unreadable = 0;
@@ -1342,6 +1377,7 @@ export class VectorStoreSQLite {
       : `${DB_NAME}.chunks c JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk`;
     const order = scoped ? 'i.item_pk, c.chunk_index, c.model_id' : key;
     for (let page = 1; ; page++) {
+      checkGeneration(this.generation, revision);
       const start = rows.length;
       const last = rows[start - 1];
       const bindings = [...params];
@@ -1502,22 +1538,38 @@ export class VectorStoreSQLite {
    * updated the shared items row last. Never load body text or vectors here. */
   async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
     await this.ensureInit();
+    const modelId = getActiveModelId();
     const rows = new Map<string, IndexedInput>();
     if (!identities.length) return rows;
     await this.readRows(
       `SELECT i.library_key, i.item_key, i.title, i.abstract, im.was_truncated,
-              c.text_source, c.chunk_text, c.note_key
+              c.text_source, c.chunk_text, c.note_key, im.content_hash,
+              (SELECT MAX(COALESCE(CASE WHEN body.page_number > 0 THEN body.attachment_key END, ''))
+               FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
+                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
        FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
-       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
-       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+       LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk AND c.model_id = ?
          AND c.text_source IN ('summary','note')
+       WHERE im.item_pk IS NOT NULL OR EXISTS (
+         SELECT 1 FROM ${DB_NAME}.chunks existing WHERE existing.item_pk = i.item_pk AND existing.model_id = ?
+       )
        ORDER BY i.item_pk, c.chunk_index`,
-      [...identities.flatMap(id => [id.libraryKey, id.itemKey]), getActiveModelId()], col => {
+      [modelId, ...DOCUMENT_SOURCES, ...identities.flatMap(id => [id.libraryKey, id.itemKey]),
+        modelId, modelId, modelId], col => {
         const key = `${col(0)}|${col(1)}`;
         let row = rows.get(key);
         if (!row) {
-          row = { title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [] };
+          // Missing coverage means a partial write. An empty digest means
+          // a snapshot refresh was deferred. Neither is a completed read.
+          row = {
+            title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [],
+            // A paper has one page source per model, but legacy rows may
+            // lack its key. MAX yields NULL without a body, '' without a
+            // location and the verified key even if the first row lacks it.
+            needsRetry: !col(8), hasDocument: col(9) != null, pdfKey: col(9) || undefined,
+          };
           rows.set(key, row);
         }
         if (col(5) === 'summary') row.summary.push(col(6) ?? '');
@@ -1531,8 +1583,11 @@ export class VectorStoreSQLite {
   async getIndexedLibraryKeys(keys: string[]): Promise<Set<string>> {
     const covered = new Set<string>();
     if (!keys.length) return covered;
+    // Unscoped keyword searches consult group coverage even without vectors.
+    const revision = this.generation.value;
     await this.ensureInit();
     for (let i = 0; i < keys.length; i += 200) {
+      checkGeneration(this.generation, revision);
       const batch = keys.slice(i, i + 200);
       const rows = await Zotero.DB.columnQueryAsync(
         `WITH wanted(key) AS (VALUES ${batch.map(() => '(?)').join(',')})
@@ -1543,6 +1598,7 @@ export class VectorStoreSQLite {
          )`, batch);
       for (const key of rows) covered.add(key);
     }
+    checkGeneration(this.generation, revision);
     return covered;
   }
 
@@ -1803,17 +1859,19 @@ export class VectorStoreSQLite {
 
     const stringValue = typeof value === 'string' ? value : JSON.stringify(value);
 
-    await Zotero.DB.queryAsync(`
+    await this.keepAttached(() => Zotero.DB.queryAsync(`
       INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES (?, ?)
-    `, [key, stringValue]);
+    `, [key, stringValue]));
   }
 
   /**
    * Ensure store is initialized
    */
   protected async ensureInit(): Promise<void> {
+    this.requireRunning();
     if (!this.initialized) {
       await this.init();
+      this.requireRunning();
       return;
     }
 
@@ -1831,22 +1889,31 @@ export class VectorStoreSQLite {
     if (!(await this.isAttachmentLive())) {
       await this.reattachAfterConnectionLoss();
     }
+    this.requireRunning();
   }
 
   /**
    * Check if store is ready
    */
   isReady(): boolean {
-    return this.initialized;
+    return this.initialized && !this.shutdownPromise;
   }
 
-  /**
-   * Close the vector store and detach the database
-   */
-  async close(): Promise<void> {
+  /** Stop admission synchronously. An old instance stays stopped even if a
+   * later plugin instance opens the same database on Zotero's connection. */
+  shutdown(): Promise<void> {
+    return this.shutdownPromise ??= Promise.allSettled(this.pending).then(() => this.finishClose());
+  }
+
+  /** A regular close still permits the next access to initialize the store. */
+  close(): Promise<void> {
+    return this.shutdownPromise ?? this.finishClose();
+  }
+
+  private async finishClose(): Promise<void> {
+    this.initialized = false;
     this.invalidateCache();
     await this.detachDatabase();
-    this.initialized = false;
     this.logger.debug('SQLite store closed');
   }
 
@@ -1857,12 +1924,16 @@ export class VectorStoreSQLite {
    */
   async compactDatabase(): Promise<{ beforeBytes: number; afterBytes: number }> {
     await this.ensureInit();
+    return this.keepAttached(() => this.compact());
+  }
 
+  private async compact(): Promise<{ beforeBytes: number; afterBytes: number }> {
     const dbPath = this.getDbPath();
     const tempPath = dbPath + '.' + Zotero.Utilities.randomString(16) + '.compact';
 
     // Get size before
     const beforeInfo = await IOUtils.stat(dbPath);
+    this.requireRunning();
     const beforeBytes = beforeInfo.size;
 
     this.logger.info(`Compacting database (current size: ${beforeBytes} bytes)...`);
@@ -1872,12 +1943,14 @@ export class VectorStoreSQLite {
       // Note: VACUUM INTO does not support parameter binding in SQLite's grammar
       const safePath = tempPath.replace(/'/g, "''");
       await Zotero.DB.queryAsync(`VACUUM ${DB_NAME} INTO '${safePath}'`);
+      this.requireRunning();
 
       // Detach current database
       await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
       this.attached = false;
 
       // Replace original with compacted copy
+      this.requireRunning();
       await IOUtils.move(tempPath, dbPath);
 
       // Revalidate ownership and structure before accepting new requests.
@@ -1899,7 +1972,7 @@ export class VectorStoreSQLite {
       try { await IOUtils.remove(tempPath); } catch (e) { /* ignore */ }
       // A failed move still leaves the original in place. Recover before
       // yielding the writer, including when a deferred deletion is waiting.
-      if (!this.attached) {
+      if (!this.attached && !this.shutdownPromise) {
         try { await this.openIndex(true); }
         catch (recovery) {
           this.initialized = false;

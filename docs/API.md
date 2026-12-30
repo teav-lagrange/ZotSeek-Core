@@ -30,6 +30,12 @@ Methods that don't need the embedding pipeline (`findSimilar`, `getStats`, `isRe
 
 ## Methods
 
+### Search during indexing
+
+`searchQueries`, `search`, `findSimilar` and `findSimilarByIdentity` retry a request if an index change would mix revisions. Pass `onRetry` to receive one notification when recovery starts. Pass an `AbortSignal` as `signal` to cancel your request. Cancellation rejects with `AbortError` and leaves other readers and indexing alone.
+
+Recovery has a two-second budget from the first conflict. If it expires, the promise rejects with `SearchBusyError`. The initial model load and inference may take longer. Handle this error separately from an empty result. These options apply to JavaScript calls only.
+
 ### `searchQueries(queries, options?)`
 
 Use the same search modes and preferences as the ZotSeek window. This example returns up to 100 papers matching either input.
@@ -152,7 +158,14 @@ if (result.status === "partial") {
 | `completed` | The run saved passages without reported extraction or embedding failures. |
 | `partial` | Some extractions or embeddings failed. The run may have saved zero passages. |
 
-Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. When a Full Document refresh cannot read PDF text for a previously indexed item, `partial` includes `retainedPdfs`. This count is part of `failedExtractions`. The old passages and hash remain intact so you can retry after restoring access.
+Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A Full Document refresh can return two additional counts with `partial`. Each appears only when nonzero and is already included in `failedExtractions`.
+
+- `retainedPdfs` counts items whose indexed PDF could not be read in full or whose physical pages could not be verified. The previous entry stays intact even if another PDF or cached text is readable. The debug log identifies failed pages when individual page reads fail.
+- `retainedSnapshots` counts items whose web snapshot was unavailable. The previous text stays searchable while the title and enabled notes can be updated. The content hash remains pending until the snapshot can be read again.
+
+Removing the source PDF from the parent allows a replacement. If the replacement is unavailable, a full update removes obsolete page links and counts a failed extraction without incrementing `retainedPdfs`.
+
+After restoring access, call `indexItems` again with the affected items. No further edit is required.
 
 A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
 

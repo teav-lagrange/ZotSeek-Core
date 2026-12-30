@@ -54,7 +54,7 @@ export interface IVectorStore {
   // Model-scoped helpers
   getChunkTextsContaining(itemPks: number[], terms: string[], modelId?: string): Promise<Map<string, string>>;
   getChunkTexts(pairs: Array<{ itemPk: number; chunkIndex: number }>, modelId?: string): Promise<Map<string, string>>;
-  getAllCached(libraryId?: number, modelId?: string): Promise<import('./embedding-cache').CachedEmbedding[]>;
+  getAllCached(libraryId?: number, modelId?: string, generation?: number): Promise<import('./embedding-cache').CachedEmbedding[]>;
   getItemsMissingModel(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
   deleteModelEmbeddings(modelId: string): Promise<number>;
   getCoverage(modelId: string): Promise<{ covered: number; total: number }>;
@@ -74,6 +74,8 @@ export interface IVectorStore {
   setMetadata(key: string, value: any): Promise<void>;
   isReady(): boolean;
   close(): Promise<void>;
+  /** Permanently stop this instance and detach once active writes have settled. */
+  shutdown(): Promise<void>;
   getDatabasePath(): string;
 }
 

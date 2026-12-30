@@ -12,7 +12,7 @@ import { extractionWarnings, type IndexingContext, type IndexingResult } from '.
 export type BulkIndexOutcome =
   | { status: 'empty' | 'busy' | 'cancelled' | 'unchanged' | 'skipped' }
   | { status: 'completed' | 'partial'; recorded: number; chunks: number; failedChunks: number;
-      failedExtractions: number; retainedPdfs?: number };
+      failedExtractions: number; retainedPdfs?: number; retainedSnapshots?: number };
 
 class IndexingCancelled extends Error {}
 
@@ -149,6 +149,7 @@ async function processBulk(
   const { logger } = ctx;
   const checkpoint = async () => {
     await progressWindow.waitIfPaused();
+    engine.checkRunning();
     if (progressWindow.isCancelled()) throw new IndexingCancelled('Cancelled by user');
   };
   progressWindow.updateProgress(getString('indexing-initStorage'), null);
@@ -184,7 +185,7 @@ async function processBulk(
   }
   logger.info(`Indexing completed in ${elapsed}ms`);
   showSummary(progressWindow, logger, result, elapsed);
-  const failedExtractions = result.failedTitles.length + result.retainedPdfs;
+  const failedExtractions = result.failedTitles.length + result.retainedPdfs + result.retainedSnapshots;
   const partial = result.failed > 0 || failedExtractions > 0;
   if (!partial && !result.chunks) {
     return { status: result.unchanged && !result.skipped ? 'unchanged' : 'skipped' };
@@ -194,6 +195,7 @@ async function processBulk(
     recorded: result.recorded, chunks: result.chunks,
     failedChunks: result.failed, failedExtractions,
     ...(result.retainedPdfs ? { retainedPdfs: result.retainedPdfs } : {}),
+    ...(result.retainedSnapshots ? { retainedSnapshots: result.retainedSnapshots } : {}),
   };
 }
 
@@ -216,6 +218,7 @@ export function runLibraryIndex(
   if (engine.busy) return Promise.resolve({ status: 'busy' });
   return engine.run<BulkIndexOutcome>(async () => {
     const plan = await resolve();
+    engine.checkRunning();
     if (!plan) return { status: 'cancelled' };
     if (!plan.items.length) return { status: 'empty' };
     return runAdmitted(ctx, engine, plan.items, plan.scope, rebuild);
@@ -236,9 +239,12 @@ async function runAdmitted(
   });
   try {
     const outcome = await processBulk(ctx, engine, progressWindow, items, modelId, kind, rebuild, start);
+    engine.checkRunning();
     finishScope();
     return outcome;
   } catch (error: any) {
+    // Closing a window during teardown must leave the resume marker intact.
+    if (engine.stopped) throw error;
     if (error instanceof IndexingCancelled) {
       logger.info('Indexing cancelled by user');
       showQuickNotification(getString('indexing-cancelled'), 'default', 3000);
