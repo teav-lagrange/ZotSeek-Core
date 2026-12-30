@@ -2,11 +2,17 @@
 
 Use English for code, documentation and commit messages. Target Zotero 11 or later.
 
+See [how OpenAI Codex reads AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md). Check the instructions that apply to the directory you are working in.
+
 **No monkey patching.** Never replace, wrap or redefine existing Zotero methods, shared service methods or third-party prototypes at runtime. Use documented extension APIs, event listeners, dependency injection and isolated test doubles. Register only unclaimed resources and remove only resources owned by this plugin.
 
 Keep one search service and one indexing writer. Preserve the JavaScript fallback, store identity and transaction boundaries. Keep self-tests in the development entry only. Use native Zotero diagnostics and keep Toolkit imports confined to the virtualized results table.
 
 Run `npm test`, `npm run typecheck`, `npm run check:versions`, `npm run build` and `npm run build:dev` after architectural changes. Use disposable profiles and synthetic data for runtime checks.
+
+## Local API changes
+
+Edit [the OpenAPI contract](api/openapi.yaml) for REST operations and MCP tool definitions. Edit [the MCP guide template](api/mcp-guide.md) for client instructions. Follow the [generation and review steps](CONTRIBUTING.md#rest-and-mcp). Keep manual edits in the source files.
 
 ## Git Flow
 
