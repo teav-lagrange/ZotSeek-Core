@@ -2,7 +2,7 @@ import { makeDB, sqlite } from './helpers/sqlite-db';
 import { installZoteroStub } from './helpers/zotero-stub';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VectorStoreSQLite } from '../src/core/vector-store-sqlite';
@@ -10,7 +10,7 @@ import { removeOwnedIndex } from '../src/core/index-schema';
 import { checkCurrentSchema } from '../src/dev/suites/task-37b-schema-v9';
 
 function fixture(t: TestContext, after?: Parameters<typeof makeDB>[1]) {
-  const dir = mkdtempSync(join(tmpdir(), 'zotseek-migration-'));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'zotseek-migration-')));
   const core = join(dir, 'zotseek-core.sqlite');
   const source = join(dir, 'zotseek.sqlite');
   const db = new sqlite.DatabaseSync(':memory:');

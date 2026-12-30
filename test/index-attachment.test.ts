@@ -3,7 +3,7 @@ import { sqlite } from './helpers/sqlite-db';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { IndexingEngine } from '../src/core/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import { SearchEngine } from '../src/core/search-engine';
@@ -157,3 +157,27 @@ for (const count of [1, 3]) for (const inTransaction of [true, false]) {
     await writes(peer);
   });
 }
+
+test('#196 refuse a different file using our schema name, even if its layout is valid', async t => {
+  const { db, path, peer, store, status, connections, writes } = await setup(t);
+  const foreign = path + '.other';
+  db.prepare('VACUUM zotseek INTO ?').all(foreign);
+  db.exec('DETACH DATABASE zotseek');
+  db.prepare('ATTACH DATABASE ? AS zotseek').all(foreign);
+  const mounted = () => db.prepare('PRAGMA database_list').all().find(r => r.name === 'zotseek')?.file;
+  const before = readFileSync(foreign);
+  await store.shutdown();
+  assert.equal(mounted(), foreign);
+  await connections[1]();
+  const rejected = /Another index is attached/;
+  await assert.rejects(status(peer), rejected);
+  await assert.rejects(peer.getStats(), rejected);
+  await assert.rejects(peer.putBatch([article('DDDD4444')]), rejected);
+  await assert.rejects(peer.compactDatabase(), rejected);
+  await assert.rejects(new VectorStoreSQLite().init(), rejected);
+  assert.equal(mounted(), foreign);
+  assert.deepEqual(readFileSync(foreign), before);
+  db.exec('DETACH DATABASE zotseek');
+  await status(peer);
+  await writes(peer);
+});

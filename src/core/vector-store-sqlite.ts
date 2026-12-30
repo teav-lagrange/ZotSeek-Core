@@ -197,19 +197,13 @@ export class VectorStoreSQLite {
    */
   protected async attachDatabase(): Promise<void> {
     this.requireRunning();
-    if (this.attached) return;
-
     const dbPath = this.getDbPath();
     this.logger.info(`Attaching database: ${dbPath}`);
 
     try {
-      // Check if already attached (e.g., from a previous session that didn't clean up)
-      const databases = await Zotero.DB.queryAsync("PRAGMA database_list");
+      const alreadyAttached = await this.isAttachmentLive();
       this.requireRunning();
-      const alreadyAttached = databases?.find((db: any) => db.name === DB_NAME);
-
       if (alreadyAttached) {
-        if (alreadyAttached.file !== dbPath) throw new Error('Another index is attached as zotseek');
         this.logger.info('Database already attached');
         this.attached = true;
         return;
@@ -236,9 +230,12 @@ export class VectorStoreSQLite {
     if (!this.attached) return;
 
     try {
-      await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
+      // Another plugin may have claimed this name since our last access.
+      if (await this.isAttachmentLive()) {
+        await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
+        this.logger.info('Database detached successfully');
+      }
       this.attached = false;
-      this.logger.info('Database detached successfully');
     } catch (error: any) {
       this.logger.warn(`Failed to detach database: ${error?.message || error}`);
     }
@@ -318,13 +315,20 @@ export class VectorStoreSQLite {
    * this happens reliably part-way through (issue #35).
    */
   private async isAttachmentLive(): Promise<boolean> {
-    try {
-      const databases = await Zotero.DB.queryAsync('PRAGMA database_list');
-      return !!databases?.some((db: any) => db.name === DB_NAME);
-    } catch (e) {
-      this.logger.debug(`isAttachmentLive() check failed: ${e}`);
-      return false;
+    const databases = await Zotero.DB.queryAsync('PRAGMA database_list');
+    const attached = databases.find((db: any) => db.name === DB_NAME);
+    if (!attached) return false;
+    if (attached.file === this.getDbPath()) return true;
+
+    // SQLite resolves directory aliases such as /var -> /private/var on
+    // macOS. Resolve only the directory, never accept a different file.
+    if (typeof Components !== 'undefined') {
+      const dir = Components.classes['@mozilla.org/file/local;1'].createInstance(Components.interfaces.nsIFile);
+      dir.initWithPath(Zotero.DataDirectory.dir);
+      dir.normalize();
+      if (attached.file === PathUtils.join(dir.path, DB_FILE)) return true;
     }
+    throw new Error('Another index is attached as zotseek');
   }
 
   /** A recycled connection should see the same, already migrated index. */
