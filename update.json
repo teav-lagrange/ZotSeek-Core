@@ -3,8 +3,8 @@
     "zotseek@zotero.org": {
       "updates": [
         {
-          "version": "2.1.0-alpha-5",
-          "update_link": "https://updates.zotseek-core.invalid/releases/download/v2.1.0-alpha-5/zotseek-2.1.0-alpha-5.xpi",
+          "version": "2.1.0-alpha-6",
+          "update_link": "https://updates.zotseek-core.invalid/releases/download/v2.1.0-alpha-6/zotseek-2.1.0-alpha-6.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "11.0",

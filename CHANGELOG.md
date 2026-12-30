@@ -2,7 +2,9 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
-## [Unreleased]
+## [2.1.0-alpha-6] - 2026-12-30
+
+Alpha-6 protects indexed passages during updates, retries searches that overlap index changes and stops pending work when the plugin is disabled. Upgrading from alpha-5 keeps the v33 index. If a previous update lost text, restore access to the source document and run Update again.
 
 ### Search
 
