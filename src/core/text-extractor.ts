@@ -179,8 +179,9 @@ async function cachedDocument(
   // A registered source already returned above. If it was removed, its
   // stale links must go even if the replacement is still unavailable.
   const pendingReplacement = !!previousKey && !!cached?.hasPdf;
+  // A readable web snapshot may contribute the entire cached body.
   const incompletePdf = !!cached?.hasPdf && !blankPdf && !pendingReplacement &&
-    result.chunks.every(c => c.type === 'summary');
+    (!cached.hasPdfText || result.chunks.every(c => c.type === 'summary'));
   return { ...result, pendingReplacement, incompletePdf, snapshotUnavailable: !!cached?.snapshotUnavailable };
 }
 

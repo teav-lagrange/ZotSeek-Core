@@ -1,4 +1,4 @@
-import { hasExcludeTag } from './index-settings';
+import { getIndexingMode, hasExcludeTag } from './index-settings';
 import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
@@ -109,11 +109,17 @@ export async function runIndexRepair(
           }
           summary.checked++;
 
-          // A completed summary-only pass is intentional. A partial first
-          // pass may have saved only the summary of an offline PDF.
           const storedMode = inferIndexedMode(profile);
-          const mode = profile.partial && storedMode === 'abstract' && await hasPDFAttachment(item)
-            ? 'full' : storedMode;
+          // A partial summary can mean a missing PDF or a failed note
+          // embedding in abstract mode. Neither read the PDF nor complete
+          // coverage from the summary unless a full pass is authorized.
+          const pendingPdf = profile.partial && storedMode === 'abstract' && await hasPDFAttachment(item);
+          if (pendingPdf && getIndexingMode(Zotero) === 'abstract') {
+            summary.untouched++;
+            logger.info(`Repair: left item ${item.id} pending in abstract mode`);
+            continue;
+          }
+          const mode = pendingPdf ? 'full' : storedMode;
           // A located PDF is checked by the page reader. Other attachments
           // (for example an offline supplement) do not supply its text.
           if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)

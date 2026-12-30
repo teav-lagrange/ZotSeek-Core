@@ -930,8 +930,10 @@ per item:
         │
         ▼
   extract the way it was indexed:
-    mode  = 'full' for document chunks or a partial first pass with an attached PDF
+    mode  = 'full' for document chunks
             'abstract' for completed items with just a summary or notes
+            a partial summary with an attached PDF stays pending in abstract mode
+            and can retry the PDF when full mode is enabled
     notes = only if it already has note chunks (ChunkOptions.includeNotes)
     chunk size and cap from the current preferences
         │

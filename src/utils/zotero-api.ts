@@ -270,12 +270,13 @@ export class ZoteroAPI {
   /** Cached text can combine several files. Only a single PDF can supply
    * a page count for estimation. None of these offsets is a reader target. */
   async getFullText(itemId: number): Promise<{
-    text: string; singlePdfId?: number; snapshotUnavailable: boolean; hasPdf: boolean;
+    text: string; singlePdfId?: number; snapshotUnavailable: boolean; hasPdf: boolean; hasPdfText: boolean;
   } | null> {
     const parts: string[] = [];
     let singlePdfId: number | undefined;
     let snapshotUnavailable = false;
     let hasPdf = false;
+    let hasPdfText = false;
     for (const id of this.attachmentIds(itemId)) {
       // Resolve the registered child before reading it. A lookup failure
       // must not be interpreted as a deliberate deletion.
@@ -292,6 +293,7 @@ export class ZoteroAPI {
           if (!pdf) snapshotUnavailable = true;
           continue;
         }
+        if (pdf) hasPdfText = true;
         singlePdfId = !parts.length && pdf ? id : undefined;
         parts.push(text);
       } catch (error) {
@@ -300,7 +302,7 @@ export class ZoteroAPI {
       }
     }
     if (!parts.length && !snapshotUnavailable && !hasPdf) return null;
-    return { text: parts.join('\n\n'), singlePdfId, snapshotUnavailable, hasPdf };
+    return { text: parts.join('\n\n'), singlePdfId, snapshotUnavailable, hasPdf, hasPdfText };
   }
 
   async getPageCount(attachmentId: number): Promise<number | undefined> {

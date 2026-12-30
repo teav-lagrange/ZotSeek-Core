@@ -5,6 +5,7 @@ import { IndexingEngine } from '../src/core/indexing-engine';
 import { runIndexRepair } from '../src/core/index-repair';
 import { getActiveModelId } from '../src/core/model-registry';
 import { SearchEngine } from '../src/core/search-engine';
+import { ServerInputError } from '../src/core/server-embedding-client';
 import { runBulkIndex } from '../src/ui/bulk-index-controller';
 
 const passage = (marker: string) =>
@@ -20,11 +21,12 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const logger = { info() {}, debug() {}, error() {}, warn(message: string) { warnings.push(message); } };
   const item = {
     id: 1, libraryID: 1, key: 'TEST2345', title: 'Bee survey', attached: true, notes: [] as number[],
+    extraSnapshot: false, rejectNote: false,
     getDisplayTitle() { return this.title; },
     abstract: 'Observations of insects in two experimental orchards in spring.',
     getField() { return this.abstract; },
     isRegularItem: () => true, getTags: () => [],
-    getAttachments() { return this.attached ? [2] : []; },
+    getAttachments() { return this.extraSnapshot ? [2, 6] : this.attached ? [2] : []; },
     getNotes() { return this.notes; },
   };
   const source = {
@@ -33,7 +35,7 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
     isAttachment: () => true, isPDFAttachment: () => kind === 'pdf',
     isSnapshotAttachment: () => kind === 'snapshot',
     async fileExists() { return this.online; },
-    cached: '', blank: false, knownCount: true,
+    cached: '', blank: false, knownCount: true, pageReads: 0,
     get attachmentText() { return this.online && kind === 'snapshot' ? (this.blank ? '  ' : passage(this.snapshot).repeat(3)) : this.cached; },
   };
   const note = { id: 3, key: 'NOTE2345', getNote: () => '<p>ChildMarker: new observations in May.</p>' };
@@ -41,23 +43,31 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const readable = {
     ...source, id: 5, key: 'FILE6789', parentID: control.id, attachmentText: passage('ControlMarker').repeat(3),
   };
+  const snapshot = {
+    ...source, id: 6, key: 'SNAP2345', isPDFAttachment: () => false, isSnapshotAttachment: () => true,
+    attachmentText: passage('WebMarker').repeat(3),
+  };
   z.getMainWindow = () => ({});
   z.Libraries.get = () => ({ libraryType: 'user' });
   z.itemIds.set('1/' + item.key, item.id);
   z.itemIds.set('1/' + control.key, control.id);
-  z.Items.get = (id: number) => [item, source, note, control, readable][id - 1];
+  z.Items.get = (id: number) => [item, source, note, control, readable, snapshot][id - 1];
   z.Items.getAsync = async (id: number) => z.Items.get(id);
   z.Attachments = { LINK_MODE_LINKED_URL: 3 };
   z.Fulltext = { getPages: async () => source.knownCount ? { total: source.pages.length } : {} };
   z.PDFWorker = {
     async getFullText(_id: number, [page]: number[]) {
+      source.pageReads++;
       if (!source.online || source.errors.has(page + 1)) throw new Error('Temporary PDF read failure');
       return { text: source.pages[page] };
     },
   };
   const engine = new IndexingEngine({
     async init() {}, getModelId: () => modelId, isServerBacked: () => true,
-    async embedDocuments(texts) { return texts.map(t => t.includes('WebMarker') ? [1, 0] : [0, 1]); },
+    async embedDocuments(texts) {
+      if (item.rejectNote && texts.some(text => text.includes('ChildMarker'))) throw new ServerInputError(400);
+      return texts.map(t => t.includes('WebMarker') ? [1, 0] : [0, 1]);
+    },
     async embed() { throw Error('unexpected local inference'); },
     async setModel() { throw Error('unexpected model switch'); },
   });
@@ -257,6 +267,51 @@ for (const recovery of ['Update', 'targeted repair', 'library repair']) {
     assert.equal((await rows()).length, 5);
   });
 }
+
+for (const initial of ['failed note embedding', 'missing PDF']) {
+  test('#53 #186 abstract repair leaves a partial summary pending after ' + initial, async t => {
+    const { item, source, prefs, bulk, repair, rows, body, coverage } = await fixture(t, 'pdf');
+    if (initial === 'failed note embedding') {
+      prefs.set('zotseek.indexingMode', 'abstract');
+      item.notes = [3];
+      item.rejectNote = true;
+    } else source.online = false;
+    const result = await bulk();
+    assert.ok(result.status === 'partial');
+    assert.equal(result.failedChunks, initial === 'failed note embedding' ? 1 : 0);
+    const before = await rows();
+    assert.deepEqual(before.map(r => r.textSource), ['summary']);
+    const reads = source.pageReads;
+    prefs.set('zotseek.indexingMode', 'abstract');
+    source.online = true;
+    item.rejectNote = false;
+    assert.equal((await repair()).summary.repaired, 0);
+    assert.equal(source.pageReads, reads);
+    assert.deepEqual(await rows(), before);
+    assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+    prefs.set('zotseek.indexingMode', 'full');
+    assert.equal((await bulk()).status, 'completed');
+    assert.deepEqual((await body()).map(r => r.pageNumber), [1, 2, 3]);
+    assert.equal((await bulk()).status, 'unchanged');
+  });
+}
+
+test('#186 readable HTML cannot complete coverage of a missing PDF without a cache', async t => {
+  const { item, source, bulk, body, coverage } = await fixture(t, 'pdf');
+  item.extraSnapshot = true;
+  source.online = false;
+  assert.equal((await bulk()).status, 'partial');
+  assert.deepEqual(await coverage(), { covered: 0, total: 1 });
+  const html = await body();
+  assert.match(html[0].chunkText!, /WebMarker/);
+  assert.ok(html.every(row => !row.attachmentKey));
+  assert.equal((await bulk()).status, 'partial');
+  assert.deepEqual(await body(), html);
+  source.online = true;
+  assert.equal((await bulk()).status, 'completed');
+  assert.deepEqual((await body()).map(r => [r.pageNumber, r.attachmentKey]), [[1, source.key], [2, source.key], [3, source.key]]);
+  assert.equal((await bulk()).status, 'unchanged');
+});
 
 test('#186 a missing PDF with no usable metadata remains eligible for Update', async t => {
   const { item, source, bulk, rows } = await fixture(t, 'pdf');
