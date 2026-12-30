@@ -96,8 +96,13 @@ test('deletion captures its stable identity and waits for an active writer, incl
   assert.equal(engine.busy, false);
 });
 
-test('restoring an item before deferred trash cleanup preserves its vectors', async () => {
-  const { store, zotero } = await openTestStore();
+test('restoring an item before deferred trash cleanup preserves its vectors', async t => {
+  const { store, zotero, db } = await openTestStore();
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE items(itemID INTEGER PRIMARY KEY, libraryID, key);
+    INSERT INTO items VALUES (21,1,'RETURN01');
+    CREATE TABLE deletedItems(itemID INTEGER PRIMARY KEY);
+    INSERT INTO deletedItems VALUES (21)`);
   const engine = new IndexingEngine();
   const invalidated: number[] = [];
   const item = { id: 21, libraryID: 1, key: 'RETURN01', deleted: true };
@@ -110,6 +115,7 @@ test('restoring an item before deferred trash cleanup preserves its vectors', as
   });
   await engine.run(async () => {
     await observer.notify('trash', 'item', [item.id], {});
+    db.exec('DELETE FROM deletedItems WHERE itemID = 21');
     item.deleted = false;
   });
   assert.deepEqual(invalidated, []);
