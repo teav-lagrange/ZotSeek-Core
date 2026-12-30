@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { bootstrapScope } from './helpers/bootstrap';
+import { VectorStoreSQLite } from '../src/core/vector-store-sqlite';
 import { PluginLifecycle } from '../src/plugin-lifecycle';
 import { IndexingEngine } from '../src/core/indexing-engine';
 import { autoIndexManager } from '../src/core/auto-index-manager';
@@ -277,4 +279,43 @@ for (const uninstall of [false, true]) {
       }
     });
   }
+}
+
+for (const readers of [1, 3]) {
+  test('a timed-out disable releases its attachment before restart with ' + readers + ' readers', async t => {
+    const { z, store, hooks, attached } = fixture(t);
+    z.getMainWindow = () => null;
+    const gate = barrier();
+    const { lifecycle } = plugin(z, new IndexingEngine(), store, '', 5);
+    const old = bootstrapScope(z, () => ({
+      setInfo() {}, hooks: { onStartup: () => store.init(), onShutdown: () => lifecycle.stop() },
+    }));
+    const replacement = new VectorStoreSQLite();
+    const next = bootstrapScope(z, () => {
+      assert.equal(attached(), false);
+      return {
+        setInfo() {},
+        hooks: { onStartup: () => replacement.init(), onShutdown: () => replacement.shutdown() },
+      };
+    });
+    await old.start(1);
+    hooks.commit = gate.wait;
+    const writing = store.clear();
+    await gate.entered;
+    await old.stop();
+    assert.equal(z.ZotSeek, undefined);
+    assert.ok(attached());
+    const starting = next.start(7);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(z.ZotSeek, undefined);
+    gate.release();
+    await Promise.all([writing, starting]);
+    assert.ok(attached());
+    const read = () => replacement.getIndexStatusByIdentity([{ libraryKey: 'user', itemKey: 'TEST0001' }]);
+    await Promise.all(Array.from({ length: readers }, read));
+    await replacement.setMetadata('test', 'written');
+    assert.equal(await replacement.getMetadata('test'), 'written');
+    await next.stop();
+    assert.equal(attached(), false);
+  });
 }

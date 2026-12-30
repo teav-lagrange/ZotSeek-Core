@@ -16,6 +16,13 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   const token = pendingStartup = {};
   await Zotero.initializationPromise;
   if (pendingStartup !== token) return;
+  // Upgrades load a fresh bootstrap scope. Both scopes use the same Zotero
+  // connection, even after the bounded disable callback has returned.
+  const closing = Zotero.zotseekIndexGeneration?.pluginClosed;
+  if (closing) {
+    await closing;
+    if (pendingStartup !== token) return;
+  }
   // Zotero loads locales asynchronously on enable. A disable may already
   // have finished *before* this startup callback was even dispatched.
   if (reason === ADDON_ENABLE) {
@@ -98,6 +105,19 @@ function onLibraryViewUnload({ window: win, libraryView }) {
   instance?.hooks.onLibraryViewUnload(win, libraryView);
 }
 
+function shareShutdown(shutdown) {
+  const shared = Zotero.zotseekIndexGeneration ??= { value: 0 };
+  const closed = Promise.resolve(shutdown).then(result => result?.indexClosed);
+  shared.pluginClosed = closed;
+  const release = () => {
+    if (shared.pluginClosed === closed) delete shared.pluginClosed;
+  };
+  closed.then(release, error => {
+    release();
+    Zotero.logError(error);
+  });
+}
+
 async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   pendingStartup = null;
   if (reason === APP_SHUTDOWN) {
@@ -112,6 +132,7 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   try {
     if (stopping) {
       pendingShutdown = stopping.hooks.onShutdown();
+      if (Zotero.ZotSeek === stopping) shareShutdown(pendingShutdown);
       await pendingShutdown;
     }
   } finally {
