@@ -10,6 +10,8 @@
  * and protects against overlapping plugin lifetimes during a reload.
  */
 
+import { checkGeneration, IndexChangedError, type IndexGeneration } from './index-revision';
+export { SearchIndexError, type IndexGeneration } from './index-revision';
 import type { TextSourceType } from './text-source-type';
 
 export interface CachedEmbedding {
@@ -28,14 +30,6 @@ export interface CachedEmbedding {
   noteKey?: string;
   attachmentKey?: string;
 }
-
-/** Raised by every write, through whichever cache. */
-export interface IndexGeneration {
-  value: number;
-}
-
-/** Prevent a stale or unreadable index from looking like a valid empty result. */
-export class SearchIndexError extends Error {}
 
 /** No model means an explicit, all-model diagnostic read. */
 export interface CacheScope {
@@ -64,10 +58,13 @@ export class EmbeddingCache {
     private generation: IndexGeneration = { value: 0 },
   ) {}
 
-  async get(scope: CacheScope = {}): Promise<CachedEmbedding[]> {
+  // A scored search owns its revision and retries the whole request. Direct
+  // diagnostic reads can still refresh a stale load once on their own.
+  async get(scope: CacheScope = {}, expected?: number): Promise<CachedEmbedding[]> {
     let retries = 0;
     for (;;) {
-      const current = this.generation.value;
+      const current = expected ?? this.generation.value;
+      checkGeneration(this.generation, current);
       if (this.cached?.generation === current && covers(this.cached.scope, scope)) {
         return this.resolve(this.cached.rows, this.cached.scope, scope);
       }
@@ -86,9 +83,10 @@ export class EmbeddingCache {
         if (this.pending === load) this.pending = undefined;
       }
       if (load.generation !== this.generation.value) {
-        if (retries++ === 0) continue;
-        throw new SearchIndexError('Index changed twice while loading search candidates');
+        if (expected === undefined && retries++ === 0) continue;
+        throw new IndexChangedError();
       }
+      checkGeneration(this.generation, current);
       this.cached = { scope: load.scope, generation: current, rows };
       return this.resolve(rows, load.scope, scope);
     }

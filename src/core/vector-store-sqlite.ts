@@ -25,7 +25,8 @@ import {
   libraryKeyFromLocalID,
 } from './identity-resolver';
 import { VectorDecoder } from './vector-decoder';
-import { EmbeddingCache, CachedEmbedding, IndexGeneration, CacheScope } from './embedding-cache';
+import { EmbeddingCache, CachedEmbedding, CacheScope } from './embedding-cache';
+import { checkGeneration, indexGeneration, withIndexWrite } from './index-revision';
 import { escapeLikePattern } from './keyword-backfill';
 import { DOCUMENT_TEXT_SOURCES, type StoredItemProfile } from './index-integrity';
 import type { TextSourceType } from './text-source-type';
@@ -80,14 +81,6 @@ const CACHE_PAGES_PER_GC = 2;
 declare const Components: any;
 
 /**
- * Keep the write generation on Zotero across plugin reloads. A surviving
- * dialog must be able to detect writes even if the store has been replaced.
- */
-function indexGeneration(): IndexGeneration {
-  return (Zotero.zotseekIndexGeneration ??= { value: 0 });
-}
-
-/**
  * SQLite-based Vector Store
  *
  * Uses a separate database file attached to Zotero's connection.
@@ -102,13 +95,14 @@ export class VectorStoreSQLite {
   private readonly pending = new Set<Promise<unknown>>();
   private attached = false;
   private onConnectRegistered = false;
+  private readonly generation = indexGeneration();
   private cache = new EmbeddingCache(
     scope => this.loadForCache(scope),
     (rows) => {
       const ids = bulkResolve(rows);
       for (const row of rows) row.itemId = ids.get(`${row.libraryKey}|${row.itemKey}`) ?? -1;
     },
-    indexGeneration(),
+    this.generation,
   );
 
   constructor() {
@@ -726,7 +720,7 @@ export class VectorStoreSQLite {
     }
 
     // Separate statements, no transaction: a failure part-way has still written.
-    return this.keepAttached(async () => {
+    return this.invalidatingWrite(async () => {
       const itemPk = await this.getOrCreateItemPk({
         libraryKey: embedding.libraryKey,
         itemKey: embedding.itemKey,
@@ -754,7 +748,7 @@ export class VectorStoreSQLite {
       `, chunkParameters(itemPk, embedding, embeddingStr));
 
       this.logger.debug(`Stored chunk for (${embedding.libraryKey}, ${embedding.itemKey}) idx=${chunkIndex}`);
-    }).finally(() => this.invalidateCache());
+    });
   }
 
   /**
@@ -793,105 +787,101 @@ export class VectorStoreSQLite {
       this.logger.info(`${withLocation}/${embeddings.length} chunks have location data`);
     }
 
-    try {
-      await this.writeTransaction(async () => {
-        // Resolve all unique items to item_pks (insert-or-update)
-        const pkByIdent = new Map<string, number>();
-        const seenModels = new Set<string>();
+    await this.invalidatingTransaction(async () => {
+      // Resolve all unique items to item_pks (insert-or-update)
+      const pkByIdent = new Map<string, number>();
+      const seenModels = new Set<string>();
+      for (const e of embeddings) {
+        if (!e.libraryKey || !e.itemKey) {
+          throw new Error('putBatch: embedding missing libraryKey/itemKey');
+        }
+        const key = `${e.libraryKey}|${e.itemKey}`;
+        // Resolve the identity once, but record coverage for every model
+        // contributing passages to this item in the transaction.
+        const pair = `${key}|${e.modelId}`;
+        if (seenModels.has(pair)) continue;
+        seenModels.add(pair);
+        const pk = pkByIdent.get(key) ?? await this.getOrCreateItemPk({
+          libraryKey: e.libraryKey,
+          itemKey: e.itemKey,
+          title: e.title,
+          abstract: e.abstract,
+          modelId: e.modelId,
+          indexedAt: e.indexedAt,
+          contentHash: e.contentHash,
+          wasTruncated: e.wasTruncated,
+          pagesIndexed: e.pagesIndexed,
+          pagesTotal: e.pagesTotal,
+        });
+        // #53: an item with a failed chunk gets its good chunks but no
+        // item_models row, so it still counts as not indexed and is retried.
+        if (!options?.skipItemModelsFor?.has(key)) {
+          await this.upsertItemModel(pk, {
+            modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,
+            wasTruncated: e.wasTruncated, pagesIndexed: e.pagesIndexed, pagesTotal: e.pagesTotal,
+          });
+        }
+        pkByIdent.set(key, pk);
+      }
+
+      // Delete only the rows being replaced, once per item and model.
+      if (options?.replaceItems) {
+        const replaced = new Set<string>();
         for (const e of embeddings) {
-          if (!e.libraryKey || !e.itemKey) {
-            throw new Error('putBatch: embedding missing libraryKey/itemKey');
-          }
-          const key = `${e.libraryKey}|${e.itemKey}`;
-          // Resolve the identity once, but record coverage for every model
-          // contributing passages to this item in the transaction.
-          const pair = `${key}|${e.modelId}`;
-          if (seenModels.has(pair)) continue;
-          seenModels.add(pair);
-          const pk = pkByIdent.get(key) ?? await this.getOrCreateItemPk({
-            libraryKey: e.libraryKey,
-            itemKey: e.itemKey,
-            title: e.title,
-            abstract: e.abstract,
-            modelId: e.modelId,
-            indexedAt: e.indexedAt,
-            contentHash: e.contentHash,
-            wasTruncated: e.wasTruncated,
-            pagesIndexed: e.pagesIndexed,
-            pagesTotal: e.pagesTotal,
-          });
-          // #53: an item with a failed chunk gets its good chunks but no
-          // item_models row, so it still counts as not indexed and is retried.
-          if (!options?.skipItemModelsFor?.has(key)) {
-            await this.upsertItemModel(pk, {
-              modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,
-              wasTruncated: e.wasTruncated, pagesIndexed: e.pagesIndexed, pagesTotal: e.pagesTotal,
-            });
-          }
-          pkByIdent.set(key, pk);
-        }
-
-        // Delete only the rows being replaced, once per item and model.
-        if (options?.replaceItems) {
-          const replaced = new Set<string>();
-          for (const e of embeddings) {
-            const pk = pkByIdent.get(`${e.libraryKey}|${e.itemKey}`);
-            if (!pk) continue;
-            const replaceKey = `${pk}|${e.modelId}`;
-            if (replaced.has(replaceKey)) continue;
-            replaced.add(replaceKey);
-            const keep = options.preserveDocumentFor?.has(`${e.libraryKey}|${e.itemKey}`);
-            await Zotero.DB.queryAsync(
-              `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
-               ${keep ? `AND text_source NOT IN (${DOCUMENT_PARAMS})` : ''}`,
-              [pk, e.modelId, ...(keep ? DOCUMENT_SOURCES : [])]
-            );
-          }
-        }
-
-        // Keep the entire replacement atomic. Bound each statement to 480
-        // parameters and encode only the batch about to be written.
-        for (let start = 0; start < embeddings.length; start += CHUNK_BATCH_SIZE) {
-          const batch = embeddings.slice(start, start + CHUNK_BATCH_SIZE);
-          const params = batch.flatMap(e => {
-            const key = `${e.libraryKey}|${e.itemKey}`;
-            const itemPk = pkByIdent.get(key);
-            if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`);
-            return chunkParameters(itemPk, e, this.embeddingToBase64(e.embedding));
-          });
-          // On a partial replacement, a collision with a retained passage
-          // must roll back the checkpoint, including the metadata changes.
-          const insert = options?.preserveDocumentFor?.size ? 'INSERT' : 'INSERT OR REPLACE';
+          const pk = pkByIdent.get(`${e.libraryKey}|${e.itemKey}`);
+          if (!pk) continue;
+          const replaceKey = `${pk}|${e.modelId}`;
+          if (replaced.has(replaceKey)) continue;
+          replaced.add(replaceKey);
+          const keep = options.preserveDocumentFor?.has(`${e.libraryKey}|${e.itemKey}`);
           await Zotero.DB.queryAsync(
-            `${insert} INTO ${DB_NAME}.chunks
-             (${CHUNK_COLUMNS.join(', ')}) VALUES ${batch.map(() => CHUNK_VALUES).join(',')}`,
-            params);
+            `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
+             ${keep ? `AND text_source NOT IN (${DOCUMENT_PARAMS})` : ''}`,
+            [pk, e.modelId, ...(keep ? DOCUMENT_SOURCES : [])]
+          );
         }
-      });
-      this.logger.info(`Stored ${embeddings.length} embeddings`);
-    } finally {
-      this.invalidateCache();
-    }
+      }
+
+      // Keep the entire replacement atomic. Bound each statement to 480
+      // parameters and encode only the batch about to be written.
+      for (let start = 0; start < embeddings.length; start += CHUNK_BATCH_SIZE) {
+        const batch = embeddings.slice(start, start + CHUNK_BATCH_SIZE);
+        const params = batch.flatMap(e => {
+          const key = `${e.libraryKey}|${e.itemKey}`;
+          const itemPk = pkByIdent.get(key);
+          if (!itemPk) throw new Error(`putBatch: lost pk for ${key}`);
+          return chunkParameters(itemPk, e, this.embeddingToBase64(e.embedding));
+        });
+        // On a partial replacement, a collision with a retained passage
+        // must roll back the checkpoint, including the metadata changes.
+        const insert = options?.preserveDocumentFor?.size ? 'INSERT' : 'INSERT OR REPLACE';
+        await Zotero.DB.queryAsync(
+          `${insert} INTO ${DB_NAME}.chunks
+           (${CHUNK_COLUMNS.join(', ')}) VALUES ${batch.map(() => CHUNK_VALUES).join(',')}`,
+          params);
+      }
+    });
+    this.logger.info(`Stored ${embeddings.length} embeddings`);
   }
 
-  private writeTransaction(body: () => Promise<void>): Promise<void> {
-    return this.keepAttached(() => Zotero.DB.executeTransaction(() => {
+  private invalidatingWrite(write: () => Promise<void>): Promise<void> {
+    return this.keepAttached(() => withIndexWrite(this.generation, async () => {
+      this.requireRunning();
+      try {
+        await write();
+      } finally {
+        // Publish the revision before waking readers, even on rollback.
+        this.invalidateCache();
+      }
+    }));
+  }
+
+  private invalidatingTransaction(body: () => Promise<void>): Promise<void> {
+    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(() => {
       // Zotero may have queued this transaction behind another writer.
       this.requireRunning();
       return body();
     }));
-  }
-
-  /**
-   * Zotero's queryAsync does not wait for an open transaction, so a load can read
-   * deletions before they commit. Invalidate even on rollback, or it is kept.
-   */
-  private async invalidatingTransaction(body: () => Promise<void>): Promise<void> {
-    try {
-      await this.writeTransaction(body);
-    } finally {
-      this.invalidateCache();
-    }
   }
 
   /**
@@ -1195,7 +1185,9 @@ export class VectorStoreSQLite {
   private async readEmbeddings(
     where: string, params: (number | string)[], firstOnly = false,
   ): Promise<PaperEmbedding[]> {
+    const revision = this.generation.value;
     await this.ensureInit();
+    checkGeneration(this.generation, revision);
     const rows: PaperEmbedding[] = [];
     await this.readRows(
       `SELECT i.item_pk, i.library_key, i.item_key, i.title, i.abstract, i.indexed_at, i.content_hash,
@@ -1243,7 +1235,9 @@ export class VectorStoreSQLite {
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (itemPks.length === 0 || terms.length === 0) return out;
+    const revision = this.generation.value;
     await this.ensureInit();
+    checkGeneration(this.generation, revision);
 
     const pks = Array.from(new Set(itemPks));
     const patterns = terms.map(escapeLikePattern);
@@ -1291,6 +1285,7 @@ export class VectorStoreSQLite {
   ): Promise<Map<string, string>> {
     const out = new Map<string, string>();
     if (pairs.length === 0) return out;
+    const revision = this.generation.value;
     await this.ensureInit();
     const model = modelId || getActiveModelId();
 
@@ -1301,6 +1296,7 @@ export class VectorStoreSQLite {
     const entries = Array.from(unique.values());
     // Each pair probes the complete primary key. 801 parameters at most.
     for (let start = 0; start < entries.length; start += 400) {
+      checkGeneration(this.generation, revision);
       const batch = entries.slice(start, start + 400);
       await this.readRows(
         `SELECT c.item_pk, c.chunk_index, c.chunk_text
@@ -1316,17 +1312,18 @@ export class VectorStoreSQLite {
   }
 
   /** Search supplies its model. A no-argument call still serves all-model diagnostics. */
-  async getAllCached(libraryId?: number, modelId?: string): Promise<CachedEmbedding[]> {
+  async getAllCached(libraryId?: number, modelId?: string, generation?: number): Promise<CachedEmbedding[]> {
     const libraryKey = libraryId === undefined ? undefined : libraryKeyFromLocalID(libraryId);
     if (libraryKey === null) return [];
     await this.ensureInit();
     // Read failures must be distinguishable from a successful empty index.
-    return this.cache.get({ modelId, libraryKey });
+    return this.cache.get({ modelId, libraryKey }, generation);
   }
 
   /** Stream only the metadata and vectors required by the requested scope. */
   private async loadForCache({ modelId, libraryKey }: CacheScope): Promise<CachedEmbedding[]> {
     this.logger.debug('loadForCache(): reading the index...');
+    const revision = this.generation.value;
     const decoder = new VectorDecoder();
     const rows: CachedEmbedding[] = [];
     let unreadable = 0;
@@ -1380,6 +1377,7 @@ export class VectorStoreSQLite {
       : `${DB_NAME}.chunks c JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk`;
     const order = scoped ? 'i.item_pk, c.chunk_index, c.model_id' : key;
     for (let page = 1; ; page++) {
+      checkGeneration(this.generation, revision);
       const start = rows.length;
       const last = rows[start - 1];
       const bindings = [...params];
@@ -1585,8 +1583,11 @@ export class VectorStoreSQLite {
   async getIndexedLibraryKeys(keys: string[]): Promise<Set<string>> {
     const covered = new Set<string>();
     if (!keys.length) return covered;
+    // Unscoped keyword searches consult group coverage even without vectors.
+    const revision = this.generation.value;
     await this.ensureInit();
     for (let i = 0; i < keys.length; i += 200) {
+      checkGeneration(this.generation, revision);
       const batch = keys.slice(i, i + 200);
       const rows = await Zotero.DB.columnQueryAsync(
         `WITH wanted(key) AS (VALUES ${batch.map(() => '(?)').join(',')})
@@ -1597,6 +1598,7 @@ export class VectorStoreSQLite {
          )`, batch);
       for (const key of rows) covered.add(key);
     }
+    checkGeneration(this.generation, revision);
     return covered;
   }
 

@@ -30,6 +30,12 @@ Methods that don't need the embedding pipeline (`findSimilar`, `getStats`, `isRe
 
 ## Methods
 
+### Search during indexing
+
+`searchQueries`, `search`, `findSimilar` and `findSimilarByIdentity` retry a request if an index change would mix revisions. Pass `onRetry` to receive one notification when recovery starts. Pass an `AbortSignal` as `signal` to cancel your request. Cancellation rejects with `AbortError` and leaves other readers and indexing alone.
+
+Recovery has a two-second budget from the first conflict. If it expires, the promise rejects with `SearchBusyError`. The initial model load and inference may take longer. Handle this error separately from an empty result. These options apply to JavaScript calls only.
+
 ### `searchQueries(queries, options?)`
 
 Use the same search modes and preferences as the ZotSeek window. This example returns up to 100 papers matching either input.

@@ -139,14 +139,14 @@ test('different models wait, then share a new load even when the previous model 
   assert.deepEqual(calls, ['A', 'B']);
 });
 
-test('two invalidations abort the read, without poisoning the next one', async () => {
+test('a diagnostic read reports a second conflict without poisoning the next one', async () => {
   const generation = { value: 0 };
   let loads = 0;
   const cache = new EmbeddingCache(async () => {
     if (++loads <= 2) generation.value++;
     return [row(loads)];
   }, () => {}, generation);
-  await assert.rejects(cache.get(), /changed twice/);
+  await assert.rejects(cache.get(), /Index changed/);
   assert.equal(loads, 2);
   assert.equal((await cache.get())[0].itemPk, 3);
 });
