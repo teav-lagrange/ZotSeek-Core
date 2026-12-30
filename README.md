@@ -2,7 +2,7 @@
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** [Download v2.1.0-alpha-4 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-4). This pre-release is for testing.
+**Requires Zotero 11.x.** [Download v2.1.0-alpha-5 and read the release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-5). This pre-release is for testing. If you already use alpha-4, you can keep it and read the updated guides below.
 
 **Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
 
@@ -28,9 +28,10 @@ Search your Zotero library by meaning, by keyword or both. Find related papers f
 | I want to… | Read |
 | --- | --- |
 | Search, change settings or repair an index | [User guide](docs/USER_GUIDE.md) |
-| Connect a client or another plugin | [MCP](docs/MCP.md) · [REST](docs/REST.md) · [OpenAPI](api/openapi.yaml) · [JavaScript API](docs/API.md) |
+| Connect an AI client | [MCP setup](docs/MCP.md#setup) · [Available tools](docs/MCP.md#mcp-tools) · [Data access](docs/MCP.md#security) |
+| Write a script or integrate another plugin | [REST](docs/REST.md) · [OpenAPI 3.1.2 contract](api/openapi.yaml) · [JavaScript API](docs/API.md) |
 | Understand ranking, storage and performance | [Search architecture](docs/SEARCH_ARCHITECTURE.md) |
-| Build or contribute | [Local build](docs/DEVELOPMENT.md#build-and-test) · [Contributing](CONTRIBUTING.md) |
+| Build or contribute | [Local build](docs/DEVELOPMENT.md#build-and-test) · [API generation](docs/DEVELOPMENT.md#local-api-reference) · [Contributing](CONTRIBUTING.md) |
 | Review changes | [Changelog](CHANGELOG.md) |
 
 Some screenshots, technical notes and measurements come from earlier versions of ZotSeek. They may differ from this alpha.
