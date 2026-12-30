@@ -98,6 +98,8 @@ export class VectorStoreSQLite {
   private initialized = false;
   /** The init attempt in flight, shared by concurrent callers. */
   private initPromise: Promise<void> | null = null;
+  private shutdownPromise?: Promise<void>;
+  private readonly pending = new Set<Promise<unknown>>();
   private attached = false;
   private onConnectRegistered = false;
   private cache = new EmbeddingCache(
@@ -111,6 +113,22 @@ export class VectorStoreSQLite {
 
   constructor() {
     this.logger = new Logger('VectorStoreSQLite');
+  }
+
+  private requireRunning(): void {
+    if (this.shutdownPromise) throw new Error('ZotSeek store has shut down');
+  }
+
+  /** Register before entering Zotero, whose callbacks may initiate shutdown.
+   * An admitted write must finish its commit or rollback before DETACH. */
+  private keepAttached<T>(work: () => Promise<T>): Promise<T> {
+    this.requireRunning();
+    const operation = Promise.resolve().then(() => {
+      this.requireRunning();
+      return work();
+    });
+    this.pending.add(operation);
+    return operation.finally(() => this.pending.delete(operation));
   }
 
   /**
@@ -127,13 +145,14 @@ export class VectorStoreSQLite {
    * - Creates tables in the attached database
    */
   async init(): Promise<void> {
+    this.requireRunning();
     if (this.initialized) return;
     // Concurrent callers share one attempt. Startup work and the item column's
     // lazy init can both get here first; two attempts each ran ATTACH, and the
     // second failed with "database zotseek is already in use". A failed
     // attempt is not cached, so a later call retries.
     if (this.initPromise) return this.initPromise;
-    this.initPromise = this.runInit();
+    this.initPromise = this.keepAttached(() => this.runInit());
     try {
       await this.initPromise;
     } finally {
@@ -151,6 +170,7 @@ export class VectorStoreSQLite {
       }
 
       await this.openIndex();
+      this.requireRunning();
 
       this.initialized = true;
       this.logger.info('SQLite store initialized successfully');
@@ -162,6 +182,7 @@ export class VectorStoreSQLite {
       // Get count
       const count = await this.getCount();
       const itemCount = await this.getItemCount();
+      this.requireRunning();
       this.logger.info(`SQLite store has ${count} embedding chunks for ${itemCount} items`);
     } catch (error: any) {
       const errorMsg = error?.message || String(error);
@@ -174,6 +195,7 @@ export class VectorStoreSQLite {
    * Attach the ZotSeek database to Zotero's connection
    */
   protected async attachDatabase(): Promise<void> {
+    this.requireRunning();
     if (this.attached) return;
 
     const dbPath = this.getDbPath();
@@ -182,6 +204,7 @@ export class VectorStoreSQLite {
     try {
       // Check if already attached (e.g., from a previous session that didn't clean up)
       const databases = await Zotero.DB.queryAsync("PRAGMA database_list");
+      this.requireRunning();
       const alreadyAttached = databases?.find((db: any) => db.name === DB_NAME);
 
       if (alreadyAttached) {
@@ -191,10 +214,11 @@ export class VectorStoreSQLite {
         return;
       }
 
-      if (!this.initialized) await importIfNeeded(dbPath);
+      if (!this.initialized) await importIfNeeded(dbPath, () => this.requireRunning());
       else if (!await IOUtils.exists(dbPath)) throw new Error('Core index missing after disconnect');
 
-      // Attach the database
+      // ATTACH would recreate a file removed by uninstall.
+      this.requireRunning();
       await Zotero.DB.queryAsync(`ATTACH DATABASE ? AS ${DB_NAME}`, [dbPath]);
       this.attached = true;
       this.logger.info('Database attached successfully');
@@ -263,7 +287,7 @@ export class VectorStoreSQLite {
   async recoverAttachment(): Promise<void> {
     // A reconnect drops the ATTACH, so the `attached` flag is stale by
     // definition -- but if we never finished init() there is nothing to restore.
-    if (!this.initialized) return;
+    if (!this.isReady()) return;
     try {
       await this.reattachAfterConnectionLoss();
     } catch (e: any) {
@@ -293,11 +317,13 @@ export class VectorStoreSQLite {
 
   /** A recycled connection should see the same, already migrated index. */
   private async reattachAfterConnectionLoss(): Promise<void> {
-    this.logger.warn('zotseek database attachment was lost; re-attaching...');
-    this.attached = false;
-    await this.openIndex(true);
-    this.invalidateCache();
-    this.logger.info('zotseek database re-attached successfully');
+    await this.keepAttached(async () => {
+      this.logger.warn('zotseek database attachment was lost; re-attaching...');
+      this.attached = false;
+      await this.openIndex(true);
+      this.invalidateCache();
+      this.logger.info('zotseek database re-attached successfully');
+    });
   }
 
   private async openIndex(reconnecting = false): Promise<void> {
@@ -700,7 +726,7 @@ export class VectorStoreSQLite {
     }
 
     // Separate statements, no transaction: a failure part-way has still written.
-    try {
+    return this.keepAttached(async () => {
       const itemPk = await this.getOrCreateItemPk({
         libraryKey: embedding.libraryKey,
         itemKey: embedding.itemKey,
@@ -728,9 +754,7 @@ export class VectorStoreSQLite {
       `, chunkParameters(itemPk, embedding, embeddingStr));
 
       this.logger.debug(`Stored chunk for (${embedding.libraryKey}, ${embedding.itemKey}) idx=${chunkIndex}`);
-    } finally {
-      this.invalidateCache();
-    }
+    }).finally(() => this.invalidateCache());
   }
 
   /**
@@ -770,7 +794,7 @@ export class VectorStoreSQLite {
     }
 
     try {
-      await Zotero.DB.executeTransaction(async () => {
+      await this.writeTransaction(async () => {
         // Resolve all unique items to item_pks (insert-or-update)
         const pkByIdent = new Map<string, number>();
         const seenModels = new Set<string>();
@@ -850,13 +874,21 @@ export class VectorStoreSQLite {
     }
   }
 
+  private writeTransaction(body: () => Promise<void>): Promise<void> {
+    return this.keepAttached(() => Zotero.DB.executeTransaction(() => {
+      // Zotero may have queued this transaction behind another writer.
+      this.requireRunning();
+      return body();
+    }));
+  }
+
   /**
    * Zotero's queryAsync does not wait for an open transaction, so a load can read
    * deletions before they commit. Invalidate even on rollback, or it is kept.
    */
   private async invalidatingTransaction(body: () => Promise<void>): Promise<void> {
     try {
-      await Zotero.DB.executeTransaction(body);
+      await this.writeTransaction(body);
     } finally {
       this.invalidateCache();
     }
@@ -1825,17 +1857,19 @@ export class VectorStoreSQLite {
 
     const stringValue = typeof value === 'string' ? value : JSON.stringify(value);
 
-    await Zotero.DB.queryAsync(`
+    await this.keepAttached(() => Zotero.DB.queryAsync(`
       INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES (?, ?)
-    `, [key, stringValue]);
+    `, [key, stringValue]));
   }
 
   /**
    * Ensure store is initialized
    */
   protected async ensureInit(): Promise<void> {
+    this.requireRunning();
     if (!this.initialized) {
       await this.init();
+      this.requireRunning();
       return;
     }
 
@@ -1853,22 +1887,31 @@ export class VectorStoreSQLite {
     if (!(await this.isAttachmentLive())) {
       await this.reattachAfterConnectionLoss();
     }
+    this.requireRunning();
   }
 
   /**
    * Check if store is ready
    */
   isReady(): boolean {
-    return this.initialized;
+    return this.initialized && !this.shutdownPromise;
   }
 
-  /**
-   * Close the vector store and detach the database
-   */
-  async close(): Promise<void> {
+  /** Stop admission synchronously. An old instance stays stopped even if a
+   * later plugin instance opens the same database on Zotero's connection. */
+  shutdown(): Promise<void> {
+    return this.shutdownPromise ??= Promise.allSettled(this.pending).then(() => this.finishClose());
+  }
+
+  /** A regular close still permits the next access to initialize the store. */
+  close(): Promise<void> {
+    return this.shutdownPromise ?? this.finishClose();
+  }
+
+  private async finishClose(): Promise<void> {
+    this.initialized = false;
     this.invalidateCache();
     await this.detachDatabase();
-    this.initialized = false;
     this.logger.debug('SQLite store closed');
   }
 
@@ -1879,12 +1922,16 @@ export class VectorStoreSQLite {
    */
   async compactDatabase(): Promise<{ beforeBytes: number; afterBytes: number }> {
     await this.ensureInit();
+    return this.keepAttached(() => this.compact());
+  }
 
+  private async compact(): Promise<{ beforeBytes: number; afterBytes: number }> {
     const dbPath = this.getDbPath();
     const tempPath = dbPath + '.' + Zotero.Utilities.randomString(16) + '.compact';
 
     // Get size before
     const beforeInfo = await IOUtils.stat(dbPath);
+    this.requireRunning();
     const beforeBytes = beforeInfo.size;
 
     this.logger.info(`Compacting database (current size: ${beforeBytes} bytes)...`);
@@ -1894,12 +1941,14 @@ export class VectorStoreSQLite {
       // Note: VACUUM INTO does not support parameter binding in SQLite's grammar
       const safePath = tempPath.replace(/'/g, "''");
       await Zotero.DB.queryAsync(`VACUUM ${DB_NAME} INTO '${safePath}'`);
+      this.requireRunning();
 
       // Detach current database
       await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
       this.attached = false;
 
       // Replace original with compacted copy
+      this.requireRunning();
       await IOUtils.move(tempPath, dbPath);
 
       // Revalidate ownership and structure before accepting new requests.
@@ -1921,7 +1970,7 @@ export class VectorStoreSQLite {
       try { await IOUtils.remove(tempPath); } catch (e) { /* ignore */ }
       // A failed move still leaves the original in place. Recover before
       // yielding the writer, including when a deferred deletion is waiting.
-      if (!this.attached) {
+      if (!this.attached && !this.shutdownPromise) {
         try { await this.openIndex(true); }
         catch (recovery) {
           this.initialized = false;

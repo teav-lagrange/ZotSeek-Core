@@ -118,7 +118,7 @@ test('a non-interruptible clear has no pause or cancel and can dismiss errors', 
   assert.equal(scheduled.size, 0);
 });
 
-test('shutdown cancels active work and releases references to completed operations', () => {
+test('explicit cancellation stops active work and releases completed operations', () => {
   const first = fixture(), second = fixture();
   first.progress.pause();
   second.progress.complete('complete');

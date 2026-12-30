@@ -10,8 +10,11 @@ interface ProgressOptions {
 }
 
 const active = new Set<StableProgressWindow>();
-export function closeProgressWindows(): void {
-  for (const progress of active) progress.cancel();
+export function closeProgressWindows(reason: 'cancel' | 'shutdown' = 'cancel'): void {
+  for (const progress of active) {
+    if (reason === 'shutdown') progress.close();
+    else progress.cancel();
+  }
 }
 
 /** One operation owns its own non-modal window. The state survives asynchronous loading. */

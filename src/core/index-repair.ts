@@ -63,9 +63,11 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     });
   }
 
+  indexingEngine.checkRunning();
   const clearMarker = rememberScope(ctx.items ? undefined : { type: 'repair', modelId }, items.length, logger);
 
   const checkpoint = async () => {
+    indexingEngine.checkRunning();
     if (progress) {
       await progress.waitIfPaused();
       if (progress.isCancelled()) throw new RepairStopped('Cancelled by user');

@@ -5,12 +5,24 @@
 
 var chromeHandle;
 var instance;
+var pendingStartup;
+var pendingShutdown;
 
 function install(data, reason) {}
 
 async function startup({ id, version, resourceURI, rootURI }, reason) {
   Zotero.debug("[ZotSeek Bootstrap] Waiting for initialization...");
+  // Disable can run before the bundle even exists.
+  const token = pendingStartup = {};
   await Zotero.initializationPromise;
+  if (pendingStartup !== token) return;
+  // Zotero loads locales asynchronously on enable. A disable may already
+  // have finished *before* this startup callback was even dispatched.
+  if (reason === ADDON_ENABLE) {
+    const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+    const addon = await AddonManager.getAddonByID(id);
+    if (pendingStartup !== token || !addon?.isActive || addon.userDisabled) return;
+  }
   Zotero.debug("[ZotSeek Bootstrap] Zotero initialized");
 
   if (Zotero.ZotSeek != null) {
@@ -66,7 +78,7 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   Zotero.ZotSeek = instance;
   instance.setInfo({ id, version, rootURI });
   await instance.hooks.onStartup();
-  Zotero.debug("[ZotSeek Bootstrap] Startup complete");
+  if (pendingStartup === token) Zotero.debug("[ZotSeek Bootstrap] Startup complete");
 }
 
 function onMainWindowLoad({ window: win }) {
@@ -87,17 +99,24 @@ function onLibraryViewUnload({ window: win, libraryView }) {
 }
 
 async function shutdown({ id, version, resourceURI, rootURI }, reason) {
+  pendingStartup = null;
   if (reason === APP_SHUTDOWN) {
     return;
   }
 
+  // Stop forwarding window events while the instance drains its writes.
+  const stopping = instance;
+  const chrome = chromeHandle;
+  instance = null;
+  chromeHandle = null;
   try {
-    await instance?.hooks.onShutdown();
+    if (stopping) {
+      pendingShutdown = stopping.hooks.onShutdown();
+      await pendingShutdown;
+    }
   } finally {
-    if (instance && Zotero.ZotSeek === instance) delete Zotero.ZotSeek;
-    instance = null;
-    chromeHandle?.destruct();
-    chromeHandle = null;
+    if (stopping && Zotero.ZotSeek === stopping) delete Zotero.ZotSeek;
+    chrome?.destruct();
   }
 }
 
@@ -126,6 +145,9 @@ async function uninstall(data, reason) {
   // Clear credentials and history even if the data directory is unavailable.
   clearZotSeekPreferences();
   try {
+    // A slow transaction may outlive the bounded disable callback.
+    const result = await pendingShutdown;
+    await result?.indexClosed;
     // The build includes the same ownership checks used when opening the index.
     await ZotSeekIndex.removeOwnedIndex();
   } catch (error) {

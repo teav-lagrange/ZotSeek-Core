@@ -145,7 +145,7 @@ export class ItemTreeIndexColumn {
         });
         await itemsView.reloadColumnPrefs();
       }
-      Zotero.Prefs.set(pref, true, true);
+      if (this.registeredKey === key) Zotero.Prefs.set(pref, true, true);
     } catch (error) {
       this.logger.warn('Could not initialize column visibility', error);
     }

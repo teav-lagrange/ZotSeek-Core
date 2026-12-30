@@ -61,7 +61,7 @@ function ownsMarker(raw: string): boolean {
 }
 
 function clearPendingScope(raw: string): void {
-  if (!ownsMarker(raw)) return;
+  if (indexingEngine.stopped || !ownsMarker(raw)) return;
   try { getZotero()?.Prefs.clear(PENDING_INDEX_SCOPE, true); } catch { /* best effort */ }
 }
 
@@ -82,7 +82,7 @@ export function rememberScope(
   scope: BulkScope | undefined, count: number, logger: Pick<Logger, 'debug'>,
 ): () => void {
   const noop = () => {};
-  if (!scope) return noop;
+  if (indexingEngine.stopped || !scope) return noop;
   try {
     const current = pendingScope();
     const raw = JSON.stringify(scope);
@@ -107,7 +107,7 @@ async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string): P
   const store = await ctx.ready();
   if (!store) return;
   const count = await store.countIndexedItems(modelId);
-  if (!ownsMarker(raw)) return;
+  if (indexingEngine.stopped || !ownsMarker(raw)) return;
   if (!count || !ctx.confirm(getString('repair-title'), getString('repair-resumeMessage', { count }))) {
     return clearPendingScope(raw);
   }
@@ -155,7 +155,7 @@ async function resumeItems(ctx: ResumeContext, scope: ItemScope, raw: string): P
   }
   const regular = resolved.items.filter((item: any) => item?.isRegularItem?.());
   const { targets } = await indexingEngine.select(store, regular, scope.type === 'notes-backfill' ? 'backfill' : 'bulk');
-  if (!ownsMarker(raw)) return;
+  if (indexingEngine.stopped || !ownsMarker(raw)) return;
   if (!targets.length) return clearPendingScope(raw);
   const message = getString('resume-message', { count: targets.length, scope: resolved.label });
   if (!ctx.confirm(getString('resume-title'), message)) return clearPendingScope(raw);
