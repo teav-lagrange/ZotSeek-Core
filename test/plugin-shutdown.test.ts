@@ -8,7 +8,10 @@ import { runInNewContext } from 'node:vm';
 import { bootstrapScope } from './helpers/bootstrap';
 import { VectorStoreSQLite } from '../src/core/vector-store-sqlite';
 import { PluginLifecycle } from '../src/plugin-lifecycle';
-import { IndexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine, PENDING_INDEX_SCOPE } from '../src/core/indexing-engine';
+import { checkAndOfferResume } from '../src/core/indexing-resume';
+import { runBulkIndex } from '../src/ui/bulk-index-controller';
+import { closeProgressWindows } from '../src/utils/stable-progress';
 import { autoIndexManager } from '../src/core/auto-index-manager';
 import { removeOwnedIndex } from '../src/core/index-schema';
 import { getActiveModelId } from '../src/core/model-registry';
@@ -317,5 +320,88 @@ for (const readers of [1, 3]) {
     assert.equal(await replacement.getMetadata('test'), 'written');
     await next.stop();
     assert.equal(attached(), false);
+  });
+}
+
+for (const action of ['quit', 'upgrade', 'disable', 'cancel', 'finish']) {
+  test(action + ' during a scoped run persists the correct work across restart', async t => {
+    const { z, store } = fixture(t);
+    const gate = barrier();
+    const model = getActiveModelId();
+    let batches = 0;
+    const pipeline = {
+      async init() {}, async setModel() {}, getModelId: () => model, isServerBacked: () => true,
+      async embedDocuments(texts: string[]) {
+        if (++batches === 2) await gate.wait();
+        return texts.map(() => [1, 0]);
+      },
+      async embed(): Promise<never> { throw Error('unexpected worker call'); },
+    };
+    const engine = new IndexingEngine(pipeline);
+    const { lifecycle } = plugin(z, engine, store);
+    const saved: unknown[] = [];
+    const globals = globalThis as any;
+    globals.Services = { prefs: { savePrefFile() { saved.push(z.prefs.get(PENDING_INDEX_SCOPE)); } } };
+    t.after(() => { delete globals.Services; });
+    const items = Array.from({ length: 26 }, (_, i) => ({
+      id: i + 1, key: 'TEST' + String(i).padStart(4, '0'), libraryID: 1,
+      getDisplayTitle: () => 'Test ' + i, getField: () => '', getTags: () => [],
+      isAttachment: () => false, isNote: () => false, isRegularItem: () => true,
+    }));
+    z.Libraries.get = () => ({ libraryType: 'user' });
+    z.Libraries.userLibraryID = 1;
+    z.Items.get = (id: number) => items[id - 1];
+    z.prefs.set('zotseek.indexingMode', 'abstract');
+    const host = bootstrapScope(z, () => ({
+      setInfo() {}, hooks: {
+        onStartup: () => store.init(), onShutdown: () => lifecycle.stop(), onAppQuit: () => lifecycle.onAppQuit(),
+      },
+    }));
+    await host.start();
+    assert.equal(host.observerCount(), 1);
+    const scope = { type: 'library' as const, libraryId: 1 };
+    const ctx = { ready: async () => store, logger, invalidate() {} };
+    const job = runBulkIndex(ctx, items, scope, false, engine);
+    await Promise.race([gate.entered, job.then(() => assert.fail('second batch never started'))]);
+    assert.deepEqual(saved, [JSON.stringify(scope)]);
+    assert.equal(await store.getCount(), 10);
+    if (action === 'quit') {
+      host.quit();
+      assert.equal(engine.stopped, true);
+      await host.stop(2);
+    }
+    if (action === 'disable' || action === 'upgrade') await host.stop(action === 'upgrade' ? 7 : 4);
+    if (action === 'cancel') closeProgressWindows();
+    gate.release();
+    const interrupted = action !== 'finish' && action !== 'cancel';
+    if (interrupted) await assert.rejects(job, /shutdown/);
+    else {
+      assert.equal((await job).status, action === 'finish' ? 'completed' : 'cancelled');
+      await host.stop();
+    }
+    assert.equal(host.observerCount(), 0);
+    if (action === 'quit') await store.shutdown(); // The host closes the DB at application exit.
+    assert.deepEqual(saved, interrupted ? [JSON.stringify(scope)] : [JSON.stringify(scope), undefined]);
+
+    const replacement = new VectorStoreSQLite();
+    await replacement.init();
+    assert.equal(await replacement.getCount(), action === 'finish' ? 26 : 10);
+    const ready = async () => replacement;
+    let prompts = 0;
+    await checkAndOfferResume({
+      ready, logger, confirm() { prompts++; return true; },
+      api: { getLibraryItems: async (): Promise<any[]> => items, getAllLibraryItems: assert.fail, getCollectionItems: assert.fail },
+      backfill: () => assert.fail('unexpected backfill'), repair: assert.fail,
+      async index(remaining, pending) {
+        assert.deepEqual(remaining, items.slice(10));
+        assert.deepEqual(pending, scope);
+        const resumed = await runBulkIndex({ ...ctx, ready }, remaining, pending, false, new IndexingEngine(pipeline));
+        assert.equal(resumed.status, 'completed');
+      },
+    });
+    assert.equal(prompts, Number(interrupted));
+    assert.deepEqual(saved, [JSON.stringify(scope), undefined]);
+    assert.equal(await replacement.getCount(), action === 'cancel' ? 10 : 26);
+    await replacement.shutdown();
   });
 }

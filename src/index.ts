@@ -179,6 +179,7 @@ class ZotSeekPlugin {
   // Hooks for bootstrap.js
   public hooks = {
     onStartup: () => this.onStartup(),
+    onAppQuit: () => this.lifecycle.onAppQuit(),
     onShutdown: () => this.onShutdown(),
     onMainWindowLoad: (win: Window) => this.onMainWindowLoad(win),
     onMainWindowUnload: (win: Window) => this.onMainWindowUnload(win),

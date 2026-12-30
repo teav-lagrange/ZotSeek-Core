@@ -7,6 +7,7 @@ var chromeHandle;
 var instance;
 var pendingStartup;
 var pendingShutdown;
+var quitObserver;
 
 function install(data, reason) {}
 
@@ -56,6 +57,7 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   const ctx = {
     rootURI,
     Zotero,
+    Services,
     // Provide document for fake browser environment
     document: Zotero.getMainWindow()?.document,
   };
@@ -84,6 +86,10 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   instance = ctx.addon;
   Zotero.ZotSeek = instance;
   instance.setInfo({ id, version, rootURI });
+  // APP_SHUTDOWN can arrive after the progress window's unload event.
+  // Wait for a granted quit, since a quit request can still be cancelled.
+  quitObserver = { observe: instance.hooks.onAppQuit };
+  Services.obs.addObserver(quitObserver, "quit-application-granted");
   await instance.hooks.onStartup();
   if (pendingStartup === token) Zotero.debug("[ZotSeek Bootstrap] Startup complete");
 }
@@ -120,7 +126,12 @@ function shareShutdown(shutdown) {
 
 async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   pendingStartup = null;
+  if (quitObserver) {
+    Services.obs.removeObserver(quitObserver, "quit-application-granted");
+    quitObserver = null;
+  }
   if (reason === APP_SHUTDOWN) {
+    instance?.hooks.onAppQuit();
     return;
   }
 
