@@ -47,7 +47,7 @@ async function setup(t: TestContext) {
   return { ...f, peer, status, writes };
 }
 
-for (const read of ['none', 'status', 'statistics', 'failure']) {
+for (const read of ['none', 'status', 'statistics', 'repair count', 'failure']) {
   test('#195 replacement with ' + read, async t => {
     const { store, peer, hooks, attached, connections, dir, status, writes } = await setup(t);
     const paused = barrier();
@@ -62,6 +62,9 @@ for (const read of ['none', 'status', 'statistics', 'failure']) {
     if (read === 'status' || read === 'failure') pending.push(status(), status(peer));
     if (read === 'statistics' || read === 'failure') {
       pending.push(peer.getStats().then(stats => assert.equal(stats.totalChunks, 2)));
+    }
+    if (read === 'repair count') {
+      pending.push(peer.countIndexedItems(getActiveModelId(), true).then(n => assert.equal(n, 2)));
     }
     if (read !== 'none') await Promise.all(connections.map(reconnect => reconnect()));
     await setImmediate();
