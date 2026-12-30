@@ -108,6 +108,8 @@ async function embedChunks(
     try {
       embeddings.set(chunk.id, await embedOnce(chunk.text));
     } catch (embedException: any) {
+      // A terminated worker must not be retried as a bad chunk.
+      await onProgress(i);
       // Retry once before giving up on this chunk
       try {
         nativeLog.debug(`Embedding failed for chunk ${chunk.id}, retrying: ${embedException?.message || embedException}`);

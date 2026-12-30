@@ -144,11 +144,9 @@ export class AutoIndexManager {
       return;
     }
 
-    // Unregister notifier
-    if (this.notifierID) {
-      Zotero.Notifier.unregisterObserver(this.notifierID);
-      this.notifierID = null;
-    }
+    this.running = false;
+    const notifierID = this.notifierID;
+    this.notifierID = null;
 
     // Clear batch timer
     if (this.batchTimer) {
@@ -166,7 +164,7 @@ export class AutoIndexManager {
     this.waitingForPDF.clear();
     this.pendingItems.clear();
 
-    this.running = false;
+    if (notifierID) Zotero.Notifier.unregisterObserver(notifierID);
     this.logger.info('Auto-index monitoring stopped');
   }
 
@@ -209,8 +207,10 @@ export class AutoIndexManager {
 
     try {
       for (const rawId of ids) {
+        if (!this.running) return;
         const itemId = rawId as number;
         const item = await Zotero.Items.getAsync(itemId);
+        if (!this.running) return;
         if (!item) continue;
 
         // A note add/modify/trash re-indexes the item the note belongs to.
@@ -227,7 +227,9 @@ export class AutoIndexManager {
           // would be paying.
           if (!isNoteIndexingEnabled()) continue;
           await waitForLibraryItems([item.libraryID]);
+          if (!this.running) return;
           const parent = await Zotero.Items.getAsync(item.parentID as number);
+          if (!this.running) return;
           if (parent && !parent.deleted && this.shouldProcess(parent)) {
             const verb = event === 'trash' ? 'Note trashed on' : event === 'modify' ? 'Note edited on' : 'Note added on';
             this.logger.info(`${verb}: ${parent.id}`);
@@ -243,6 +245,7 @@ export class AutoIndexManager {
         // or bulk metadata edits, which would otherwise serialize a 2s delay
         // per touched item inside this loop.
         if (event === 'add') await waitForLibraryItems([item.libraryID]);
+        if (!this.running) return;
         if (event === 'add' && this.shouldProcess(item)) {
           this.logger.info(`New item detected: ${item.id}`);
           // Small delay to let attachments arrive
@@ -373,6 +376,7 @@ export class AutoIndexManager {
    * Enqueue item if it's ready (has PDF and not already indexed)
    */
   private async enqueueIfReady(item: any): Promise<void> {
+    if (!this.running) return;
     const itemId = item.id;
 
     // Already in queue
@@ -387,7 +391,10 @@ export class AutoIndexManager {
     }
 
     // Check for PDF attachment
-    if (await this.hasPDFAttachment(item)) {
+    if (!this.running) return;
+    const hasPdf = await this.hasPDFAttachment(item);
+    if (!this.running) return;
+    if (hasPdf) {
       // Ready to index
       this.clearWaitingState(itemId);
       this.pendingItems.add(itemId);
@@ -497,7 +504,7 @@ export class AutoIndexManager {
       const validItems = items.filter((item: any) =>
         item && !item.deleted && !item.isNote() && !item.isAttachment());
 
-      if (validItems.length > 0) {
+      if (this.running && validItems.length > 0) {
         // Trigger indexing via callback
         await this.indexCallback(validItems);
         this.logger.info(`Auto-indexed ${validItems.length} item(s)`);

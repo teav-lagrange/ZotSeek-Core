@@ -74,6 +74,8 @@ export interface IVectorStore {
   setMetadata(key: string, value: any): Promise<void>;
   isReady(): boolean;
   close(): Promise<void>;
+  /** Permanently stop this instance and detach once active writes have settled. */
+  shutdown(): Promise<void>;
   getDatabasePath(): string;
 }
 

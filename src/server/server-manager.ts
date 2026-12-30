@@ -81,9 +81,11 @@ export function initServerManager(): void {
     if (Zotero.Prefs.get(MCP_SERVER_PREF, true) === true) {
       registerEndpoints();
     }
-    observerSymbol = Zotero.Prefs.registerObserver(
+    let observer: symbol;
+    observer = Zotero.Prefs.registerObserver(
       MCP_SERVER_PREF,
       (value: any) => {
+        if (!observerSymbol || observerSymbol !== observer) return;
         if (value === true) {
           registerEndpoints();
         } else {
@@ -92,6 +94,7 @@ export function initServerManager(): void {
       },
       true
     );
+    observerSymbol = observer;
   } catch (e: any) {
     logger.warn(`Server manager init failed: ${e?.message || e}`);
   }
@@ -99,10 +102,9 @@ export function initServerManager(): void {
 
 export function shutdownServerManager(): void {
   try {
-    if (observerSymbol) {
-      Zotero.Prefs.unregisterObserver(observerSymbol);
-      observerSymbol = null;
-    }
+    const observer = observerSymbol;
+    observerSymbol = null;
+    if (observer) Zotero.Prefs.unregisterObserver(observer);
   } catch {
     // ignore
   }

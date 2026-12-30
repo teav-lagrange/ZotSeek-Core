@@ -149,6 +149,7 @@ async function processBulk(
   const { logger } = ctx;
   const checkpoint = async () => {
     await progressWindow.waitIfPaused();
+    engine.checkRunning();
     if (progressWindow.isCancelled()) throw new IndexingCancelled('Cancelled by user');
   };
   progressWindow.updateProgress(getString('indexing-initStorage'), null);
@@ -217,6 +218,7 @@ export function runLibraryIndex(
   if (engine.busy) return Promise.resolve({ status: 'busy' });
   return engine.run<BulkIndexOutcome>(async () => {
     const plan = await resolve();
+    engine.checkRunning();
     if (!plan) return { status: 'cancelled' };
     if (!plan.items.length) return { status: 'empty' };
     return runAdmitted(ctx, engine, plan.items, plan.scope, rebuild);
@@ -237,9 +239,12 @@ async function runAdmitted(
   });
   try {
     const outcome = await processBulk(ctx, engine, progressWindow, items, modelId, kind, rebuild, start);
+    engine.checkRunning();
     finishScope();
     return outcome;
   } catch (error: any) {
+    // Closing a window during teardown must leave the resume marker intact.
+    if (engine.stopped) throw error;
     if (error instanceof IndexingCancelled) {
       logger.info('Indexing cancelled by user');
       showQuickNotification(getString('indexing-cancelled'), 'default', 3000);

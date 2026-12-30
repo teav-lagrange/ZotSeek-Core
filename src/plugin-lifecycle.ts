@@ -7,6 +7,7 @@ import { DEFAULT_EXCLUDE_TAG, DEFAULT_MODE, NUMBER_SETTINGS } from './core/index
 import { indexingEngine } from './core/indexing-engine';
 import { autoIndexManager } from './core/auto-index-manager';
 import { isSearchInProgress } from './core/search-activity';
+import { closeAutoIndexProgress } from './ui/auto-index-controller';
 import { toolbarButton } from './ui/toolbar-button';
 import { itemTreeIndexColumn } from './ui/item-tree-column';
 import { preferencesManager } from './ui/preferences';
@@ -24,6 +25,8 @@ export interface PluginInfo {
   version: string;
   rootURI: string;
 }
+
+type Shutdown = { indexClosed?: Promise<void> };
 
 interface Services {
   info(): PluginInfo | null;
@@ -45,10 +48,15 @@ interface Services {
 export class PluginLifecycle {
   private removeMenus?: () => void;
   private active = false;
+  private stopping?: Promise<Shutdown>;
   private idleRegistered = false;
   private readonly logger: Services['logger'];
 
-  constructor(private readonly services: Services) {
+  constructor(
+    private readonly services: Services,
+    private readonly engine = indexingEngine,
+    private readonly closeTimeoutMs = 5000,
+  ) {
     this.logger = services.logger;
   }
 
@@ -59,20 +67,23 @@ export class PluginLifecycle {
       return;
     }
 
-    // Wait for UI to be ready
+    if (this.active || this.stopping) return;
+    this.active = true;
     await Z.uiReadyPromise;
+    if (!this.active) return;
 
     // Log startup with timestamp
     this.logger.info('=== ZotSeek Starting ===');
     this.logger.info(`Version: ${this.services.info()?.version || 'unknown'}`);
     this.logger.info(`Time: ${new Date().toISOString()}`);
-    this.active = true;
     this.initDefaultPreferences();
     try {
       await this.services.initializeCore();
     } catch (error) {
+      if (!this.active) return;
       this.logger.error(`Failed to initialize core modules: ${error}`);
     }
+    if (!this.active) return;
     this.services.registerCleanup();
     this.services.registerPreferences();
     this.registerModels();
@@ -83,6 +94,7 @@ export class PluginLifecycle {
     void this.resumeBeforeRepair();
     this.registerIdleCompaction();
     await this.registerColumn();
+    if (!this.active) return;
     this.logger.info('=== Plugin Started Successfully ===');
     this.logInstallOrigin();
   }
@@ -122,6 +134,7 @@ export class PluginLifecycle {
     try {
       await this.services.offerRepair();
     } catch (e: any) {
+      if (!this.active) return;
       this.services.repairFailed(`failed: ${e?.message || e}`);
       this.logger.debug(`Repair offer failed: ${e?.message || e}`);
     }
@@ -130,7 +143,9 @@ export class PluginLifecycle {
   private async registerColumn(): Promise<void> {
     try {
       const store = await this.services.ready();
+      if (!this.active) return;
       await itemTreeIndexColumn.register(store);
+      if (!this.active) return;
       this.logger.info('Item-tree index-status column registered');
     } catch (e: any) {
       this.logger.warn(`Could not register item-tree column: ${e?.message || e}`);
@@ -237,7 +252,7 @@ export class PluginLifecycle {
     const Z = getZotero();
 
     if (Z?.Prefs.get('zotseek.autoCompact', true) === false) return;
-    if (indexingEngine.busy) {
+    if (this.engine.busy) {
       this.logger.debug('Idle compaction skipped: indexing in progress');
       return;
     }
@@ -252,29 +267,60 @@ export class PluginLifecycle {
     if (!store?.isReady?.()) return;
 
     const reclaimable = Number(await store.getReclaimableBytes?.()) || 0;
+    if (!this.active) return;
     if (reclaimable < IDLE_COMPACT_MIN_BYTES) {
       this.logger.debug(`Idle compaction skipped: only ${reclaimable} bytes reclaimable`);
       return;
     }
 
     this.logger.info(`Idle compaction starting (${reclaimable} bytes reclaimable)`);
-    const { beforeBytes, afterBytes } = await indexingEngine.compact(store);
+    const { beforeBytes, afterBytes } = await this.engine.compact(store);
     this.logger.info(`Idle compaction done: ${beforeBytes} -> ${afterBytes} bytes`);
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<Shutdown> {
     this.active = false;
+    return this.stopping ??= this.teardown();
+  }
+
+  private async teardown(): Promise<Shutdown> {
     this.logger.info('Shutting down plugin');
-    this.services.unregisterCleanup();
-    autoIndexManager.stop();
-    shutdownServerManager();
-    preferencesManager.destroy();
-    closeProgressWindows();
-    this.services.windowUI.stop();
-    this.removeMenus?.();
+    // Seal both entry points before yielding or closing progress windows.
+    this.engine.shutdown();
+    const closing = this.services.store()?.shutdown();
+    // Zotero may already have torn down a window or observer. Keep the
+    // remaining cleanup independent, including removal of the local routes.
+    const warn = (error: unknown) => this.logger.warn(`Plugin cleanup failed: ${error}`);
+    for (const release of [
+      () => this.services.unregisterCleanup(),
+      () => autoIndexManager.stop(),
+      shutdownServerManager,
+      () => preferencesManager.destroy(),
+      () => closeProgressWindows('shutdown'),
+      closeAutoIndexProgress,
+      () => this.services.windowUI.stop(),
+      this.removeMenus,
+      () => toolbarButton.stop(),
+    ]) {
+      try { release?.(); } catch (error) { warn(error); }
+    }
     this.removeMenus = undefined;
-    toolbarButton.stop();
-    await itemTreeIndexColumn.unregister();
-    await this.services.store()?.close();
+    await itemTreeIndexColumn.unregister().catch(warn);
+    if (!closing) return {};
+
+    // Never force DETACH in a transaction. If Zotero's DB is blocked, the
+    // sealed store finishes detaching at the safe boundary in the background.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([closing, new Promise<void>(resolve => {
+        timer = setTimeout(() => {
+          this.logger.warn(`Index shutdown still pending after ${this.closeTimeoutMs} ms`);
+          resolve();
+        }, this.closeTimeoutMs);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return { indexClosed: closing };
   }
 }

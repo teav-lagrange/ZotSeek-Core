@@ -154,6 +154,17 @@ test('empty and busy requests skip storage, a failed initializer rejects and the
   assert.equal((await runBulkIndex(ctx, one, undefined, false, engine)).status,'unchanged');
 });
 
+test('shutdown interrupts a bulk run without discarding its resume marker', async () => {
+  const { ctx, engine, items, z } = await fixture();
+  const scope = { type: 'library' as const, libraryId: 1 };
+  const job = runBulkIndex({
+    ...ctx, async ready() { engine.shutdown(); closeProgressWindows('shutdown'); return ctx.ready(); },
+  }, items, scope, false, engine);
+  await assert.rejects(job, /interrupted by plugin shutdown/);
+  assert.equal(engine.busy, false);
+  assert.equal(z.prefs.get(PENDING_INDEX_SCOPE), JSON.stringify(scope));
+});
+
 test('cancelled indexing releases the writer and clears only its own marker', async () => {
   const { ctx, engine, items, z } = await fixture();
   const result = await runBulkIndex({

@@ -130,6 +130,7 @@ async function maybeOfferRepair(
   const done = parseVersionMap(Zotero.Prefs.get(REPAIR_DONE_PREF, true));
   const offered = parseVersionMap(Zotero.Prefs.get(REPAIR_OFFERED_PREF, true));
   const indexedCount = await store.countIndexedItems(modelId);
+  if (indexingEngine.stopped) return 'nothing';
   const decision = decideRepairOffer({ done, offered, modelId, indexedCount });
 
   if (decision === 'mark-done') {
@@ -138,12 +139,14 @@ async function maybeOfferRepair(
   }
   if (decision === 'nothing' || plugin.isIndexing()) return 'nothing';
 
+  const estimate = await repairEstimateArgs(store, modelId, indexedCount);
+  if (indexingEngine.stopped) return 'nothing';
   Zotero.Prefs.set(REPAIR_OFFERED_PREF, JSON.stringify({ ...offered, [modelId]: REPAIR_VERSION }), true);
   const checkNow = confirm(
     getString('repair-offer-title'),
-    getString('repair-offer-message', { count: indexedCount, ...(await repairEstimateArgs(store, modelId, indexedCount)) })
+    getString('repair-offer-message', { count: indexedCount, ...estimate })
   );
-  if (checkNow) await plugin.runRepair();
+  if (checkNow && !indexingEngine.stopped) await plugin.runRepair();
   return 'offered';
 }
 
@@ -180,6 +183,7 @@ class ZotSeekPlugin {
     onMainWindowLoad: (win: Window) => this.onMainWindowLoad(win),
     onMainWindowUnload: (win: Window) => this.onMainWindowUnload(win),
     onLibraryViewLoad: (win: any, view: any) => {
+      if (indexingEngine.stopped) return;
       toolbarButton.add(win, view);
       void itemTreeIndexColumn.onViewReady(win.ZoteroPane, view.itemsView);
     },
@@ -209,7 +213,7 @@ class ZotSeekPlugin {
         repairIndex: () => this.onRepairIndex(),
         remove: items => this.onRemoveFromIndex(items),
       }),
-      store: () => this.vectorStore,
+      store: () => this.vectorStore ?? getVectorStore(),
       ready: this.indexingContext.ready,
       initializeCore: () => this.initializeCore(),
       registerCleanup: () => this.registerCleanupObserver(),
@@ -306,6 +310,7 @@ class ZotSeekPlugin {
    * Ensure vector store is initialized before use
    */
   private async ensureStoreReady(): Promise<IVectorStore> {
+    indexingEngine.checkRunning();
     if (!this.vectorStore) {
       this.logger.info('Getting vector store...');
       this.vectorStore = getVectorStore();
@@ -323,6 +328,7 @@ class ZotSeekPlugin {
         throw error;
       }
     }
+    indexingEngine.checkRunning();
     return this.vectorStore;
   }
 
@@ -342,6 +348,7 @@ class ZotSeekPlugin {
   async onPrefsEvent(type: string, data: any): Promise<void> {
     switch (type) {
       case 'load':
+        if (indexingEngine.stopped) return;
         this.logger.info('Preference pane loaded');
         await preferencesManager.init(data.window);
         break;
@@ -626,6 +633,7 @@ class ZotSeekPlugin {
       this.showAlert(getString('indexing-failed', { error: String(error) }));
       return;
     }
+    if (indexingEngine.stopped) return;
     this.logger.info(`Found ${items.length} items to index`);
 
     const confirmed = Services.prompt.confirm(
@@ -683,6 +691,7 @@ class ZotSeekPlugin {
       `Notes backfill: ${candidates.length} indexed item(s) with notes across ${libraryIds.length} library/libraries`
     );
 
+    if (indexingEngine.stopped) return;
     if (candidates.length === 0) {
       this.showAlert(getString('notesBackfill-none'));
       return;
@@ -722,10 +731,12 @@ class ZotSeekPlugin {
       this.showAlert(getString('repair-none'));
       return;
     }
+    const estimate = await repairEstimateArgs(this.vectorStore, modelId, count);
+    if (indexingEngine.stopped) return;
     const confirmed = Services.prompt.confirm(
       Z.getMainWindow(),
       getString('repair-title'),
-      getString('repair-confirmMsg', { count, ...(await repairEstimateArgs(this.vectorStore, modelId, count)) })
+      getString('repair-confirmMsg', { count, ...estimate })
     );
     if (!confirmed) return;
     await this.repairItems(modelId);
@@ -790,6 +801,7 @@ class ZotSeekPlugin {
       const { summary, completed } = await runIndexRepair({
         store: this.vectorStore, logger: this.logger, modelId, progress, items,
       }, invalidateItems);
+      if (indexingEngine.stopped) return;
       recordRepairDone(modelId, completed && !items);
       if (!completed) {
         if (progress.isCancelled()) {
@@ -821,6 +833,7 @@ class ZotSeekPlugin {
       progress.addLine(getString('indexing-completeDuration', { duration: formatDuration(Date.now() - startedAt) }), tick);
       progress.complete(getString('repair-complete'), true);
     } catch (error: any) {
+      if (indexingEngine.stopped) return;
       const message = error?.message || String(error);
       this.logger.error(`Repair failed: ${message}`);
       if (error?.stack) nativeLog.debug(error.stack);
@@ -941,6 +954,7 @@ class ZotSeekPlugin {
    * Show alert dialog using proper Zotero/Mozilla prompt service
    */
   private showAlert(message: string, title = 'ZotSeek'): void {
+    if (indexingEngine.stopped) return;
     const Z = getZotero();
     const win = Z?.getMainWindow();
     if (!win) return;
@@ -959,8 +973,9 @@ class ZotSeekPlugin {
     }
   }
 
-  async onShutdown(): Promise<void> {
-    await this.lifecycle.stop();
+  onShutdown() {
+    this.initialized = false;
+    return this.lifecycle.stop();
   }
 
   /**

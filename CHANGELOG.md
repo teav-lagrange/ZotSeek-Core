@@ -4,6 +4,11 @@ This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
 ## [Unreleased]
 
+### Plugin shutdown
+
+- Disabling ZotSeek during startup now prevents late registration of menus, observers and local HTTP endpoints (#192).
+- Disabling ZotSeek stops indexing and keeps committed batches. Uninstalling removes the owned index without a pending embedding recreating it (#189).
+
 ### Indexing
 
 - Updating summaries and notes keeps usable PDF passages even after an incomplete first pass. A full-text retry can finish the index (#188).
