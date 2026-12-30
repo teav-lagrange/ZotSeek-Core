@@ -945,7 +945,9 @@ per item:
             'abstract' for completed items with just a summary or notes
             a partial summary with an attached PDF stays pending in abstract mode
             and can retry the PDF when full mode is enabled
-    notes = only if it already has note chunks (ChunkOptions.includeNotes)
+    notes = skip notes if there are no stored note passages
+            with note indexing on, read the current child notes
+            with note indexing off, keep stored passages for surviving keys
     chunk size and cap from the current preferences
         │
         ├── full mode, PDF still unreadable ──────────────► keep existing passages
@@ -963,7 +965,9 @@ For a verified PDF, repair checks the source identified by the stored page passa
 
 Auto-index batches that arrive while the pass (or any other run) holds the indexer are not dropped: `indexItemsSilent()` adds them to a deferred set, and the `finally` of every run hands them back to auto-indexing once the indexer is free.
 
-The pass is conservative by design: it repairs what is in the index and never resyncs it to today's preferences. Following the current `indexingMode` would strip the full text of every item if the setting had moved to Abstract, and following `indexNotes` would delete note chunks; a deliberate resync is clearing and re-indexing. Adding notes to items without them stays the job of the notes backfill.
+Repair preserves each paper’s indexed mode. Switching to Abstract therefore leaves a previously indexed PDF intact. Use the notes backfill to add notes to papers that have no note passages.
+
+With `indexNotes` off, Repair, Update and automatic indexing preserve the saved text for each surviving child-note key. An edited note keeps its old indexed text. New keys contribute no text. The extractor checks child identities without reading their bodies and removes passages only for confirmed deletions. If the identities cannot be resolved reliably, the write is deferred. This also applies when a note notification was queued while the option was on and processed after it was turned off.
 
 Delivery: a `BulkScope` variant `{ type: 'repair'; modelId }` is persisted for runs of 25 items or more, so a crash offers to resume (the resumed run re-checks every item; unchanged ones cost an extraction and no write). Two prefs, `zotseek.repair.done` and `zotseek.repair.offered`, hold JSON maps `modelId → REPAIR_VERSION`. After startup, once crash resume has settled, `maybeOfferRepair()` asks once per model; a model with nothing indexed is marked done without asking, and so is a model that `reindexForActiveModel` built from nothing. A completed pass records `done`; a cancelled one does not. Bumping `REPAIR_VERSION` offers the pass again to everyone.
 

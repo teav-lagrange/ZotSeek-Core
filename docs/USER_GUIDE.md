@@ -53,7 +53,7 @@ Right-click selected papers and choose **ZotSeek → Index Selected Items**. For
 **Also index child notes** is off by default. In either mode, it adds text from notes attached to a paper. Standalone notes, images inside notes and PDF annotation comments are outside this option.
 
 - To add notes to papers already indexed, right-click a paper and choose **ZotSeek → Add Note Text to Existing Items**. Use **Update Entire Library** to pick up deleted notes or new papers.
-- Turning the option off leaves previously indexed note text searchable. To remove it, turn the option off, remove the affected papers from the index and index them again.
+- Turning the option off keeps existing passages searchable. Update and Repair skip new and edited note text, including edits waiting for automatic indexing. If you delete a note in Zotero, the next successful update or repair of that paper removes its passages. To remove all note text from selected papers, turn the option off, remove those papers from the index and index them again.
 - **Automatically index new items** is off by default. When enabled, it waits 10 seconds after the last addition. With child notes enabled, it also waits 60 seconds after the last note edit before updating the parent. Both delays are adjustable from 1 to 300 seconds.
 
 ### Exclude a paper or remove it from the index
@@ -111,7 +111,7 @@ If only part of a PDF can be read on the first pass, you can still search the su
 
 Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
 
-If Zotero cannot list a paper’s attachments or read a previously indexed note, repair leaves that paper’s passages intact. An incomplete paper stays pending. Run **Verify and Repair Index** again once the data is readable. If you deliberately removed a note, a successful repair removes its old passages.
+If Zotero cannot identify a paper’s attachments or notes, repair keeps its passages and leaves incomplete coverage pending. The same applies when note indexing is on and a required note cannot be read. With note indexing off, repair can recover PDF pages using the previously saved note passages. Run **Verify and Repair Index** again once any missing data is available.
 
 If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
 
