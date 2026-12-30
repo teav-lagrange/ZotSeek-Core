@@ -22,20 +22,20 @@ export interface IVectorStore {
   // Identity-keyed methods (preferred)
   putBatch(embeddings: PaperEmbedding[], options?: BatchOptions): Promise<void>;
   getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<import('./index-integrity').StoredItemProfile | null>;
-  listIndexedIdentities(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
-  countIndexedItems(modelId: string): Promise<number>;
+  listIndexedIdentities(modelId: string, includePartial?: boolean): Promise<Array<{ libraryKey: string; itemKey: string }>>;
+  countIndexedItems(modelId: string, includePartial?: boolean): Promise<number>;
   countIndexedItemsWithDocumentText(modelId: string): Promise<number>;
   put(embedding: PaperEmbedding): Promise<void>;
   getByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding | undefined>;
   getItemChunksByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding[]>;
   getStoredDocument(libraryKey: string, itemKey: string, modelId: string): Promise<StoredDocument | null>;
   getChunkTextEmbeddings(libraryKey: string, itemKey: string, modelId: string, omitDocument?: boolean): Promise<Map<string, number[]>>;
-  deleteItem(libraryKey: string, itemKey: string): Promise<boolean>;
+  deleteItem(libraryKey: string, itemKey: string, condition?: 'if-trashed'): Promise<boolean>;
   deleteChunksForItem(libraryKey: string, itemKey: string, modelId?: string): Promise<void>;
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;
   needsReindexByIdentity(libraryKey: string, itemKey: string, contentHash: string, modelId?: string): Promise<boolean>;
   getChunkCountByIdentity(libraryKey: string, itemKey: string): Promise<number>;
-  getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>>;
+  getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>, modelId?: string): Promise<Map<string, IndexedInput>>;
   getIndexedLibraryKeys(keys: string[]): Promise<Set<string>>;
   getIndexedKeys(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Set<string>>;
   getIndexStatusByIdentity(identities: Array<{libraryKey: string; itemKey: string}>): Promise<Map<string, ItemIndexStatus>>;

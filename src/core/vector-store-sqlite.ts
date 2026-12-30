@@ -26,7 +26,7 @@ import {
 } from './identity-resolver';
 import { VectorDecoder } from './vector-decoder';
 import { EmbeddingCache, CachedEmbedding, CacheScope } from './embedding-cache';
-import { checkGeneration, indexGeneration, withIndexWrite } from './index-revision';
+import { changeAttachment, checkGeneration, indexGeneration, useAttachment, withIndexWrite } from './index-revision';
 import { escapeLikePattern } from './keyword-backfill';
 import { DOCUMENT_TEXT_SOURCES, type StoredItemProfile } from './index-integrity';
 import type { TextSourceType } from './text-source-type';
@@ -56,6 +56,13 @@ const MAX_TERM_MATCH_CHUNKS = 600;
 // Both the read and replacement paths must agree on which rows survive.
 const DOCUMENT_SOURCES = [...DOCUMENT_TEXT_SOURCES];
 const DOCUMENT_PARAMS = DOCUMENT_SOURCES.map(() => '?').join(', ');
+
+// Only repair includes partial first passes. Probe chunks by item and model
+// only when the coverage row is absent. Never load text or embeddings here.
+const REPAIR_ITEMS = `FROM ${DB_NAME}.items i WHERE i.library_key != 'orphan' AND (
+  EXISTS (SELECT 1 FROM ${DB_NAME}.item_models im WHERE im.item_pk = i.item_pk AND im.model_id = ?)
+  OR EXISTS (SELECT 1 FROM ${DB_NAME}.chunks c WHERE c.item_pk = i.item_pk AND c.model_id = ?)
+)`;
 
 // Both write paths use the same column order and SQLite parameter budget.
 const CHUNK_COLUMNS = [
@@ -163,7 +170,7 @@ export class VectorStoreSQLite {
         throw new Error('Zotero.DB is not available');
       }
 
-      await this.openIndex();
+      await changeAttachment(this.generation, () => this.openIndex());
       this.requireRunning();
 
       this.initialized = true;
@@ -190,19 +197,13 @@ export class VectorStoreSQLite {
    */
   protected async attachDatabase(): Promise<void> {
     this.requireRunning();
-    if (this.attached) return;
-
     const dbPath = this.getDbPath();
     this.logger.info(`Attaching database: ${dbPath}`);
 
     try {
-      // Check if already attached (e.g., from a previous session that didn't clean up)
-      const databases = await Zotero.DB.queryAsync("PRAGMA database_list");
+      const alreadyAttached = await this.isAttachmentLive();
       this.requireRunning();
-      const alreadyAttached = databases?.find((db: any) => db.name === DB_NAME);
-
       if (alreadyAttached) {
-        if (alreadyAttached.file !== dbPath) throw new Error('Another index is attached as zotseek');
         this.logger.info('Database already attached');
         this.attached = true;
         return;
@@ -226,14 +227,33 @@ export class VectorStoreSQLite {
    * Detach the ZotSeek database from Zotero's connection
    */
   async detachDatabase(): Promise<void> {
-    if (!this.attached) return;
+    if (!this.attached && !this.generation.rejected) return;
 
     try {
-      await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
+      // Another plugin may have claimed this name since our last access.
+      if (await this.isAttachmentLive()) {
+        await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
+        this.logger.info('Database detached successfully');
+      }
       this.attached = false;
-      this.logger.info('Database detached successfully');
+      this.generation.rejected = undefined;
     } catch (error: any) {
       this.logger.warn(`Failed to detach database: ${error?.message || error}`);
+    }
+  }
+
+  /** Never wait for the caller's own transaction on its query path. A retry
+   * or a replacement may already have released this particular rejection. */
+  private async detachAfterTransaction(): Promise<void> {
+    const index = this.generation;
+    const rejected = index.rejected;
+    try {
+      await Zotero.DB.waitForTransaction();
+      await changeAttachment(index, async () => {
+        if (index.rejected === rejected) await this.detachDatabase();
+      });
+    } catch (error) {
+      this.logger.warn(`Cannot release rejected index after transaction: ${error}`);
     }
   }
 
@@ -253,14 +273,13 @@ export class VectorStoreSQLite {
    * has at least 10% free pages (`vacuum.freelistThreshold`). So this is a
    * roughly fortnightly event, not a five-minute one.
    *
-   * The hook still earns its place: the lazy liveness check in ensureInit()
-   * only protects code paths that go through ensureInit(), and only after
+   * The hook still earns its place: the lazy liveness check in access()
+   * only protects code paths that go through access(), and only after
    * something has already failed. This restores the ATTACH before anything
    * observes it missing, whenever a recycle happens.
    *
-   * The callback must never throw: Zotero invokes it from inside
-   * _getConnectionAsync(), before the connection is handed out, so an escaping
-   * error would poison every subsequent reconnect. Re-entrancy is safe --
+   * Zotero awaits each onConnect callback during connection opening. Keep any
+   * error local to Core so the host can use the main database. Re-entry is safe:
    * _getConnectionAsync() assigns this._connection well before it runs the
    * callbacks, so the queries below hit its early return rather than recursing.
    */
@@ -274,19 +293,36 @@ export class VectorStoreSQLite {
 
   /**
    * Restore the ATTACH after Zotero recycled its connection. This is what the
-   * onConnect hook calls, and it never rejects: Zotero runs it from inside
-   * _getConnectionAsync(), so an escaping error would poison every subsequent
-   * reconnect. Also the seam the dev self-test drives.
+   * onConnect hook calls, and it never rejects. Also the seam the dev self-test drives.
    */
   async recoverAttachment(): Promise<void> {
-    // A reconnect drops the ATTACH, so the `attached` flag is stale by
-    // definition -- but if we never finished init() there is nothing to restore.
-    if (!this.isReady()) return;
-    try {
-      await this.reattachAfterConnectionLoss();
-    } catch (e: any) {
-      this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
-    }
+    const index = this.generation;
+    // Zotero invokes the callback *inside* the query opening the connection.
+    // Never await that query's own probe, or an exclusive change waiting for
+    // it. During replacement only the owner may reopen the file.
+    if (!this.isReady() || index.checking || (index.changing && !index.accessing)) return;
+    await useAttachment(index, async () => {
+      try {
+        await this.checkAttachment();
+      } catch (e: any) {
+        // Zotero 11 reserves a transaction before it waits for this connection.
+        // inTransaction() can therefore be true before SQLite has run BEGIN.
+        // Release a rejected attachment before a statement already waiting on
+        // the connection resumes. If SQLite is actually busy, openIndex has
+        // scheduled another attempt after the transaction. Never wait for it.
+        if (index.rejected && Zotero.DB.inTransaction()) await this.detachDatabase();
+        this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
+      }
+    }, 'onConnect');
+  }
+
+  /** Share the probe and its outcome across stores, including failed attempts.
+   * Publish the promise before calling Zotero, which can run onConnect inline. */
+  protected checkAttachment(): Promise<void> {
+    const index = this.generation;
+    return index.checking ??= Promise.resolve().then(async () => {
+      if (index.rejected || !await this.isAttachmentLive()) await this.reattachAfterConnectionLoss();
+    }).finally(() => { index.checking = undefined; });
   }
 
   /**
@@ -300,13 +336,20 @@ export class VectorStoreSQLite {
    * this happens reliably part-way through (issue #35).
    */
   private async isAttachmentLive(): Promise<boolean> {
-    try {
-      const databases = await Zotero.DB.queryAsync('PRAGMA database_list');
-      return !!databases?.some((db: any) => db.name === DB_NAME);
-    } catch (e) {
-      this.logger.debug(`isAttachmentLive() check failed: ${e}`);
-      return false;
+    const databases = await Zotero.DB.queryAsync('PRAGMA database_list');
+    const attached = databases.find((db: any) => db.name === DB_NAME);
+    if (!attached) return false;
+    if (attached.file === this.getDbPath()) return true;
+
+    // SQLite resolves directory aliases such as /var -> /private/var on
+    // macOS. Resolve only the directory, never accept a different file.
+    if (typeof Components !== 'undefined') {
+      const dir = Components.classes['@mozilla.org/file/local;1'].createInstance(Components.interfaces.nsIFile);
+      dir.initWithPath(Zotero.DataDirectory.dir);
+      dir.normalize();
+      if (attached.file === PathUtils.join(dir.path, DB_FILE)) return true;
     }
+    throw new Error('Another index is attached as zotseek');
   }
 
   /** A recycled connection should see the same, already migrated index. */
@@ -321,13 +364,22 @@ export class VectorStoreSQLite {
   }
 
   private async openIndex(reconnecting = false): Promise<void> {
+    const index = this.generation;
+    // Sharing a path does not make the last failed validation successful.
+    // Retry DETACH before reopening, even from a different store.
+    if (index.rejected) {
+      if (!Zotero.DB.inTransaction()) await this.detachDatabase();
+      if (index.rejected) throw new Error(index.rejected.message);
+    }
     await this.attachDatabase();
     try {
       await this.prepareSchema(reconnecting);
     } catch (error) {
-      // Host maintenance can write SQLite statistics to any attached file.
-      // Release a rejected index immediately, even when startup is retried.
-      await this.detachDatabase();
+      index.rejected = { message: error instanceof Error ? error.message : String(error) };
+      this.invalidateCache();
+      // Host maintenance can write statistics to any attached file.
+      if (Zotero.DB.inTransaction()) void this.detachAfterTransaction();
+      else await this.detachDatabase();
       throw error;
     }
   }
@@ -640,36 +692,40 @@ export class VectorStoreSQLite {
    */
   async isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean> {
     await this.ensureInit();
-    try {
-      // Model-aware: "indexed" means indexed for the ACTIVE model. An item with
-      // only other-model coverage is treated as not-yet-indexed so the normal
-      // index paths (Index Library, auto-index) backfill the active model,
-      // consistent with partitioned search. (Final review #37 Finding 3.)
-      const result = await Zotero.DB.valueQueryAsync(
-        `SELECT 1 FROM ${DB_NAME}.items i
-         JOIN ${DB_NAME}.item_models im ON i.item_pk = im.item_pk
-         WHERE i.library_key = ? AND i.item_key = ? AND im.model_id = ? LIMIT 1`,
-        [libraryKey, itemKey, getActiveModelId()]
-      );
-      return result === 1;
-    } catch (e) {
-      this.logger.error(`isIndexedByIdentity(${libraryKey}, ${itemKey}): ${e}`);
-      return false;
-    }
+    return this.access(async () => {
+      try {
+        // Model-aware: "indexed" means indexed for the ACTIVE model. An item with
+        // only other-model coverage is treated as not-yet-indexed so the normal
+        // index paths (Index Library, auto-index) backfill the active model,
+        // consistent with partitioned search. (Final review #37 Finding 3.)
+        const result = await Zotero.DB.valueQueryAsync(
+          `SELECT 1 FROM ${DB_NAME}.items i
+           JOIN ${DB_NAME}.item_models im ON i.item_pk = im.item_pk
+           WHERE i.library_key = ? AND i.item_key = ? AND im.model_id = ? LIMIT 1`,
+          [libraryKey, itemKey, getActiveModelId()]
+        );
+        return result === 1;
+      } catch (e) {
+        this.logger.error(`isIndexedByIdentity(${libraryKey}, ${itemKey}): ${e}`);
+        return false;
+      }
+    });
   }
 
   async getChunkCountByIdentity(libraryKey: string, itemKey: string): Promise<number> {
     await this.ensureInit();
-    try {
-      const result = await Zotero.DB.valueQueryAsync(`
-        SELECT COUNT(*) FROM ${DB_NAME}.chunks c
-        INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
-        WHERE i.library_key = ? AND i.item_key = ?
-      `, [libraryKey, itemKey]);
-      return Number(result) || 0;
-    } catch (e) {
-      return 0;
-    }
+    return this.access(async () => {
+      try {
+        const result = await Zotero.DB.valueQueryAsync(`
+          SELECT COUNT(*) FROM ${DB_NAME}.chunks c
+          INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
+          WHERE i.library_key = ? AND i.item_key = ?
+        `, [libraryKey, itemKey]);
+        return Number(result) || 0;
+      } catch (e) {
+        return 0;
+      }
+    });
   }
 
   /**
@@ -690,7 +746,7 @@ export class VectorStoreSQLite {
   ): Promise<boolean> {
     await this.ensureInit();
     if (modelId) {
-      const storedForModel = await Zotero.DB.valueQueryAsync(
+      const storedForModel = await this.readValue(
         `SELECT im.content_hash FROM ${DB_NAME}.item_models im
          JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
          WHERE i.library_key = ? AND i.item_key = ? AND im.model_id = ?`,
@@ -699,7 +755,7 @@ export class VectorStoreSQLite {
       if (!storedForModel) return true;  // not indexed under this model
       return String(storedForModel) !== contentHash;
     }
-    const stored = await Zotero.DB.valueQueryAsync(
+    const stored = await this.readValue(
       `SELECT content_hash FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
       [libraryKey, itemKey]
     );
@@ -865,20 +921,22 @@ export class VectorStoreSQLite {
   }
 
   private invalidatingWrite(write: () => Promise<void>): Promise<void> {
-    return this.keepAttached(() => withIndexWrite(this.generation, async () => {
-      this.requireRunning();
+    const commit = async () => {
       try {
         await write();
       } finally {
         // Publish the revision before waking readers, even on rollback.
         this.invalidateCache();
       }
-    }));
+    };
+    return this.keepAttached(() => withIndexWrite(this.generation, () => this.access(commit)));
   }
 
   private invalidatingTransaction(body: () => Promise<void>): Promise<void> {
-    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(() => {
-      // Zotero may have queued this transaction behind another writer.
+    return this.invalidatingWrite(() => Zotero.DB.executeTransaction(async () => {
+      // Zotero may have queued this transaction across a reconnect.
+      this.requireRunning();
+      await this.checkAttachment();
       this.requireRunning();
       return body();
     }));
@@ -892,10 +950,10 @@ export class VectorStoreSQLite {
    * connection, so we cannot rely on `ON DELETE CASCADE`. We delete
    * chunks explicitly inside a transaction.
    */
-  async deleteItem(libraryKey: string, itemKey: string): Promise<boolean> {
+  async deleteItem(libraryKey: string, itemKey: string, condition?: 'if-trashed'): Promise<boolean> {
     await this.ensureInit();
 
-    const pk = await Zotero.DB.valueQueryAsync(
+    const pk = await this.readValue(
       `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
       [libraryKey, itemKey]
     );
@@ -906,6 +964,15 @@ export class VectorStoreSQLite {
 
     let removed = false;
     await this.invalidatingTransaction(async () => {
+      // Check the committed host state only after the queued write has entered
+      // Zotero's transaction. The cached item can reflect an unsaved edit.
+      if (condition === 'if-trashed') {
+        const libraryID = localLibraryIDFromKey(libraryKey);
+        if (libraryID == null || !await Zotero.DB.valueQueryAsync(
+          `SELECT 1 FROM main.items i JOIN main.deletedItems d USING (itemID)
+           WHERE i.libraryID = ? AND i.key = ?`, [libraryID, itemKey]
+        )) return;
+      }
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
         [Number(pk)]
@@ -937,7 +1004,7 @@ export class VectorStoreSQLite {
    */
   async deleteChunksForItem(libraryKey: string, itemKey: string, modelId?: string): Promise<void> {
     await this.ensureInit();
-    const pk = await Zotero.DB.valueQueryAsync(
+    const pk = await this.readValue(
       `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
       [libraryKey, itemKey]
     );
@@ -988,17 +1055,17 @@ export class VectorStoreSQLite {
   /** Read related columns in one statement together. */
   private async readRows(
     sql: string, params: (number | string)[], visit: (column: (index: number) => any) => void,
+    revision?: number,
   ): Promise<void> {
-    await Zotero.DB.queryAsync(sql, params, {
+    await this.access(() => Zotero.DB.queryAsync(sql, params, {
       onRow: (row: any) => visit(index => row.getResultByIndex(index)),
-    });
+    }), revision);
   }
 
   /**
    * What the store holds for one item under one model: the hash it was
-   * indexed at and its chunks counted by text_source. Null when the item has
-   * no item_models row for the model. Backs the repair pass, which compares
-   * this against a fresh extraction.
+   * indexed at and its chunks counted by text_source. A partial write has
+   * chunks without a coverage row. A model with neither has no profile.
    */
   async getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<StoredItemProfile | null> {
     await this.ensureInit();
@@ -1008,17 +1075,20 @@ export class VectorStoreSQLite {
     let chunkCount = 0;
     let nullNoteKeyCount = 0;
     let pdfKey: string | undefined;
+    let partial = false;
     await this.readRows(
       `SELECT im.content_hash, c.text_source, COUNT(c.chunk_index),
               SUM(CASE WHEN c.text_source = 'note' AND c.note_key IS NULL THEN 1 ELSE 0 END),
               MAX(CASE WHEN c.page_number > 0 THEN c.attachment_key END)
        FROM ${DB_NAME}.items i
-       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
-       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+       LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk AND c.model_id = ?
        WHERE i.library_key = ? AND i.item_key = ?
+         AND (im.item_pk IS NOT NULL OR c.item_pk IS NOT NULL)
        GROUP BY im.content_hash, c.text_source`,
-      [modelId, libraryKey, itemKey], column => {
+      [modelId, modelId, libraryKey, itemKey], column => {
         found = true;
+        partial = column(0) == null;
         contentHash = column(0) || null;
         if (column(1) === null) return;
         const count = Number(column(2));
@@ -1027,12 +1097,17 @@ export class VectorStoreSQLite {
         nullNoteKeyCount += Number(column(3));
         if (DOCUMENT_TEXT_SOURCES.has(column(1)) && column(4)) pdfKey = column(4);
       });
-    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount, pdfKey } : null;
+    return found ? { contentHash, sourceCounts, chunkCount, nullNoteKeyCount, pdfKey, partial } : null;
   }
 
-  /** Every item with an item_models row for the model, in insertion order. */
-  async listIndexedIdentities(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>> {
-    return this.identitiesByCoverage(modelId, true);
+  /** Completed items by default, plus pending first passes for repair. */
+  async listIndexedIdentities(modelId: string, includePartial = false): Promise<Array<{ libraryKey: string; itemKey: string }>> {
+    if (!includePartial) return this.identitiesByCoverage(modelId, true);
+    await this.ensureInit();
+    const rows: Array<{ libraryKey: string; itemKey: string }> = [];
+    await this.readRows(`SELECT i.library_key, i.item_key ${REPAIR_ITEMS} ORDER BY i.item_pk`,
+      [modelId, modelId], col => rows.push({ libraryKey: col(0), itemKey: col(1) }));
+    return rows;
   }
 
   private async identitiesByCoverage(modelId: string, covered: boolean) {
@@ -1054,7 +1129,7 @@ export class VectorStoreSQLite {
    */
   async countIndexedItemsWithDocumentText(modelId: string): Promise<number> {
     await this.ensureInit();
-    const n = await Zotero.DB.valueQueryAsync(
+    const n = await this.readValue(
       `SELECT COUNT(DISTINCT c.item_pk) FROM ${DB_NAME}.chunks c
          JOIN ${DB_NAME}.item_models im ON im.item_pk = c.item_pk AND im.model_id = c.model_id
          JOIN ${DB_NAME}.items i ON i.item_pk = c.item_pk
@@ -1065,10 +1140,13 @@ export class VectorStoreSQLite {
     return Number(n) || 0;
   }
 
-  /** How many items have an item_models row for the model. */
-  async countIndexedItems(modelId: string): Promise<number> {
+  /** Count the same identities that the corresponding listing will return. */
+  async countIndexedItems(modelId: string, includePartial = false): Promise<number> {
     await this.ensureInit();
-    const n = await Zotero.DB.valueQueryAsync(
+    if (includePartial) {
+      return Number(await this.readValue(`SELECT COUNT(*) ${REPAIR_ITEMS}`, [modelId, modelId]));
+    }
+    const n = await this.readValue(
       `SELECT COUNT(*) FROM ${DB_NAME}.item_models im JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
         WHERE im.model_id = ? AND i.library_key != 'orphan'`,
       [modelId]
@@ -1255,11 +1333,12 @@ export class VectorStoreSQLite {
         rows++;
         const text = col(2);
         if (typeof text === 'string' && text) out.set(`${col(0)}:${col(1)}`, text);
-      });
+      }, revision);
       if (rows >= MAX_TERM_MATCH_CHUNKS) {
         this.logger.debug(`getChunkTextsContaining(): hit the ${MAX_TERM_MATCH_CHUNKS}-chunk cap`);
       }
     } catch (e) {
+      checkGeneration(this.generation, revision);
       // Best effort: without the term counts the caller falls back to ranking
       // those chunks by similarity alone, which is the old behaviour.
       this.logger.debug(`getChunkTextsContaining() failed (non-fatal): ${e}`);
@@ -1306,7 +1385,7 @@ export class VectorStoreSQLite {
         [...batch.flatMap(p => [p.itemPk, p.chunkIndex]), model], col => {
           const text = col(2);
           if (typeof text === 'string' && text) out.set(`${col(0)}:${col(1)}`, text);
-        });
+        }, revision);
     }
     return out;
   }
@@ -1317,7 +1396,7 @@ export class VectorStoreSQLite {
     if (libraryKey === null) return [];
     await this.ensureInit();
     // Read failures must be distinguishable from a successful empty index.
-    return this.cache.get({ modelId, libraryKey }, generation);
+    return this.access(() => this.cache.get({ modelId, libraryKey }, generation));
   }
 
   /** Stream only the metadata and vectors required by the requested scope. */
@@ -1534,11 +1613,12 @@ export class VectorStoreSQLite {
     return result;
   }
 
-  /** Read the active model's summary and notes, even if a different model
+  /** Read the requested model's summary and notes, even if a different model
    * updated the shared items row last. Never load body text or vectors here. */
-  async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
+  async getIndexedInputs(
+    identities: Array<{ libraryKey: string; itemKey: string }>, modelId = getActiveModelId(),
+  ): Promise<Map<string, IndexedInput>> {
     await this.ensureInit();
-    const modelId = getActiveModelId();
     const rows = new Map<string, IndexedInput>();
     if (!identities.length) return rows;
     await this.readRows(
@@ -1546,7 +1626,8 @@ export class VectorStoreSQLite {
               c.text_source, c.chunk_text, c.note_key, im.content_hash,
               (SELECT MAX(COALESCE(CASE WHEN body.page_number > 0 THEN body.attachment_key END, ''))
                FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
-                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
+                 AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS})),
+              i.model_id, i.was_truncated, i.content_hash
        FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
@@ -1563,8 +1644,13 @@ export class VectorStoreSQLite {
         if (!row) {
           // Missing coverage means a partial write. An empty digest means
           // a snapshot refresh was deferred. Neither is a completed read.
+          // A first partial write records truncation only on the shared row.
+          // Never use another model's metadata or infer coverage from it.
+          const ownPartial = col(8) == null && col(10) === modelId;
           row = {
-            title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [],
+            title: col(2), abstract: col(3), summary: [], notes: [],
+            wasTruncated: !!(ownPartial ? col(11) : col(4)),
+            contentHash: ownPartial ? col(12) : col(8) ?? undefined,
             // A paper has one page source per model, but legacy rows may
             // lack its key. MAX yields NULL without a body, '' without a
             // location and the verified key even if the first row lacks it.
@@ -1589,13 +1675,13 @@ export class VectorStoreSQLite {
     for (let i = 0; i < keys.length; i += 200) {
       checkGeneration(this.generation, revision);
       const batch = keys.slice(i, i + 200);
-      const rows = await Zotero.DB.columnQueryAsync(
+      const rows = await this.access<string[]>(() => Zotero.DB.columnQueryAsync(
         `WITH wanted(key) AS (VALUES ${batch.map(() => '(?)').join(',')})
          SELECT key FROM wanted WHERE EXISTS (
            SELECT 1 FROM ${DB_NAME}.items i
            JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk
            WHERE i.library_key = wanted.key
-         )`, batch);
+         )`, batch), revision);
       for (const key of rows) covered.add(key);
     }
     checkGeneration(this.generation, revision);
@@ -1650,7 +1736,7 @@ export class VectorStoreSQLite {
   /** Only the migration bucket is purgeable. Unsynced live libraries stay intact. */
   async countOrphans(): Promise<number> {
     await this.ensureInit();
-    return Number(await Zotero.DB.valueQueryAsync(
+    return Number(await this.readValue(
       `SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key = 'orphan'`)) || 0;
   }
 
@@ -1660,7 +1746,8 @@ export class VectorStoreSQLite {
     const orphans = `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = 'orphan'`;
     let count = 0;
     await this.invalidatingTransaction(async () => {
-      count = await this.countOrphans();
+      count = Number(await Zotero.DB.valueQueryAsync(
+        `SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key = 'orphan'`)) || 0;
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.chunks WHERE item_pk IN (${orphans})`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.item_models WHERE item_pk IN (${orphans})`);
       await Zotero.DB.queryAsync(`DELETE FROM ${DB_NAME}.orphan_items WHERE library_key = 'orphan'`);
@@ -1706,7 +1793,7 @@ export class VectorStoreSQLite {
     if (!this.initialized) return 0;
 
     try {
-      const v = await Zotero.DB.valueQueryAsync(`
+      const v = await this.readValue(`
         SELECT COUNT(*) FROM ${DB_NAME}.chunks c
         INNER JOIN ${DB_NAME}.items i ON c.item_pk = i.item_pk
         WHERE i.library_key != 'orphan'
@@ -1724,7 +1811,7 @@ export class VectorStoreSQLite {
     if (!this.initialized) return 0;
 
     try {
-      const v = await Zotero.DB.valueQueryAsync(`
+      const v = await this.readValue(`
         SELECT COUNT(*) FROM ${DB_NAME}.items WHERE library_key != 'orphan'
       `);
       return Number(v) || 0;
@@ -1840,7 +1927,7 @@ export class VectorStoreSQLite {
 
     // Read the single scalar directly. On Zotero 11, rows[0].value can be
     // undefined even when the metadata row contains a non-empty string.
-    const value = await Zotero.DB.valueQueryAsync(`
+    const value = await this.readValue(`
       SELECT value FROM ${DB_NAME}.metadata WHERE key = ?
     `, [key]);
     if (value === false || value == null) return undefined;
@@ -1859,9 +1946,9 @@ export class VectorStoreSQLite {
 
     const stringValue = typeof value === 'string' ? value : JSON.stringify(value);
 
-    await this.keepAttached(() => Zotero.DB.queryAsync(`
+    await this.keepAttached(() => this.access(() => Zotero.DB.queryAsync(`
       INSERT OR REPLACE INTO ${DB_NAME}.metadata (key, value) VALUES (?, ?)
-    `, [key, stringValue]));
+    `, [key, stringValue])));
   }
 
   /**
@@ -1869,27 +1956,25 @@ export class VectorStoreSQLite {
    */
   protected async ensureInit(): Promise<void> {
     this.requireRunning();
-    if (!this.initialized) {
-      await this.init();
-      this.requireRunning();
-      return;
-    }
-
-    // Already initialized, but Zotero may have recycled its DB connection
-    // mid-session and silently dropped our ATTACHed database. Verify the
-    // attachment is still live and re-establish it if not, so a long indexing
-    // run survives connection recycling instead of failing on every remaining
-    // item with `no such table: zotseek.items` (issue #35).
-    //
-    // Skip while inside a Zotero transaction: ATTACH/DETACH is illegal there,
-    // and public methods always call ensureInit() before opening one, so the
-    // attachment is already verified for the duration of the transaction.
-    if (Zotero.DB.inTransaction && Zotero.DB.inTransaction()) return;
-
-    if (!(await this.isAttachmentLive())) {
-      await this.reattachAfterConnectionLoss();
-    }
+    if (!this.initialized) await this.init();
     this.requireRunning();
+  }
+
+  /** A transaction flag can outlive a detached connection. Probe it even
+   * then. Recovery only attaches and validates an existing Core file: it
+   * neither starts a nested transaction nor waits for the caller to commit. */
+  private access<T>(work: () => Promise<T>, revision?: number): Promise<T> {
+    return useAttachment(this.generation, async () => {
+      this.requireRunning();
+      await this.checkAttachment();
+      this.requireRunning();
+      if (revision !== undefined) checkGeneration(this.generation, revision);
+      return work();
+    });
+  }
+
+  private readValue(sql: string, params?: (string | number)[]): Promise<any> {
+    return this.access(() => Zotero.DB.valueQueryAsync(sql, params));
   }
 
   /**
@@ -1913,7 +1998,7 @@ export class VectorStoreSQLite {
   private async finishClose(): Promise<void> {
     this.initialized = false;
     this.invalidateCache();
-    await this.detachDatabase();
+    await changeAttachment(this.generation, () => this.detachDatabase());
     this.logger.debug('SQLite store closed');
   }
 
@@ -1924,7 +2009,10 @@ export class VectorStoreSQLite {
    */
   async compactDatabase(): Promise<{ beforeBytes: number; afterBytes: number }> {
     await this.ensureInit();
-    return this.keepAttached(() => this.compact());
+    return this.keepAttached(() => changeAttachment(this.generation, async () => {
+      await this.checkAttachment();
+      return this.compact();
+    }));
   }
 
   private async compact(): Promise<{ beforeBytes: number; afterBytes: number }> {
@@ -1948,6 +2036,7 @@ export class VectorStoreSQLite {
       // Detach current database
       await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
       this.attached = false;
+      this.logger.debug('Index detached for file replacement');
 
       // Replace original with compacted copy
       this.requireRunning();
@@ -2000,8 +2089,8 @@ export class VectorStoreSQLite {
   async getReclaimableBytes(): Promise<number> {
     await this.ensureInit();
     try {
-      const pageSize = await Zotero.DB.valueQueryAsync(`PRAGMA ${DB_NAME}.page_size`);
-      const freelistCount = await Zotero.DB.valueQueryAsync(`PRAGMA ${DB_NAME}.freelist_count`);
+      const pageSize = await this.readValue(`PRAGMA ${DB_NAME}.page_size`);
+      const freelistCount = await this.readValue(`PRAGMA ${DB_NAME}.freelist_count`);
       return Number(pageSize) * Number(freelistCount);
     } catch (e: any) {
       this.logger.warn(`getReclaimableBytes failed: ${e?.message || e}`);

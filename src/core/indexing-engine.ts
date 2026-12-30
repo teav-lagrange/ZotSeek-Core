@@ -5,7 +5,9 @@ import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
-import { filterReindexTargets, indexedPdfSources, warnFailedPdf, selectManualChanges, type ManualUpdates } from './indexing-targets';
+import {
+  filterReindexTargets, indexedSources, warnFailedPdf, selectManualChanges, type IndexedSource, type ManualUpdates,
+} from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
@@ -32,6 +34,36 @@ export type IndexingOptions = {
 const CHECKPOINT_SIZE = 10;
 export const PENDING_INDEX_SCOPE = 'zotseek.bulkIndex.pendingScope';
 export const RESUME_THRESHOLD = 25;
+
+/** A read failure must never displace a stored document. New items can
+ * still contribute a summary and individually verified pages. */
+function readablePassages(
+  raw: ExtractedChunks[], sources: ReadonlyMap<number, IndexedSource> | undefined,
+  stats: { failedTitles: string[]; retainedPdfs: number }, logger: Logger,
+) {
+  const readable: ExtractedChunks[] = [];
+  for (const row of raw) {
+    if (row.pendingReplacement) {
+      stats.failedTitles.push(row.title);
+      logger.warn(`Item ${row.itemId}: previous PDF removed. Retry when the replacement PDF is available.`);
+    } else if (row.unavailablePdfKey || row.incompletePdf || row.failedPages?.length) {
+      const prior = sources?.get(row.itemId);
+      // A retry can add the first verified pages to a pending summary.
+      // Keep everything intact if it still yields only the same summary.
+      if (row.unavailablePdfKey || (prior && (prior.hasDocument || !prior.needsRetry || !row.pagesIndexed))) {
+        warnFailedPdf(row, logger);
+        stats.retainedPdfs++;
+        continue;
+      }
+      if (row.incompletePdf) {
+        stats.failedTitles.push(row.title);
+        warnFailedPdf(row, logger, true);
+      }
+    }
+    readable.push(row);
+  }
+  return readable;
+}
 
 /** One admission point for writers. Automatic changes arriving during a
  * long run are coalesced by item and resolved again when the writer is free.
@@ -245,13 +277,16 @@ export class IndexingEngine {
     for (let start = 0; start < items.length; start += CHECKPOINT_SIZE) {
       await checkpoint();
       const batch = { start, number: 1 + start / CHECKPOINT_SIZE, total, items: items.slice(start, start + CHECKPOINT_SIZE) };
-      const refresh = options.kind === 'bulk' && batch.items.some(item => options.updates?.has(item.id));
-      const knownUnindexed = options.kind === 'model' || (options.kind === 'bulk' && !refresh);
-      const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       options.onStart?.(batch);
       const failuresBefore = stats.failedTitles.length;
-      const sources = options.kind !== 'repair' && options.mode === 'full'
-        ? await indexedPdfSources(store, batch.items, options.updates) : undefined;
+      const sources = options.kind === 'repair' ? undefined : await indexedSources(store, batch.items, modelId, options.updates);
+      // Missing model coverage can include a partial first pass. Refresh
+      // those items like Update so an abstract pass cannot erase PDF pages.
+      const updates = options.kind === 'model' ? sources : options.updates;
+      const bulkOrModel = options.kind === 'bulk' || options.kind === 'model';
+      const refresh = bulkOrModel && batch.items.some(item => updates?.has(item.id));
+      const knownUnindexed = bulkOrModel && !refresh;
+      const overwrite = refresh || options.kind === 'auto' || options.kind === 'backfill';
       this.checkRunning();
       const raw = options.kind === 'repair' ? await options.extract(batch)
         : await this.extractor.extractChunksFromItems(batch.items, options.mode, undefined, progress => {
@@ -262,35 +297,10 @@ export class IndexingEngine {
       this.checkRunning();
       // Failed extractions have a separate warning. Only count empty input here.
       stats.skipped += batch.items.length - raw.length - (stats.failedTitles.length - failuresBefore);
-      // Reject incomplete page reads before comparing hashes or writing a
-      // coverage marker. A first pass has no prior passages to report as kept.
-      const readable: ExtractedChunks[] = [];
-      for (const row of raw) {
-        if (row.unavailablePdfKey) {
-          warnFailedPdf(row, logger);
-          stats.retainedPdfs++;
-          continue;
-        }
-        if (row.pendingReplacement) {
-          stats.failedTitles.push(row.title);
-          logger.warn(`Item ${row.itemId}: previous PDF removed. Retry when the replacement PDF is available.`);
-        } else if (row.failedPages?.length) {
-          const identity = identityFromItem(Zotero.Items.get(row.itemId));
-          const stored = identity && await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
-          // Keep the existing first-pass fallback policy for cached text.
-          // It must never displace a document after a page read error.
-          if (stored || !row.pageFallback) {
-            warnFailedPdf(row, logger);
-            if (stored) stats.retainedPdfs++;
-            else stats.failedTitles.push(row.title);
-            continue;
-          }
-        }
-        readable.push(row);
-      }
+      const readable = readablePassages(raw, sources, stats, logger);
       let extracted = readable;
       if (overwrite) {
-        const filtered = await filterReindexTargets(store, readable, options.mode, logger, options.updates);
+        const filtered = await filterReindexTargets(store, readable, options.mode, logger, updates, sources);
         extracted = filtered.targets;
         stats.unchanged += filtered.unchanged;
         stats.retainedPdfs += filtered.retainedPdfs;

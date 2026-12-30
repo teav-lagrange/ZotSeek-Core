@@ -1,12 +1,12 @@
-import { hasExcludeTag } from './index-settings';
+import { getIndexingMode, hasExcludeTag } from './index-settings';
 import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { warnFailedPdf, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
+import { warnFailedPdf, pdfAttachmentState, documentFilesPresent, savedNotes } from './indexing-targets';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
-import { textExtractor, type ExtractedChunks } from './text-extractor';
+import { textExtractor, type ExtractedChunks, type StoredNotes } from './text-extractor';
 import {
   DOCUMENT_TEXT_SOURCES, canRunRepair, inferIndexedMode, shouldIncludeNotes, repairReasons,
   keepExistingOnEmptyFullExtraction, keepExistingWhenFileMissing, emptyRepairSummary, type RepairSummary,
@@ -42,7 +42,9 @@ class RepairStopped extends Error {}
  * Returns completed: false when cancelled or when the active model is not the
  * one the run is for; the caller records the model as done only on completion.
  */
-export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: number[]) => void): Promise<{ summary: RepairSummary; completed: boolean }> {
+export async function runIndexRepair(
+  ctx: RepairContext, invalidate: (ids: number[]) => void, engine = indexingEngine,
+): Promise<{ summary: RepairSummary; completed: boolean }> {
   const { store, logger, modelId, progress } = ctx;
   const summary = emptyRepairSummary();
   if (!canRunRepair(modelId, getActiveModelId())) {
@@ -55,7 +57,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     items = ctx.items;
     await waitForLibraryItems(items.map(item => item?.libraryID));
   } else {
-    const identities = await store.listIndexedIdentities(modelId);
+    const identities = await store.listIndexedIdentities(modelId, true);
     await waitForLibraryItems(identities.map(id => localLibraryIDFromKey(id.libraryKey)));
     items = identities.map((identity) => {
       const id = localItemIDFromIdentity(identity);
@@ -63,11 +65,11 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     });
   }
 
-  indexingEngine.checkRunning();
+  engine.checkRunning();
   const clearMarker = rememberScope(ctx.items ? undefined : { type: 'repair', modelId }, items.length, logger);
 
   const checkpoint = async () => {
-    indexingEngine.checkRunning();
+    engine.checkRunning();
     if (progress) {
       await progress.waitIfPaused();
       if (progress.isCancelled()) throw new RepairStopped('Cancelled by user');
@@ -79,7 +81,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
 
   try {
     const reasonsByItem = new Map<number, ReturnType<typeof repairReasons>>();
-    await indexingEngine.process(store, logger, items, modelId, {
+    await engine.process(store, logger, items, modelId, {
       kind: 'repair',
       checkpoint,
       async extract({ items: batch, start }) {
@@ -101,24 +103,61 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
           const profile = identity
             ? await store.getItemChunkProfile(identity.libraryKey, identity.itemKey, modelId)
             : null;
-          if (!profile) {
+          if (!identity || !profile) {
             summary.skippedMissing++;
             continue;
           }
           summary.checked++;
 
-          const mode = inferIndexedMode(profile);
+          const storedMode = inferIndexedMode(profile);
+          // A partial summary can mean a missing PDF or a failed note
+          // embedding in abstract mode. Neither read the PDF nor complete
+          // coverage from the summary unless a full pass is authorized.
+          const pendingPdf = profile.partial && storedMode === 'abstract' ? await pdfAttachmentState(item) : undefined;
+          if (pendingPdf === 'unknown') {
+            summary.skippedUnreadable++;
+            logger.warn(`Repair: could not check attachments for item ${item.id}, leaving it pending`);
+            continue;
+          }
+          if (pendingPdf === 'present' && getIndexingMode(Zotero) === 'abstract') {
+            summary.untouched++;
+            logger.info(`Repair: left item ${item.id} pending in abstract mode`);
+            continue;
+          }
+          const mode = pendingPdf === 'present' ? 'full' : storedMode;
           // A located PDF is checked by the page reader. Other attachments
           // (for example an offline supplement) do not supply its text.
-          if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)
-              && keepExistingWhenFileMissing(mode, await (ctx.filesPresent ?? documentFilesPresent)(item))) {
-            summary.keptUnreachable++;
-            logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
-            continue;
+          if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)) {
+            let files: boolean[];
+            try {
+              files = await (ctx.filesPresent ?? documentFilesPresent)(item);
+            } catch (error) {
+              summary.skippedUnreadable++;
+              logger.warn(`Repair: could not check files for item ${item.id}`, error);
+              continue;
+            }
+            if (keepExistingWhenFileMissing(mode, files)) {
+              summary.keptUnreachable++;
+              logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
+              continue;
+            }
+          }
+          const includeNotes = shouldIncludeNotes(profile);
+          let storedNotes: StoredNotes | undefined;
+          if (includeNotes && !Zotero.Prefs.get('zotseek.indexNotes', true)) {
+            const inputs = await store.getIndexedInputs([identity], modelId);
+            const old = inputs.get(`${identity.libraryKey}|${identity.itemKey}`);
+            if (!old || old.notes.length !== profile.sourceCounts.note) {
+              summary.skippedUnreadable++;
+              logger.warn(`Repair: could not recover stored notes for item ${item.id}`);
+              continue;
+            }
+            storedNotes = await savedNotes(store, identity, modelId, old);
           }
           const extracted = await textExtractor.extractChunksFromItem(item, mode, {
             ...getChunkOptionsFromPrefs(Zotero),
-            includeNotes: shouldIncludeNotes(profile),
+            includeNotes, storedNotes,
+            requireCompleteNotes: true,
           }, undefined, profile.pdfKey);
           if (!extracted) {
             summary.skippedUnreadable++;
@@ -130,15 +169,16 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
             toRewrite.push(extracted);
             continue;
           }
-          if (extracted.unavailablePdfKey || extracted.failedPages?.length || extracted.snapshotUnavailable) {
+          if (extracted.unavailablePdfKey || extracted.incompletePdf ||
+              extracted.failedPages?.length || extracted.snapshotUnavailable) {
             if (!extracted.snapshotUnavailable) warnFailedPdf(extracted, logger);
             summary.keptUnreachable++;
             if (extracted.snapshotUnavailable) logger.warn(`Repair: kept item ${item.id}, snapshot unavailable`);
             continue;
           }
           const hasDocument = extracted.chunks.some((c) => DOCUMENT_TEXT_SOURCES.has(c.type));
-          if (mode === 'full' && !hasDocument
-              && keepExistingOnEmptyFullExtraction(mode, hasDocument, await hasPDFAttachment(item))) {
+          if (mode === 'full' && !hasDocument && (!extracted.blankPdf || storedMode === 'full')
+              && keepExistingOnEmptyFullExtraction(mode, hasDocument, await pdfAttachmentState(item) !== 'absent')) {
             summary.keptUnreachable++;
             logger.warn(`Repair: kept item ${item.id} as is, its PDF gave no text (unreachable?)`);
             continue;

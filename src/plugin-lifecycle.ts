@@ -278,6 +278,14 @@ export class PluginLifecycle {
     this.logger.info(`Idle compaction done: ${beforeBytes} -> ${afterBytes} bytes`);
   }
 
+  /** Stop the writer before Gecko closes dialogs. Leave connection shutdown
+   * to Zotero on application exit, as opposed to a disable or upgrade. */
+  onAppQuit(): void {
+    this.active = false;
+    this.engine.shutdown();
+    closeProgressWindows('shutdown');
+  }
+
   stop(): Promise<Shutdown> {
     this.active = false;
     return this.stopping ??= this.teardown();

@@ -145,3 +145,14 @@ test('native notification uses the Zotero 11 progress row interface', () => {
   showQuickNotification('failure', 'fail');
   assert.deepEqual(calls, ['tick', 100, 'show', 1000, 'error', 'show', 5000]);
 });
+
+test('closing a loaded progress window for application exit never signals Cancel', () => {
+  const { progress, load, cancelled, closed } = fixture();
+  load();
+  progress.pause();
+  closeProgressWindows('shutdown');
+  assert.equal(closed(), 1);
+  assert.equal(progress.isPaused(), false);
+  assert.equal(progress.isCancelled(), false);
+  assert.equal(cancelled(), 0);
+});

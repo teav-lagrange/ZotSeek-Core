@@ -53,7 +53,7 @@ Right-click selected papers and choose **ZotSeek → Index Selected Items**. For
 **Also index child notes** is off by default. In either mode, it adds text from notes attached to a paper. Standalone notes, images inside notes and PDF annotation comments are outside this option.
 
 - To add notes to papers already indexed, right-click a paper and choose **ZotSeek → Add Note Text to Existing Items**. Use **Update Entire Library** to pick up deleted notes or new papers.
-- Turning the option off leaves previously indexed note text searchable. To remove it, turn the option off, remove the affected papers from the index and index them again.
+- Turning the option off keeps existing passages searchable. Update and Repair skip new and edited note text, including edits waiting for automatic indexing. If you delete a note in Zotero, the next successful update or repair of that paper removes its passages. To remove all note text from selected papers, turn the option off, remove those papers from the index and index them again.
 - **Automatically index new items** is off by default. When enabled, it waits 10 seconds after the last addition. With child notes enabled, it also waits 60 seconds after the last note edit before updating the parent. Both delays are adjustable from 1 to 300 seconds.
 
 ### Exclude a paper or remove it from the index
@@ -103,15 +103,19 @@ The server receives the text to embed, including queries and passages. Saved key
 
 | Goal | Action |
 | --- | --- |
-| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. Unchanged inputs skip PDF extraction. |
+| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. Complete, unchanged items skip PDF extraction. |
 | Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. This checks the active model’s entire index, skipping excluded items and using each paper’s previous mode and note coverage. It can take time to reread the files. |
 | Apply a new indexing mode throughout the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
 
+If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, choose full-text indexing and run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. If the first pass saved no passages at all, use **Update Index**. Repair checks only items already in the index. A blank page read successfully does not prompt a retry.
+
 Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
+
+If Zotero cannot identify a paper’s attachments or notes, repair keeps its passages and leaves incomplete coverage pending. The same applies when note indexing is on and a required note cannot be read. With note indexing off, repair can recover PDF pages using the previously saved note passages. Run **Verify and Repair Index** again once any missing data is available.
 
 If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
 
-During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. After an interruption, ZotSeek can offer to resume a large job in its original scope. Resuming a rebuild does not clear the index again.
+During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. If you quit Zotero or disable Core during a scoped job of at least 25 items, ZotSeek can offer to resume that job at the next startup. Clicking **Cancel** or closing the progress window yourself dismisses the offer for that job. Resuming a rebuild does not clear the index again.
 
 > [!WARNING]
 > **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.

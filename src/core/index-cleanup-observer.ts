@@ -19,7 +19,7 @@ function deletion(id: number, extra: any) {
   const identity = item
     ? identityFromItem(item)
     : identityFromNotifierData(extra, libraryKeyFromLocalID);
-  return { id, identity, wasTrashed: !!item?.deleted };
+  return { id, identity };
 }
 
 export function cleanupObserver(ctx: CleanupContext) {
@@ -40,12 +40,13 @@ export function cleanupObserver(ctx: CleanupContext) {
           if (!store) return;
           const cleaned: number[] = [];
           try {
-            for (const { id, identity, wasTrashed } of targets) {
-              // A deferred trash event can be overtaken by a restore.
-              if (event === 'trash' && wasTrashed && Zotero.Items.get(id)?.deleted === false) continue;
-              if (identity) await store.deleteItem(identity.libraryKey, identity.itemKey);
-              else await store.delete(id);
-              cleaned.push(id);
+            for (const { id, identity } of targets) {
+              const target = identity ?? identityFromItem(Zotero.Items.get(id));
+              if (!target) continue;
+              // A restore may commit while the delete waits for its transaction.
+              const removed = await store.deleteItem(target.libraryKey, target.itemKey,
+                event === 'trash' ? 'if-trashed' : undefined);
+              if (removed) cleaned.push(id);
             }
           } finally {
             if (cleaned.length) ctx.invalidateItems(cleaned);

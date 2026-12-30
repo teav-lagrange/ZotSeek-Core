@@ -75,6 +75,8 @@ export function planBatchWrites(input: {
 
 /** What the store holds for one item under one model. */
 export interface StoredItemProfile {
+  /** The active model has searchable chunks but no completed coverage. */
+  partial?: boolean;
   pdfKey?: string;
   contentHash: string | null;
   chunkCount: number;
@@ -96,8 +98,8 @@ export function inferIndexedMode(p: StoredItemProfile): 'full' | 'abstract' {
 }
 
 /**
- * A repair keeps the notes an item already has and adds none: adding notes to
- * existing items is "Add Note Text to Existing Items", whatever indexNotes says.
+ * Only repair notes on items that already have note passages. The extractor
+ * checks indexNotes separately before deciding whether to read child text.
  */
 export function shouldIncludeNotes(p: StoredItemProfile): boolean {
   return (p.sourceCounts.note || 0) > 0;

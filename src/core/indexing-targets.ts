@@ -1,11 +1,11 @@
 import { nativeLog } from '../utils/logger';
 import { registeredPdfId } from '../utils/zotero-api';
 import type { IVectorStore } from './storage-factory';
-import { collectNoteChunks, hashPassages, type ExtractedChunks } from './text-extractor';
+import { collectNoteChunks, hashPassages, type ExtractedChunks, type StoredNotes } from './text-extractor';
 import { chunkDocumentEx, getChunkOptionsFromPrefs, getIndexingMode } from '../utils/chunker';
 import { itemTitle } from '../utils/item-metadata';
 import type { IndexedInput, StoredDocument } from './storage-types';
-import { identityFromItem } from './identity-resolver';
+import { identityFromItem, type StableIdentity } from './identity-resolver';
 import { getActiveModelId } from './model-registry';
 import { DOCUMENT_TEXT_SOURCES } from './index-integrity';
 
@@ -18,9 +18,10 @@ declare const Zotero: any;
  */
 export async function documentFilesPresent(item: any): Promise<boolean[]> {
   const present: boolean[] = [];
-  for (const attId of (item?.getAttachments?.() || []) as number[]) {
+  for (const attId of item.getAttachments()) {
     const att = await Zotero.Items.getAsync(attId);
-    if (!att || !att.isAttachment?.()) continue;
+    if (!att) throw new Error(`Cannot resolve attachment ${attId}`);
+    if (att.deleted || !att.isAttachment?.()) continue;
     if (!(att.isPDFAttachment() || att.isSnapshotAttachment())) continue;
     if (att.attachmentLinkMode === Zotero.Attachments.LINK_MODE_LINKED_URL) continue;
     try {
@@ -36,43 +37,72 @@ export async function documentFilesPresent(item: any): Promise<boolean[]> {
  * Whether the item has a PDF attachment registered in Zotero, regardless of
  * whether its file can be opened right now. An unreachable file is precisely
  * the case this is used to detect, so file existence is deliberately not part
- * of the test.
+ * of the test. Only a successful lookup can confirm a removal.
  */
-export async function hasPDFAttachment(item: any): Promise<boolean> {
+export async function pdfAttachmentState(item: any): Promise<'present' | 'absent' | 'unknown'> {
   try {
-    const attachmentIDs: number[] = item?.getAttachments?.() || [];
+    const attachmentIDs = item?.getAttachments?.();
+    if (!Array.isArray(attachmentIDs)) return 'unknown';
     for (const attId of attachmentIDs) {
       const att = await Zotero.Items.getAsync(attId);
-      if (!att || typeof att.isAttachment !== 'function' || !att.isAttachment()) continue;
-      if (att.isPDFAttachment?.() || att.attachmentMIMEType === 'application/pdf') return true;
+      if (!att) return 'unknown';
+      if (att.deleted || !att.isAttachment?.()) continue;
+      if (att.isPDFAttachment?.() || att.attachmentMIMEType === 'application/pdf') return 'present';
       const path = att.getFilePath?.() || '';
-      if (path && /\.pdf$/i.test(path)) return true;
+      if (path && /\.pdf$/i.test(path)) return 'present';
     }
+    return 'absent';
   } catch (e: any) {
-    nativeLog.debug(`hasPDFAttachment failed for item ${item?.id}: ${e?.message || e}`);
+    nativeLog.debug(`Cannot check attachments for item ${item?.id}: ${e?.message || e}`);
+    return 'unknown';
   }
-  return false;
 }
 
 /** Blank pages and user limits do not appear in the reader's error list. */
-export function warnFailedPdf(row: ExtractedChunks, logger: { warn(...args: any[]): void }): void {
-  const target = row.failedPages?.length ? 'pages ' + row.failedPages.join(', ') : row.unavailablePdfKey;
-  logger.warn(`Item ${row.itemId}: could not read PDF ${target}. Skipping write.`);
+export function warnFailedPdf(row: ExtractedChunks, logger: { warn(...args: any[]): void }, partial = false): void {
+  const target = row.failedPages?.length ? 'pages ' + row.failedPages.join(', ') : row.unavailablePdfKey ?? 'file';
+  const action = partial ? 'Keeping available passages for a retry.' : 'Skipping write.';
+  logger.warn(`Item ${row.itemId}: could not read PDF ${target}. ${action}`);
 }
 
-export type ManualUpdates = Map<number, Pick<IndexedInput, 'notes' | 'pdfKey'>>;
+export type IndexedSource = Pick<IndexedInput, 'pdfKey' | 'needsRetry' | 'hasDocument'>;
+export type ManualUpdates = Map<number, IndexedSource & { storedNotes?: StoredNotes }>;
 
-/** Manual selection already looked up the source. Automatic indexing and
- * backfill read the active model's inputs for just this checkpoint. */
-export async function indexedPdfSources(store: IVectorStore, items: any[], updates?: ManualUpdates) {
+/** The database flag combines PDF and note truncation. Only for a truncated
+ * item with notes, compare the old passages without the note-limit marker.
+ * A matching digest means only the document was truncated. */
+export async function savedNotes(
+  store: IVectorStore, identity: StableIdentity, modelId: string, input: IndexedInput,
+): Promise<StoredNotes> {
+  const { notes } = input;
+  if (!notes.length || !input.wasTruncated) return { notes, wasTruncated: false };
+  if (!input.contentHash) return { notes, wasTruncated: true };
+  const doc = input.hasDocument
+    ? await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId) : null;
+  const previous = [...input.summary.map(text => ({ text })), ...(doc?.passages ?? []), ...notes];
+  return { notes, wasTruncated: hashPassages(previous) !== input.contentHash };
+}
+
+/** Keep the old chunks only when needed. An empty list means no notes, while
+ * undefined tells extraction to defer if notes get disabled in the meantime. */
+async function updateInput(store: IVectorStore, id: StableIdentity, modelId: string, input: IndexedInput, includeNotes: boolean) {
+  const { pdfKey, needsRetry, hasDocument } = input;
+  const storedNotes = includeNotes && input.notes.length ? undefined : await savedNotes(store, id, modelId, input);
+  return { pdfKey, needsRetry, hasDocument, storedNotes };
+}
+
+/** Manual selection already looked up the source. Other paths read the
+ * active model's inputs for just this checkpoint. */
+export async function indexedSources(store: IVectorStore, items: any[], modelId: string, updates?: ManualUpdates) {
   if (updates) return updates;
   const ids = items.map(identityFromItem);
-  const inputs = await store.getIndexedInputs(ids.filter(id => id != null));
-  const sources = new Map<number, { pdfKey: string }>();
+  const inputs = await store.getIndexedInputs(ids.filter(id => id != null), modelId);
+  const sources: ManualUpdates = new Map();
+  const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
   for (const [i, id] of ids.entries()) {
     if (!id) continue;
-    const key = inputs.get(`${id.libraryKey}|${id.itemKey}`)?.pdfKey;
-    if (key) sources.set(items[i].id, { pdfKey: key });
+    const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
+    if (input) sources.set(items[i].id, await updateInput(store, id, modelId, input, includeNotes));
   }
   return sources;
 }
@@ -85,13 +115,14 @@ export async function selectManualChanges(
 ) {
   const targets: any[] = [];
   const updates: ManualUpdates = new Map();
+  const modelId = getActiveModelId();
   const options = getChunkOptionsFromPrefs(Zotero);
   const full = getIndexingMode(Zotero) === 'full';
   const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
   for (let start = 0; start < items.length; start += 200) {
     await checkpoint?.();
     const ids = identities.slice(start, start + 200);
-    const inputs = await store.getIndexedInputs(ids);
+    const inputs = await store.getIndexedInputs(ids, modelId);
     for (const [i, id] of ids.entries()) {
       const item = items[start + i];
       const input = inputs.get(`${id.libraryKey}|${id.itemKey}`);
@@ -106,13 +137,13 @@ export async function selectManualChanges(
             : item.getAttachments?.()?.length === 0);
           // An abstract pass cannot restore missing document pages. It only
           // needs to run if its own inputs changed.
-          const retry = input.needsRetry && (full || !input.hasDocument);
+          const retry = input.needsRetry && (full || (!input.hasDocument && await pdfAttachmentState(item) === 'absent'));
           if (!detached && !retry && input.title === title && input.abstract === abstract) {
             const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
-            const notes = includeNotes ? await collectNoteChunks(item, title, options) : null;
+            const notes = await collectNoteChunks(item, title, { ...options, storedNotes: input });
             const parts = notes?.chunks ?? [];
-            const sameNotes = !includeNotes || (parts.length === input.notes.length &&
-              parts.every((c, j) => c.text === input.notes[j].text && c.noteKey === input.notes[j].noteKey));
+            const sameNotes = parts.length === input.notes.length &&
+              parts.every((c, j) => c.text === input.notes[j].text && c.noteKey === input.notes[j].noteKey);
             if (sameNotes && summary.length === input.summary.length &&
                 summary.every((c, j) => c.text === input.summary[j]) &&
                 (!notes?.wasTruncated || input.wasTruncated)) continue;
@@ -120,8 +151,7 @@ export async function selectManualChanges(
         } catch {
           // Let normal extraction report unreadable items in the progress window.
         }
-        // Turning note indexing off stops new reads. Preserve earlier notes.
-        updates.set(item.id, { notes: includeNotes ? [] : input.notes, pdfKey: input.pdfKey });
+        updates.set(item.id, await updateInput(store, id, modelId, input, includeNotes));
       }
       targets.push(item);
     }
@@ -157,6 +187,13 @@ function withStoredDocument(row: ExtractedChunks, doc: StoredDocument): Extracte
   };
 }
 
+/** Preserve a previous document even if the latest extraction returns
+ * only a summary. An image-only first pass can legitimately end there. */
+function shouldRetainPdf(row: ExtractedChunks, source?: IndexedSource) {
+  return !!source && !row.preservedDocument && !row.incompletePdf &&
+    (!row.blankPdf || source.hasDocument) && !row.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type));
+}
+
 /**
  * Auto-indexing and notes backfill may overwrite existing coverage. In abstract
  * mode, include the stored body in change detection and keep its chunk indices.
@@ -169,6 +206,7 @@ export async function filterReindexTargets(
   indexingMode: string,
   logger: { info: (...args: any[]) => void; warn: (...args: any[]) => void },
   updates?: ManualUpdates,
+  sources?: ReadonlyMap<number, IndexedSource>,
 ) {
   const modelId = getActiveModelId();
   const targets: ExtractedChunks[] = [];
@@ -184,12 +222,6 @@ export async function filterReindexTargets(
       targets.push(e);
       continue;
     }
-    const previousNotes = updates?.get(e.itemId)?.notes;
-    if (previousNotes?.length) {
-      const extra = previousNotes.map((c, i) => ({...c, type: 'note' as const, index: e.chunks.length + i}));
-      const chunks = [...e.chunks, ...extra];
-      e = { ...e, chunks, contentHash: hashPassages(chunks) };
-    }
     if (e.pendingReplacement) {
       // Remove the detached source even if the remaining file is offline.
       targets.push({ ...e, contentHash: '' });
@@ -197,6 +229,11 @@ export async function filterReindexTargets(
     }
     if (identity && (indexingMode === 'abstract' || e.snapshotUnavailable)) {
       const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
+      if (!doc && indexingMode === 'abstract' && sources?.get(e.itemId)?.needsRetry
+          && await pdfAttachmentState(item) !== 'absent') {
+        // A metadata-only edit cannot finish an earlier PDF extraction.
+        e = { ...e, incompletePdf: true };
+      }
       if (doc) {
         e = withStoredDocument(e, doc);
         if (e.snapshotUnavailable) {
@@ -207,11 +244,7 @@ export async function filterReindexTargets(
     }
     // A missing PDF can produce the same summary as a previous run. Check
     // this before comparing hashes, so that case never looks up to date.
-    if (identity && indexingMode === 'full' && !e.preservedDocument
-        && !e.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type))
-        && await hasPDFAttachment(item)
-        && (updates?.has(e.itemId) || await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey)
-          || await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId))) {
+    if (indexingMode === 'full' && shouldRetainPdf(e, sources?.get(e.itemId)) && await pdfAttachmentState(item) !== 'absent') {
       logger.warn(`Item ${e.itemId}: PDF yielded no text. Keeping the previous passages for a retry.`);
       retainedPdfs++;
       continue;

@@ -26,7 +26,7 @@ async function fixture(extractor?: ConstructorParameters<typeof IndexingEngine>[
     id: i+1, key:'TEST'+String(i).padStart(4,'0'), libraryID:1,
     title:'Title '+i, abstract:'A sufficiently detailed abstract for the synthetic article number '+i,
     getDisplayTitle(){return this.title;}, getField(){return this.abstract;},
-    getNotes:()=>i === 0 ? [99] : [], getTags:()=>[],
+    getNotes:()=>i === 0 ? [99] : [], getTags:()=>[], getAttachments:(): number[] => [],
   }));
   z.Items.get = (id:number) => items[id-1];
   const pdf = { isAttachment: () => true, isPDFAttachment: () => true, attachmentMIMEType: 'application/pdf' };

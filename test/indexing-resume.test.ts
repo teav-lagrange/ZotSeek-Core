@@ -1,4 +1,5 @@
 import { installZoteroStub } from './helpers/zotero-stub';
+import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkAndOfferResume, rememberScope, type BulkScope } from '../src/core/indexing-resume';
@@ -6,8 +7,7 @@ import { PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from '../src/core/indexing-engi
 import { getActiveModelId } from '../src/core/model-registry';
 import type { IVectorStore } from '../src/core/storage-factory';
 
-function fixture() {
-  const z = installZoteroStub();
+function fixture(z = installZoteroStub()) {
   z.Libraries = { userLibraryID: 1, get: () => ({ libraryType: 'user' }) };
   z.Collections = { getAsync: async () => ({ name: 'Selected' }) };
   const indexed = new Set<string>();
@@ -104,6 +104,25 @@ test('repair resumes only for its active model', async () => {
   const modelId = getActiveModelId();
   await f.resume({ type: 'repair', modelId });
   assert.deepEqual(f.calls, ['ready', 'prompt', 'repair:' + modelId]);
+});
+
+test('repair can resume when every indexed item has only partial passages', async t => {
+  const { db, store, zotero } = await openTestStore();
+  t.after(() => db.close());
+  const f = fixture(zotero);
+  f.ctx.ready = async () => store;
+  const modelId = getActiveModelId();
+  const summaries = Array.from({ length: RESUME_THRESHOLD }, (_, n) => ({
+    libraryKey: 'user', itemKey: 'P' + String(n).padStart(7, '0'), modelId,
+    title: 'Paper ' + n, textSource: 'summary' as const, chunkIndex: 0,
+    chunkText: 'Summary ' + n, embedding: [1, 0], indexedAt: '2026-01-01', contentHash: 'pending',
+  }));
+  await store.putBatch(summaries, { skipItemModelsFor: new Set(summaries.map(row => 'user|' + row.itemKey)) });
+  assert.equal(await store.countIndexedItems(modelId), 0);
+  const scope: BulkScope = { type: 'repair', modelId };
+  rememberScope(scope, summaries.length, f.ctx.logger);
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, ['prompt', 'repair:' + modelId]);
 });
 
 test('an unavailable store preserves the scope for a later startup', async () => {

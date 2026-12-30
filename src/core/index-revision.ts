@@ -12,6 +12,11 @@ export interface IndexGeneration {
   value: number;
   writers?: Group;
   pause?: Group;
+  accessing?: Group;
+  changing?: Promise<void>;
+  checking?: Promise<void>;
+  /** SQLite may keep a rejected file attached until the host transaction ends. */
+  rejected?: { message: string };
 }
 
 export function indexGeneration(): IndexGeneration {
@@ -34,6 +39,42 @@ function group(): Group {
   let release!: () => void;
   const done = new Promise<void>(resolve => { release = resolve; });
   return { count: 0, done, release };
+}
+
+/** Protect the SQL operation itself, including any lazy reconnect. A readiness
+ * check alone leaves a gap before the query is submitted to Zotero. */
+export async function useAttachment<T>(
+  index: IndexGeneration, work: () => Promise<T>, source: 'query' | 'onConnect' = 'query',
+): Promise<T> {
+  // A reconnect callback can run inside an already admitted query. Count
+  // it in that group even when maintenance has started waiting for it.
+  while (index.changing && !(source === 'onConnect' && index.accessing)) await index.changing;
+  const users = index.accessing ??= group();
+  users.count++;
+  try {
+    return await work();
+  } finally {
+    if (--users.count === 0) {
+      index.accessing = undefined;
+      users.release();
+    }
+  }
+}
+
+/** Close admission before draining existing SQL. Hold it from before VACUUM
+ * until the replacement (or the original on failure) has been validated.
+ * Waiters retry their own operations even if the change itself failed. */
+export async function changeAttachment<T>(index: IndexGeneration, work: () => Promise<T>): Promise<T> {
+  while (index.changing) await index.changing;
+  const barrier = group();
+  index.changing = barrier.done;
+  try {
+    if (index.accessing) await index.accessing.done;
+    return await work();
+  } finally {
+    index.changing = undefined;
+    barrier.release();
+  }
 }
 
 /** Announce the write before entering Zotero. Its shared connection can expose

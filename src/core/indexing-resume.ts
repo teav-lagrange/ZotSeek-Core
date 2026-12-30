@@ -3,12 +3,14 @@ import { indexingEngine, PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from './indexin
 import { canRunRepair } from './index-integrity';
 import { getActiveModelId } from './model-registry';
 import type { IVectorStore } from './storage-factory';
-import type { Logger } from '../utils/logger';
+import { nativeLog, type Logger } from '../utils/logger';
 import type { ZoteroAPI } from '../utils/zotero-api';
 import { getZotero } from '../utils/zotero-helper';
 import { getString } from '../utils/locale';
 import { collectCollectionItems } from '../utils/collection-items';
 import { collectNoteBackfillItems, type NoteBackfillDeps } from '../utils/note-backfill';
+
+declare const Services: { prefs: { savePrefFile(file: null): void } };
 
 export type BulkScope =
   | { type: 'library'; libraryId: number }
@@ -60,9 +62,22 @@ function ownsMarker(raw: string): boolean {
   catch { return false; }
 }
 
+// Gecko batches preference writes. Persist the two scope transitions even
+// if the process quits before the next scheduled save. Never flush per item.
+function flushMarker(): void {
+  try {
+    if (typeof Services !== 'undefined') Services.prefs.savePrefFile(null);
+  } catch {
+    nativeLog.warn('Could not save the indexing resume preference to disk');
+  }
+}
+
 function clearPendingScope(raw: string): void {
   if (indexingEngine.stopped || !ownsMarker(raw)) return;
-  try { getZotero()?.Prefs.clear(PENDING_INDEX_SCOPE, true); } catch { /* best effort */ }
+  try {
+    getZotero()?.Prefs.clear(PENDING_INDEX_SCOPE, true);
+    flushMarker();
+  } catch { /* best effort */ }
 }
 
 function pendingScope(): { scope: BulkScope; raw: string } | null {
@@ -92,6 +107,7 @@ export function rememberScope(
     }
     if (count < RESUME_THRESHOLD) return noop;
     getZotero()?.Prefs.set(PENDING_INDEX_SCOPE, raw, true);
+    flushMarker();
     return () => clearPendingScope(raw);
   } catch (e: any) {
     logger.debug(`Could not persist resume scope: ${e?.message || e}`);
@@ -106,7 +122,7 @@ async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string): P
   }
   const store = await ctx.ready();
   if (!store) return;
-  const count = await store.countIndexedItems(modelId);
+  const count = await store.countIndexedItems(modelId, true);
   if (indexingEngine.stopped || !ownsMarker(raw)) return;
   if (!count || !ctx.confirm(getString('repair-title'), getString('repair-resumeMessage', { count }))) {
     return clearPendingScope(raw);

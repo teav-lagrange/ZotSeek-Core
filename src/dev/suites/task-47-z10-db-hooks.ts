@@ -110,13 +110,13 @@ selfTest.register('task-47-z10-db-hooks', async () => {
       assertTrue(!isSearchInProgress(), 'the flag did not clear when the search finished');
     }),
 
-    await scenario('ensureInit recovers when the schema is detached without a reconnect', async () => {
+    await scenario('A statistics read recovers when the schema is detached without a reconnect', async () => {
       const store = Zotero.ZotSeek?.vectorStore;
       if (!store?.isReady?.()) return;
       await Zotero.DB.queryAsync('DETACH DATABASE zotseek');
-      const stats = await store.getStats(); // goes through ensureInit()
+      const stats = await store.getStats();
       const back = await Zotero.DB.queryAsync('PRAGMA database_list');
-      assertTrue(back.some((d: any) => d.name === 'zotseek'), 'ensureInit re-attached without the hook');
+      assertTrue(back.some((d: any) => d.name === 'zotseek'), 'Reading statistics re-attached without the hook');
       assertTrue(Number(stats.totalChunks ?? 0) > 0, 'real data came back, not a swallowed zero');
     }),
 

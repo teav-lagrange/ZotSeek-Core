@@ -7,6 +7,7 @@ var chromeHandle;
 var instance;
 var pendingStartup;
 var pendingShutdown;
+var quitObserver;
 
 function install(data, reason) {}
 
@@ -16,6 +17,13 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   const token = pendingStartup = {};
   await Zotero.initializationPromise;
   if (pendingStartup !== token) return;
+  // Upgrades load a fresh bootstrap scope. Both scopes use the same Zotero
+  // connection, even after the bounded disable callback has returned.
+  const closing = Zotero.zotseekIndexGeneration?.pluginClosed;
+  if (closing) {
+    await closing;
+    if (pendingStartup !== token) return;
+  }
   // Zotero loads locales asynchronously on enable. A disable may already
   // have finished *before* this startup callback was even dispatched.
   if (reason === ADDON_ENABLE) {
@@ -49,6 +57,7 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   const ctx = {
     rootURI,
     Zotero,
+    Services,
     // Provide document for fake browser environment
     document: Zotero.getMainWindow()?.document,
   };
@@ -77,6 +86,10 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   instance = ctx.addon;
   Zotero.ZotSeek = instance;
   instance.setInfo({ id, version, rootURI });
+  // APP_SHUTDOWN can arrive after the progress window's unload event.
+  // Wait for a granted quit, since a quit request can still be cancelled.
+  quitObserver = { observe: instance.hooks.onAppQuit };
+  Services.obs.addObserver(quitObserver, "quit-application-granted");
   await instance.hooks.onStartup();
   if (pendingStartup === token) Zotero.debug("[ZotSeek Bootstrap] Startup complete");
 }
@@ -98,9 +111,27 @@ function onLibraryViewUnload({ window: win, libraryView }) {
   instance?.hooks.onLibraryViewUnload(win, libraryView);
 }
 
+function shareShutdown(shutdown) {
+  const shared = Zotero.zotseekIndexGeneration ??= { value: 0 };
+  const closed = Promise.resolve(shutdown).then(result => result?.indexClosed);
+  shared.pluginClosed = closed;
+  const release = () => {
+    if (shared.pluginClosed === closed) delete shared.pluginClosed;
+  };
+  closed.then(release, error => {
+    release();
+    Zotero.logError(error);
+  });
+}
+
 async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   pendingStartup = null;
+  if (quitObserver) {
+    Services.obs.removeObserver(quitObserver, "quit-application-granted");
+    quitObserver = null;
+  }
   if (reason === APP_SHUTDOWN) {
+    instance?.hooks.onAppQuit();
     return;
   }
 
@@ -112,6 +143,14 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
   try {
     if (stopping) {
       pendingShutdown = stopping.hooks.onShutdown();
+      if (Zotero.ZotSeek === stopping) {
+        shareShutdown(pendingShutdown);
+        // Zotero 11's onDisabled removes this ID's Fluent resources after
+        // shutdown returns. Waiting for SQLite here can remove the next
+        // enable's translations. onShutdown has already sealed the writer
+        // and removed the UI. Restart and uninstall still await the index.
+        if (reason === ADDON_DISABLE) return;
+      }
       await pendingShutdown;
     }
   } finally {
@@ -145,7 +184,8 @@ async function uninstall(data, reason) {
   // Clear credentials and history even if the data directory is unavailable.
   clearZotSeekPreferences();
   try {
-    // A slow transaction may outlive the bounded disable callback.
+    // A disable can still be draining when an upgrade creates a new scope.
+    await Zotero.zotseekIndexGeneration?.pluginClosed;
     const result = await pendingShutdown;
     await result?.indexClosed;
     // The build includes the same ownership checks used when opening the index.

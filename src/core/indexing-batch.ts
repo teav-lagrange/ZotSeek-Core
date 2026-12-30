@@ -138,8 +138,8 @@ async function embedChunks(
  * records come from, so itemId is still in scope, and only sends the
  * genuinely new/changed chunks to embedChunks.
  *
- * Only incremental updates and repairs look up stored chunks. A first
- * index or model coverage run embeds all chunks directly.
+ * A batch with no stored passages for the model embeds all chunks directly.
+ * A model coverage run can revisit partial writes and reuse their vectors.
  */
 async function embedChunksWithReuse(
   store: IVectorStore,
@@ -207,9 +207,8 @@ export interface BatchWrite {
  * Turn an embedded batch into the rows to write, applying the #53 rule from
  * planBatchWrites: an item with a failed chunk is never recorded as indexed.
  *
- * @param options.knownUnindexed The caller knows none of these items has an
- *   item_models row for the active model (bulk indexing, model switch), so
- *   the per-item lookup for failed items is skipped.
+ * @param options.knownUnindexed The caller knows none of these items has
+ *   coverage or passages for this model, so failed items need no lookup.
  */
 async function buildBatchWrite(
   store: IVectorStore,
@@ -259,7 +258,7 @@ async function buildBatchWrite(
     if (!libraryKey || plan.keptOldItemIds.has(e.itemId)) continue;
     if (e.preservedDocument) out.preserveDocumentFor.add(`${libraryKey}|${e.itemKey}`);
     // Refreshing summary and notes cannot complete a partial first pass.
-    if (plan.skipItemModelsFor.has(e.itemId) || e.preservedDocument === 'partial') {
+    if (plan.skipItemModelsFor.has(e.itemId) || e.preservedDocument === 'partial' || e.incompletePdf) {
       out.skipItemModelsFor.add(`${libraryKey}|${e.itemKey}`);
     } else {
       out.recordedItemIds.push(e.itemId);
