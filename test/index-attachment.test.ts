@@ -1,0 +1,159 @@
+import { barrier, fixture } from './helpers/store-shutdown';
+import { sqlite } from './helpers/sqlite-db';
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
+import { readdirSync } from 'node:fs';
+import { IndexingEngine } from '../src/core/indexing-engine';
+import { getActiveModelId } from '../src/core/model-registry';
+import { SearchEngine } from '../src/core/search-engine';
+import { HybridSearchEngine } from '../src/core/hybrid-search';
+import { createSearchService } from '../src/core/search-service';
+import { VectorStoreSQLite, type PaperEmbedding } from '../src/core/vector-store-sqlite';
+
+function article(itemKey: string): PaperEmbedding {
+  return {
+    libraryKey: 'user', itemKey, title: itemKey, chunkIndex: 0, textSource: 'summary',
+    embedding: [1, 0], modelId: getActiveModelId(), indexedAt: '2026-01-01', contentHash: itemKey,
+  };
+}
+
+async function setup(t: TestContext) {
+  const f = fixture(t);
+  const { store, z } = f;
+  const [a, b, c] = ['AAAA1111', 'BBBB2222', 'CCCC3333'].map(article);
+  const keys = [a.itemKey, b.itemKey, c.itemKey];
+  z.Libraries.userLibraryID = 1;
+  z.Items.getIDFromLibraryAndKey = (_: number, key: string) => keys.indexOf(key) + 1;
+  z.Prefs.set('zotseek.excludeBooks', false);
+  await store.putBatch([a, b]);
+  const peer = new VectorStoreSQLite();
+  await peer.init();
+  const status = async (reader = store) => {
+    const rows = await reader.getIndexStatusByIdentity([a]);
+    assert.equal(rows.get('user|' + a.itemKey)?.chunkCount, 1);
+  };
+  const writes = async (writer = store) => {
+    await writer.putBatch([c]);
+    assert.ok(await writer.deleteItem('user', a.itemKey));
+    // A second SQLite connection must see the writes without closing the first.
+    const disk = new sqlite.DatabaseSync(f.path);
+    try {
+      assert.deepEqual(disk.prepare('SELECT item_key FROM items ORDER BY item_key').all()
+        .map(row => row.item_key), [b.itemKey, c.itemKey]);
+      assert.equal(disk.prepare('PRAGMA quick_check').all()[0].quick_check, 'ok');
+    } finally { disk.close(); }
+  };
+  return { ...f, peer, status, writes };
+}
+
+for (const read of ['none', 'status', 'statistics', 'failure']) {
+  test('#195 replacement with ' + read, async t => {
+    const { store, peer, hooks, attached, connections, dir, status, writes } = await setup(t);
+    const paused = barrier();
+    const engine = new IndexingEngine();
+    hooks.beforeMove = async () => {
+      await paused.wait();
+      if (read === 'failure') throw Error('move failed');
+    };
+    const compacting = engine.compact(store);
+    await paused.entered;
+    const pending: Promise<unknown>[] = [];
+    if (read === 'status' || read === 'failure') pending.push(status(), status(peer));
+    if (read === 'statistics' || read === 'failure') {
+      pending.push(peer.getStats().then(stats => assert.equal(stats.totalChunks, 2)));
+    }
+    if (read !== 'none') await Promise.all(connections.map(reconnect => reconnect()));
+    await setImmediate();
+    assert.equal(attached(), false, 'no path may reopen the old file before the move');
+    paused.release();
+    if (read === 'failure') {
+      await assert.rejects(compacting, /move failed/);
+      hooks.beforeMove = undefined;
+    } else await compacting;
+    await Promise.all(pending);
+    assert.ok(attached());
+    assert.equal(readdirSync(dir).some(name => name.endsWith('.compact')), false);
+    await writes();
+    if (read === 'failure') await engine.compact(store);
+  });
+}
+
+test('#195 wait for a submitted statement and let a queued search finish', async t => {
+  const { store, peer, hooks, status, writes } = await setup(t);
+  const reading = barrier();
+  let moving = false;
+  hooks.beforeQuery = async sql => {
+    if (sql.includes('AS wanted')) await reading.wait();
+  };
+  hooks.beforeMove = async () => { moving = true; };
+  const pending = status(peer);
+  await reading.entered;
+  const compacting = new IndexingEngine().compact(store);
+  const search = new SearchEngine({
+    isReady: () => true, init: async () => {},
+    embedQuery: async () => ({ embedding: [1, 0], modelId: getActiveModelId(), processingTimeMs: 1 }),
+  }, peer);
+  const api = createSearchService(new HybridSearchEngine(search), search);
+  const results = api.search('survey');
+  await setImmediate();
+  assert.equal(moving, false);
+  reading.release();
+  await Promise.all([pending, compacting]);
+  assert.ok(moving);
+  assert.deepEqual((await results).map(row => row.itemKey).sort(), ['AAAA1111', 'BBBB2222']);
+  await writes();
+});
+
+test('#196 concurrent stores and the reconnect hook share one ATTACH; sequential reads still work', async t => {
+  const { store, peer, db, hooks, connections, status, writes } = await setup(t);
+  let attempts = 0;
+  hooks.beforeQuery = async sql => {
+    if (sql.startsWith('ATTACH')) attempts++;
+    // Reentrant onConnect: the probe cannot wait for itself.
+    if (sql === 'PRAGMA database_list') await connections[0]();
+  };
+  db.exec('DETACH DATABASE zotseek');
+  await Promise.all([status(), status(peer), status()]);
+  assert.equal(attempts, 1);
+  db.exec('DETACH DATABASE zotseek');
+  await Promise.all([connections[1](), status(), status(peer), status()]);
+  assert.equal(attempts, 2);
+  db.exec('DETACH DATABASE zotseek');
+  for (const reader of [peer, store, peer]) await status(reader);
+  assert.equal(attempts, 3);
+  await writes();
+});
+
+test('#196 failed recovery reaches every reader, spares the hook and can be retried', async t => {
+  const { db, hooks, connections, attached, peer, status, writes } = await setup(t);
+  const error = Error('forced failure');
+  let attempts = 0;
+  hooks.exists = async () => { attempts++; throw error; };
+  db.exec('DETACH DATABASE zotseek');
+  const recovery = connections[0]();
+  const waiting = [status(), status(peer), status(), peer.getStats(),
+    peer.isIndexedByIdentity('user', 'AAAA1111'), peer.getChunkCountByIdentity('user', 'AAAA1111')];
+  await Promise.all([recovery, ...waiting.map(reading => assert.rejects(reading, e => e === error))]);
+  assert.equal(attempts, 1);
+  assert.equal(attached(), false);
+  hooks.exists = undefined;
+  await status(peer);
+  await writes();
+});
+
+for (const count of [1, 3]) for (const inTransaction of [true, false]) {
+  test(`#196 late detach, ${count} readers, active transaction: ${inTransaction}`, async t => {
+    const { store, peer, z, attached, status, writes } = await setup(t);
+    await store.shutdown();
+    assert.equal(attached(), false);
+    async function read() {
+      assert.equal(z.DB.inTransaction(), inTransaction);
+      await Promise.all(Array.from({ length: count }, () => status(peer)));
+    }
+    if (inTransaction) await z.DB.executeTransaction(read);
+    else await read();
+    await status(peer);
+    await writes(peer);
+  });
+}

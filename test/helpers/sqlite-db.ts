@@ -21,6 +21,7 @@ export const sqlite: { DatabaseSync: new (path: string) => DatabaseSync } = requ
 class MemoryStore extends VectorStoreSQLite {
   invalidations = 0;
   protected override async ensureInit() {}
+  protected override async checkAttachment() {}
   protected override async attachDatabase() {}
   override async detachDatabase() {}
   protected override getDbPath() { return '/nowhere'; }
