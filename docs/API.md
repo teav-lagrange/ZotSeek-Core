@@ -152,7 +152,12 @@ if (result.status === "partial") {
 | `completed` | The run saved passages without reported extraction or embedding failures. |
 | `partial` | Some extractions or embeddings failed. The run may have saved zero passages. |
 
-Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. When a Full Document refresh cannot read PDF text for a previously indexed item, `partial` includes `retainedPdfs`. This count is part of `failedExtractions`. The old passages and hash remain intact so you can retry after restoring access.
+Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A Full Document refresh can return two additional counts with `partial`. Each appears only when nonzero and is already included in `failedExtractions`.
+
+- `retainedPdfs` counts items whose PDF text could not be read in full. The entire previous index entry stays intact. The debug log identifies failed pages when individual page reads fail.
+- `retainedSnapshots` counts items whose web snapshot was unavailable. The previous text stays searchable while the title and enabled notes can be updated. The content hash remains pending until the snapshot can be read again.
+
+After restoring access, call `indexItems` again with the affected items. No further edit is required.
 
 A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
 

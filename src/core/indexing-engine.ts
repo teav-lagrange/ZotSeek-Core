@@ -5,7 +5,7 @@ import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks, type ExtractionProgress } from './text-extractor';
-import { filterReindexTargets, selectManualChanges, type ManualUpdates } from './indexing-targets';
+import { filterReindexTargets, warnFailedPages, selectManualChanges, type ManualUpdates } from './indexing-targets';
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
@@ -206,7 +206,7 @@ export class IndexingEngine {
       if (modelId !== getActiveModelId()) throw new Error('Active model changed during indexing');
     };
     const stats = {
-      recorded: 0, chunks: 0, failed: 0, skipped: 0, unchanged: 0, retainedPdfs: 0, reused: 0,
+      recorded: 0, chunks: 0, failed: 0, skipped: 0, unchanged: 0, retainedPdfs: 0, retainedSnapshots: 0, reused: 0,
       truncated: [] as string[], failedTitles: [] as string[],
     };
     const total = Math.ceil(items.length / CHECKPOINT_SIZE);
@@ -225,12 +225,31 @@ export class IndexingEngine {
         });
       // Failed extractions have a separate warning. Only count empty input here.
       stats.skipped += batch.items.length - raw.length - (stats.failedTitles.length - failuresBefore);
-      let extracted = raw;
+      // Reject incomplete page reads before comparing hashes or writing a
+      // coverage marker. A first pass has no prior passages to report as kept.
+      const readable: ExtractedChunks[] = [];
+      for (const row of raw) {
+        if (row.failedPages?.length) {
+          const identity = identityFromItem(Zotero.Items.get(row.itemId));
+          const stored = identity && await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
+          // Keep the existing first-pass fallback policy for cached text.
+          // It must never displace a document after a page read error.
+          if (stored || !row.pageFallback) {
+            warnFailedPages(row, logger);
+            if (stored) stats.retainedPdfs++;
+            else stats.failedTitles.push(row.title);
+            continue;
+          }
+        }
+        readable.push(row);
+      }
+      let extracted = readable;
       if (overwrite) {
-        const filtered = await filterReindexTargets(store, raw, options.mode, logger, options.updates);
+        const filtered = await filterReindexTargets(store, readable, options.mode, logger, options.updates);
         extracted = filtered.targets;
         stats.unchanged += filtered.unchanged;
         stats.retainedPdfs += filtered.retainedPdfs;
+        stats.retainedSnapshots += filtered.retainedSnapshots;
       }
       await checkpoint();
       if (!extracted.length) continue;
@@ -243,7 +262,6 @@ export class IndexingEngine {
       }
       const { write, embedded } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {
         knownUnindexed,
-        preserveDocument: overwrite && options.mode === 'abstract',
         checkpoint,
         progress: (processed, n) => options.onProgress?.(batch, processed, n),
         saving: result => options.onSaving?.(batch, result),

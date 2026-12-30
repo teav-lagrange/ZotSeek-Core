@@ -147,6 +147,11 @@ export interface ExtractedChunks {
   abstract: string | null;
   chunks: Chunk[];
   contentHash: string;
+  /** Existing body kept in SQLite while replacing only metadata and notes. */
+  preservedDocument?: 'partial' | 'complete';
+  snapshotUnavailable?: boolean;
+  failedPages?: number[];
+  pageFallback?: boolean;
 
   // Indexing status — populated from the chunker so callers can detect
   // when the maxChunksPerPaper limit cut off content from a long paper.
@@ -230,11 +235,15 @@ export class TextExtractor {
       let wasTruncated = false;
       let pagesIndexed = 0;
       let pagesTotal = 0;
+      let failedPages: number[] | undefined;
+      let snapshotUnavailable = false;
+      let pageFallback = false;
 
       if (indexingMode === 'full') {
         // Use page-by-page extraction for accurate page numbers
         const source = await this.zoteroAPI.getFullTextByPage(item.id);
-        if (source) {
+        failedPages = source?.failedPages;
+        if (source?.pages.length) {
           const result = chunkDocumentWithPagesEx(title, abstract, source.pages, indexingMode, chunkOptions);
           chunks = result.chunks;
           for (const chunk of chunks) {
@@ -244,9 +253,11 @@ export class TextExtractor {
           pagesIndexed = result.pagesIndexed;
           pagesTotal = source.totalPages;
         } else {
+          pageFallback = true;
           // Fallback to legacy chunker if page extraction fails
           this.logger.debug(`Falling back to legacy chunking for item ${item.id}`);
           const cached = await this.zoteroAPI.getFullText(item.id);
+          snapshotUnavailable = !!cached?.snapshotUnavailable;
           // Batch options are shared. Calibration belongs to this PDF alone.
           const totalPages = cached?.singlePdfId
             ? await this.zoteroAPI.getPageCount(cached.singlePdfId) : undefined;
@@ -302,6 +313,9 @@ export class TextExtractor {
         abstract,
         chunks,
         contentHash,
+        failedPages,
+        pageFallback,
+        snapshotUnavailable,
         notesTruncated: notes?.wasTruncated,
         wasTruncated,
         pagesIndexed,

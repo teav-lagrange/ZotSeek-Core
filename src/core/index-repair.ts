@@ -4,7 +4,7 @@ import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { hasPDFAttachment, documentFilesPresent } from './indexing-targets';
+import { warnFailedPages, hasPDFAttachment, documentFilesPresent } from './indexing-targets';
 import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
 import { textExtractor, type ExtractedChunks } from './text-extractor';
 import {
@@ -119,6 +119,12 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
             summary.skippedUnreadable++;
             continue;
           }
+          if (extracted.failedPages?.length || extracted.snapshotUnavailable) {
+            if (extracted.failedPages?.length) warnFailedPages(extracted, logger);
+            summary.keptUnreachable++;
+            if (extracted.snapshotUnavailable) logger.warn(`Repair: kept item ${item.id}, snapshot unavailable`);
+            continue;
+          }
           const hasDocument = extracted.chunks.some((c) => DOCUMENT_TEXT_SOURCES.has(c.type));
           if (mode === 'full' && !hasDocument
               && keepExistingOnEmptyFullExtraction(mode, hasDocument, await hasPDFAttachment(item))) {
@@ -167,7 +173,7 @@ export async function runIndexRepair(ctx: RepairContext, invalidate: (ids: numbe
     `(${JSON.stringify(summary.reasons)}), ${summary.untouched} untouched, ` +
     `${summary.chunksEmbedded} embedded, ${summary.chunksReused} reused, ` +
     `${summary.skippedMissing} missing, ${summary.skippedUnreadable} unreadable, ` +
-    `${summary.keptUnreachable} kept (PDF unreachable), ${summary.retryLater} to retry`
+    `${summary.keptUnreachable} kept (document unavailable), ${summary.retryLater} to retry`
   );
   return { summary, completed: true };
 }

@@ -12,7 +12,7 @@ import { extractionWarnings, type IndexingContext, type IndexingResult } from '.
 export type BulkIndexOutcome =
   | { status: 'empty' | 'busy' | 'cancelled' | 'unchanged' | 'skipped' }
   | { status: 'completed' | 'partial'; recorded: number; chunks: number; failedChunks: number;
-      failedExtractions: number; retainedPdfs?: number };
+      failedExtractions: number; retainedPdfs?: number; retainedSnapshots?: number };
 
 class IndexingCancelled extends Error {}
 
@@ -184,7 +184,7 @@ async function processBulk(
   }
   logger.info(`Indexing completed in ${elapsed}ms`);
   showSummary(progressWindow, logger, result, elapsed);
-  const failedExtractions = result.failedTitles.length + result.retainedPdfs;
+  const failedExtractions = result.failedTitles.length + result.retainedPdfs + result.retainedSnapshots;
   const partial = result.failed > 0 || failedExtractions > 0;
   if (!partial && !result.chunks) {
     return { status: result.unchanged && !result.skipped ? 'unchanged' : 'skipped' };
@@ -194,6 +194,7 @@ async function processBulk(
     recorded: result.recorded, chunks: result.chunks,
     failedChunks: result.failed, failedExtractions,
     ...(result.retainedPdfs ? { retainedPdfs: result.retainedPdfs } : {}),
+    ...(result.retainedSnapshots ? { retainedSnapshots: result.retainedSnapshots } : {}),
   };
 }
 

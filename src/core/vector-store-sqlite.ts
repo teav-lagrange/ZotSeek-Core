@@ -746,7 +746,7 @@ export class VectorStoreSQLite {
    *   write (a crash, a quit, a dropped ATTACH, a throwing insert) would leave
    *   the item with no chunks at all. `item_models` is deliberately left alone:
    *   the write re-upserts it, so an aborted transaction changes nothing.
-   * @param options.preserveDocument Keep the active model's body passages in
+   * @param options.preserveDocumentFor Keep the selected items' body passages in
    *   place while replacing its summary and notes. Collisions abort the batch.
    * @param options.skipItemModelsFor `${libraryKey}|${itemKey}` keys whose
    *   chunks are written without an item_models upsert (#53): an item indexed
@@ -816,7 +816,7 @@ export class VectorStoreSQLite {
             const replaceKey = `${pk}|${e.modelId}`;
             if (replaced.has(replaceKey)) continue;
             replaced.add(replaceKey);
-            const keep = options.preserveDocument;
+            const keep = options.preserveDocumentFor?.has(`${e.libraryKey}|${e.itemKey}`);
             await Zotero.DB.queryAsync(
               `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?
                ${keep ? `AND text_source NOT IN (${DOCUMENT_PARAMS})` : ''}`,
@@ -837,7 +837,7 @@ export class VectorStoreSQLite {
           });
           // On a partial replacement, a collision with a retained passage
           // must roll back the checkpoint, including the metadata changes.
-          const insert = options?.preserveDocument ? 'INSERT' : 'INSERT OR REPLACE';
+          const insert = options?.preserveDocumentFor?.size ? 'INSERT' : 'INSERT OR REPLACE';
           await Zotero.DB.queryAsync(
             `${insert} INTO ${DB_NAME}.chunks
              (${CHUNK_COLUMNS.join(', ')}) VALUES ${batch.map(() => CHUNK_VALUES).join(',')}`,
@@ -1085,13 +1085,16 @@ export class VectorStoreSQLite {
     let status: Omit<StoredDocument, 'passages'> | undefined;
     await this.readRows(
       `SELECT c.chunk_index, c.chunk_text, im.was_truncated, im.pages_indexed, im.pages_total,
-              c.attachment_key, c.page_number
+              c.attachment_key, c.page_number, im.content_hash
        FROM ${DB_NAME}.items i JOIN ${DB_NAME}.chunks c USING(item_pk)
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = c.item_pk AND im.model_id = c.model_id
        WHERE i.library_key = ? AND i.item_key = ? AND c.model_id = ?
          AND c.text_source IN (${DOCUMENT_PARAMS}) ORDER BY c.chunk_index`,
       [libraryKey, itemKey, modelId, ...DOCUMENT_SOURCES], col => {
-        status ??= { wasTruncated: !!col(2), pagesIndexed: Number(col(3)), pagesTotal: Number(col(4)) };
+        status ??= {
+          wasTruncated: !!col(2), pagesIndexed: Number(col(3)), pagesTotal: Number(col(4)),
+          partial: col(7) == null, retrySnapshot: col(7) === '',
+        };
         passages.push({ index: Number(col(0)), text: col(1) ?? '',
           attachmentKey: col(5) || undefined, pageNumber: col(6) ?? undefined });
       });
@@ -1502,22 +1505,34 @@ export class VectorStoreSQLite {
    * updated the shared items row last. Never load body text or vectors here. */
   async getIndexedInputs(identities: Array<{ libraryKey: string; itemKey: string }>): Promise<Map<string, IndexedInput>> {
     await this.ensureInit();
+    const modelId = getActiveModelId();
     const rows = new Map<string, IndexedInput>();
     if (!identities.length) return rows;
     await this.readRows(
       `SELECT i.library_key, i.item_key, i.title, i.abstract, im.was_truncated,
-              c.text_source, c.chunk_text, c.note_key
+              c.text_source, c.chunk_text, c.note_key, im.content_hash,
+              EXISTS (SELECT 1 FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
+                      AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS}))
        FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
-       JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
-       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = im.item_pk AND c.model_id = im.model_id
+       LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+       LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk AND c.model_id = ?
          AND c.text_source IN ('summary','note')
+       WHERE im.item_pk IS NOT NULL OR EXISTS (
+         SELECT 1 FROM ${DB_NAME}.chunks existing WHERE existing.item_pk = i.item_pk AND existing.model_id = ?
+       )
        ORDER BY i.item_pk, c.chunk_index`,
-      [...identities.flatMap(id => [id.libraryKey, id.itemKey]), getActiveModelId()], col => {
+      [modelId, ...DOCUMENT_SOURCES, ...identities.flatMap(id => [id.libraryKey, id.itemKey]),
+        modelId, modelId, modelId], col => {
         const key = `${col(0)}|${col(1)}`;
         let row = rows.get(key);
         if (!row) {
-          row = { title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [] };
+          // Missing coverage means a partial write. An empty digest means
+          // a snapshot refresh was deferred. Neither is a completed read.
+          row = {
+            title: col(2), abstract: col(3), wasTruncated: !!col(4), summary: [], notes: [],
+            needsRetry: !col(8), hasDocument: !!col(9),
+          };
           rows.set(key, row);
         }
         if (col(5) === 'summary') row.summary.push(col(6) ?? '');

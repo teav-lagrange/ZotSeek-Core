@@ -1,7 +1,7 @@
 import { nativeLog } from '../utils/logger';
 import type { IVectorStore } from './storage-factory';
 import { collectNoteChunks, hashPassages, type ExtractedChunks } from './text-extractor';
-import { chunkDocumentEx, getChunkOptionsFromPrefs } from '../utils/chunker';
+import { chunkDocumentEx, getChunkOptionsFromPrefs, getIndexingMode } from '../utils/chunker';
 import { itemTitle } from '../utils/item-metadata';
 import type { IndexedInput, StoredDocument } from './storage-types';
 import { identityFromItem } from './identity-resolver';
@@ -53,6 +53,11 @@ export async function hasPDFAttachment(item: any): Promise<boolean> {
   return false;
 }
 
+/** Blank pages and user limits do not appear in the reader's error list. */
+export function warnFailedPages(row: ExtractedChunks, logger: { warn(...args: any[]): void }): void {
+  logger.warn(`Item ${row.itemId}: could not read PDF pages ${row.failedPages?.join(', ')}. Skipping write.`);
+}
+
 export type ManualUpdates = Map<number, IndexedInput['notes']>;
 
 /** Compare the inputs that can be edited in Zotero, without opening any PDFs.
@@ -64,6 +69,7 @@ export async function selectManualChanges(
   const targets: any[] = [];
   const updates: ManualUpdates = new Map();
   const options = getChunkOptionsFromPrefs(Zotero);
+  const full = getIndexingMode(Zotero) === 'full';
   const includeNotes = !!Zotero.Prefs.get('zotseek.indexNotes', true);
   for (let start = 0; start < items.length; start += 200) {
     await checkpoint?.();
@@ -76,7 +82,13 @@ export async function selectManualChanges(
         try {
           const title = itemTitle(item) || 'Untitled';
           const abstract = item.getField('abstractNote') || null;
-          if (input.title === title && input.abstract === abstract) {
+          // An offline file still has a registered attachment. An explicitly
+          // empty list means the last attachment was removed, even without edits.
+          const detached = full && input.hasDocument && item.getAttachments?.()?.length === 0;
+          // An abstract pass cannot restore missing document pages. It only
+          // needs to run if its own inputs changed.
+          const retry = input.needsRetry && (full || !input.hasDocument);
+          if (!detached && !retry && input.title === title && input.abstract === abstract) {
             const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
             const notes = includeNotes ? await collectNoteChunks(item, title, options) : null;
             const parts = notes?.chunks ?? [];
@@ -98,13 +110,13 @@ export async function selectManualChanges(
   return { targets, updates };
 }
 
-/** Abstract-mode edits and note backfill can update a full index with
+/** Abstract-mode edits and unavailable snapshots can update a full index with
  * no access to the original file. Reserve the existing document slots and
  * compute the same content hash as a full extraction (summary, body, notes).
  * Only the new summary and notes go through the embedding pipeline. */
 function withStoredDocument(row: ExtractedChunks, doc: StoredDocument): ExtractedChunks {
   const occupied = new Set(doc.passages.map(p => p.index));
-  const summary = row.chunks.filter(c => c.type !== 'note');
+  const summary = row.chunks.filter(c => c.type === 'summary');
   const notes = row.chunks.filter(c => c.type === 'note');
   let next = 0;
   const chunks = summary.map(chunk => {
@@ -115,7 +127,11 @@ function withStoredDocument(row: ExtractedChunks, doc: StoredDocument): Extracte
   for (const note of notes) chunks.push({ ...note, index: next++ });
   return {
     ...row, chunks,
-    contentHash: hashPassages([...summary, ...doc.passages, ...notes], row.notesTruncated),
+    preservedDocument: doc.partial ? 'partial' : 'complete',
+    // No real digest is empty. Keep the retry visible across restarts and
+    // abstract edits until a full read succeeds or the attachment is removed.
+    contentHash: row.snapshotUnavailable || doc.retrySnapshot
+      ? '' : hashPassages([...summary, ...doc.passages, ...notes], row.notesTruncated),
     pagesIndexed: doc.pagesIndexed,
     pagesTotal: doc.pagesTotal,
     wasTruncated: row.wasTruncated || doc.wasTruncated,
@@ -139,6 +155,7 @@ export async function filterReindexTargets(
   const targets: ExtractedChunks[] = [];
   let unchanged = 0;
   let retainedPdfs = 0;
+  let retainedSnapshots = 0;
 
   for (let e of extracted) {
     const item = Zotero.Items.get(e.itemId);
@@ -154,15 +171,23 @@ export async function filterReindexTargets(
       const chunks = [...e.chunks, ...extra];
       e = { ...e, chunks, contentHash: hashPassages(chunks) };
     }
-    if (identity && indexingMode === 'abstract') {
+    if (identity && (indexingMode === 'abstract' || e.snapshotUnavailable)) {
       const doc = await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId);
-      if (doc) e = withStoredDocument(e, doc);
+      if (doc) {
+        e = withStoredDocument(e, doc);
+        if (e.snapshotUnavailable) {
+          logger.warn(`Item ${e.itemId}: snapshot unavailable. Keeping previous passages for a retry.`);
+          retainedSnapshots++;
+        }
+      }
     }
     // A missing PDF can produce the same summary as a previous run. Check
     // this before comparing hashes, so that case never looks up to date.
-    if (identity && indexingMode === 'full' && !e.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type))
+    if (identity && indexingMode === 'full' && !e.preservedDocument
+        && !e.chunks.some(c => DOCUMENT_TEXT_SOURCES.has(c.type))
         && await hasPDFAttachment(item)
-        && (updates?.has(e.itemId) || await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey))) {
+        && (updates?.has(e.itemId) || await store.isIndexedByIdentity(identity.libraryKey, identity.itemKey)
+          || await store.getStoredDocument(identity.libraryKey, identity.itemKey, modelId))) {
       logger.warn(`Item ${e.itemId}: PDF yielded no text. Keeping the previous passages for a retry.`);
       retainedPdfs++;
       continue;
@@ -190,5 +215,5 @@ export async function filterReindexTargets(
     targets.push(e);
   }
 
-  return { targets, unchanged, retainedPdfs };
+  return { targets, unchanged, retainedPdfs, retainedSnapshots };
 }

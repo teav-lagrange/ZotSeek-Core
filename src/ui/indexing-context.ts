@@ -16,6 +16,9 @@ export type IndexingResult = Awaited<ReturnType<IndexingEngine['process']>>;
 export function extractionWarnings(result: IndexingResult): string[] {
   const warnings: string[] = [];
   if (result.retainedPdfs) warnings.push(getString('indexing-retainedPdfs', { count: result.retainedPdfs }));
+  if (result.retainedSnapshots) {
+    warnings.push(getString('indexing-retainedSnapshots', { count: result.retainedSnapshots }));
+  }
   if (result.failedTitles.length) warnings.push(getString('indexing-completeFailed', { count: result.failedTitles.length }));
   if (result.skipped) warnings.push(getString('indexing-completeNoContent', { count: result.skipped }));
   return warnings;
