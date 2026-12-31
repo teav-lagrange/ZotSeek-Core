@@ -107,3 +107,28 @@ for (const action of ['disable', 'foreign registration']) {
     assert.equal(z.ZotSeek, action === 'disable' ? undefined : foreign);
   });
 }
+
+test('a rejected close blocks later startup callbacks in the same Zotero session', async t => {
+  const { z } = fixture(t);
+  z.getMainWindow = () => null;
+  const closing = barrier();
+  const old = bootstrapScope(z, () => ({
+    setInfo() {}, hooks: { onStartup() {}, onShutdown: async () => ({
+      indexClosed: closing.wait().then(() => { throw Error('detach refused'); }),
+    }) },
+  }));
+  let starts = 0;
+  const next = bootstrapScope(z, () => {
+    starts++;
+    return { setInfo() {}, hooks: { onStartup() {}, onShutdown() {} } };
+  });
+  await old.start(1);
+  await old.stop();
+  const starting = next.start(7).catch(() => {});
+  await turn();
+  closing.release();
+  await starting;
+  await next.start(7).catch(() => {});
+  assert.equal(starts, 0);
+  assert.equal(z.ZotSeek, undefined);
+});

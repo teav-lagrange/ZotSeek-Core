@@ -14,7 +14,7 @@
  * - Incremental updates
  */
 
-import { DB_FILE, importIfNeeded, inspectIndex, stampCore } from './index-schema';
+import { DB_FILE, importIfNeeded, isCoreIndexPath, inspectIndex, stampCore } from './index-schema';
 import { Logger } from '../utils/logger';
 import { getActiveModelId } from './model-registry';
 import {
@@ -229,16 +229,33 @@ export class VectorStoreSQLite {
   async detachDatabase(): Promise<void> {
     if (!this.attached && !this.generation.rejected) return;
 
-    try {
-      // Another plugin may have claimed this name since our last access.
-      if (await this.isAttachmentLive()) {
+    if (await this.verifyAttachment()) {
+      try {
         await Zotero.DB.queryAsync(`DETACH DATABASE ${DB_NAME}`);
-        this.logger.info('Database detached successfully');
+      } catch (error) {
+        throw Object.assign(new Error('SQLite failed to detach the ZotSeek index'), { cause: error });
       }
-      this.attached = false;
-      this.generation.rejected = undefined;
-    } catch (error: any) {
-      this.logger.warn(`Failed to detach database: ${error?.message || error}`);
+      if (await this.verifyAttachment()) throw new Error('ZotSeek index remains attached after detach');
+      this.logger.info('Database detached successfully');
+    }
+    this.attached = false;
+    this.generation.rejected = undefined;
+  }
+
+  private async verifyAttachment(): Promise<boolean> {
+    try {
+      return await this.isAttachmentLive(true);
+    } catch (error) {
+      throw Object.assign(new Error('Could not verify the ZotSeek index attachment'), { cause: error });
+    }
+  }
+
+  /** A rejected schema can remain quarantined if SQLite is busy. */
+  private async releaseRejectedAttachment(): Promise<void> {
+    try {
+      await this.detachDatabase();
+    } catch (error) {
+      this.logger.warn(`Failed to detach rejected database: ${error}`);
     }
   }
 
@@ -250,7 +267,7 @@ export class VectorStoreSQLite {
     try {
       await Zotero.DB.waitForTransaction();
       await changeAttachment(index, async () => {
-        if (index.rejected === rejected) await this.detachDatabase();
+        if (index.rejected === rejected) await this.releaseRejectedAttachment();
       });
     } catch (error) {
       this.logger.warn(`Cannot release rejected index after transaction: ${error}`);
@@ -310,7 +327,7 @@ export class VectorStoreSQLite {
         // Release a rejected attachment before a statement already waiting on
         // the connection resumes. If SQLite is actually busy, openIndex has
         // scheduled another attempt after the transaction. Never wait for it.
-        if (index.rejected && Zotero.DB.inTransaction()) await this.detachDatabase();
+        if (index.rejected && Zotero.DB.inTransaction()) await this.releaseRejectedAttachment();
         this.logger.error(`onConnect re-attach failed: ${e?.message || e}`);
       }
     }, 'onConnect');
@@ -335,20 +352,12 @@ export class VectorStoreSQLite {
    * zotseek.items`. On a large library the indexing run is long enough that
    * this happens reliably part-way through (issue #35).
    */
-  private async isAttachmentLive(): Promise<boolean> {
+  private async isAttachmentLive(allowForeign = false): Promise<boolean> {
     const databases = await Zotero.DB.queryAsync('PRAGMA database_list');
     const attached = databases.find((db: any) => db.name === DB_NAME);
     if (!attached) return false;
-    if (attached.file === this.getDbPath()) return true;
-
-    // SQLite resolves directory aliases such as /var -> /private/var on
-    // macOS. Resolve only the directory, never accept a different file.
-    if (typeof Components !== 'undefined') {
-      const dir = Components.classes['@mozilla.org/file/local;1'].createInstance(Components.interfaces.nsIFile);
-      dir.initWithPath(Zotero.DataDirectory.dir);
-      dir.normalize();
-      if (attached.file === PathUtils.join(dir.path, DB_FILE)) return true;
-    }
+    if (isCoreIndexPath(attached.file, this.getDbPath())) return true;
+    if (allowForeign) return false;
     throw new Error('Another index is attached as zotseek');
   }
 
@@ -368,7 +377,7 @@ export class VectorStoreSQLite {
     // Sharing a path does not make the last failed validation successful.
     // Retry DETACH before reopening, even from a different store.
     if (index.rejected) {
-      if (!Zotero.DB.inTransaction()) await this.detachDatabase();
+      if (!Zotero.DB.inTransaction()) await this.releaseRejectedAttachment();
       if (index.rejected) throw new Error(index.rejected.message);
     }
     await this.attachDatabase();
@@ -379,7 +388,7 @@ export class VectorStoreSQLite {
       this.invalidateCache();
       // Host maintenance can write statistics to any attached file.
       if (Zotero.DB.inTransaction()) void this.detachAfterTransaction();
-      else await this.detachDatabase();
+      else await this.releaseRejectedAttachment();
       throw error;
     }
   }

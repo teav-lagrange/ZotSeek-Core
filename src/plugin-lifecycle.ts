@@ -7,6 +7,7 @@ import { DEFAULT_EXCLUDE_TAG, DEFAULT_MODE, NUMBER_SETTINGS } from './core/index
 import { indexingEngine } from './core/indexing-engine';
 import { autoIndexManager } from './core/auto-index-manager';
 import { isSearchInProgress } from './core/search-activity';
+import { showLifecycleNotice } from './ui/lifecycle-notices';
 import { closeAutoIndexProgress } from './ui/auto-index-controller';
 import { toolbarButton } from './ui/toolbar-button';
 import { itemTreeIndexColumn } from './ui/item-tree-column';
@@ -313,22 +314,27 @@ export class PluginLifecycle {
       try { release?.(); } catch (error) { warn(error); }
     }
     this.removeMenus = undefined;
-    await itemTreeIndexColumn.unregister().catch(warn);
-    if (!closing) return {};
+    const unregistering = itemTreeIndexColumn.unregister().catch(warn);
+    if (!closing) {
+      await unregistering;
+      return {};
+    }
 
-    // Never force DETACH in a transaction. If Zotero's DB is blocked, the
-    // sealed store finishes detaching at the safe boundary in the background.
+    // Return the close operation independently of the bounded UI teardown.
+    // Bootstrap owns the rejection and guards any later startup or uninstall.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([closing, new Promise<void>(resolve => {
+      await Promise.race([closing.catch(() => {}), new Promise<void>(resolve => {
         timer = setTimeout(() => {
           this.logger.warn(`Index shutdown still pending after ${this.closeTimeoutMs} ms`);
+          showLifecycleNotice('waiting');
           resolve();
         }, this.closeTimeoutMs);
       })]);
     } finally {
       clearTimeout(timer);
     }
+    await unregistering;
     return { indexClosed: closing };
   }
 }
