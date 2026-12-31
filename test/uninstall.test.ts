@@ -16,7 +16,7 @@ function fixture(failure?: 'files' | 'preference') {
   const log = (msg: unknown) => logs.push(String(msg));
   const scope = {
     ADDON_UNINSTALL: 6,
-    ZotSeekIndex: { async removeOwnedIndex() {
+    ZotSeekIndex: { showLifecycleNotice: log, async removeOwnedIndex() {
       await scope.IOUtils.remove('owned');
     } },
     Zotero: { DataDirectory: { dir: 'fixture' }, debug: log, logError: log },
@@ -62,4 +62,15 @@ test('a file or preference failure cannot prevent independent uninstall cleanup'
   assert.deepEqual([...pref.values.keys()], [owned[0], ...others]);
   assert.equal(pref.files.length, 1);
   assert.doesNotMatch(pref.logs.join(' '), /synthetic-private-value/);
+});
+
+test('uninstall reports partial cleanup distinctly for the preferences and index', async () => {
+  const disk = fixture('files');
+  await disk.run(6);
+  assert.match(disk.logs.join(' '), /preferences cleared/i);
+  assert.match(disk.logs.join(' '), /index cleanup incomplete/i);
+  const pref = fixture('preference');
+  await pref.run(6);
+  assert.match(pref.logs.join(' '), /preference cleanup incomplete/i);
+  assert.match(pref.logs.join(' '), /index cleanup complete\b/i);
 });

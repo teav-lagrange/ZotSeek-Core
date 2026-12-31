@@ -139,3 +139,34 @@ for (const state of ['queued', 'commit', 'rollback']) {
     await next.shutdown();
   });
 }
+
+for (const boundary of ['COMMIT', 'ROLLBACK']) {
+  test(`shutdown reports a refused detach even if an external transaction later does ${boundary}`, async t => {
+    const { db, store, path, attached } = fixture(t);
+    await store.putBatch([row]);
+    const database = () => db.prepare('PRAGMA database_list').all().find(entry => entry.name === 'zotseek');
+    assert.equal(database()?.file, path);
+    assert.equal(await store.getMetadata('schema_owner'), 'zotseek-core');
+    db.exec("BEGIN; INSERT INTO zotseek.metadata VALUES ('external', 'pending')");
+    await assert.rejects(store.shutdown(), /detach/);
+    assert.equal(database()?.file, path);
+    await assert.rejects(removeOwnedIndex(), /attached/);
+    assert.equal(existsSync(path), true);
+    db.exec(boundary);
+    assert.equal(database()?.file, path);
+    assert.equal(db.prepare("SELECT value FROM zotseek.metadata WHERE key='external'").all()[0]?.value,
+      boundary === 'COMMIT' ? 'pending' : undefined);
+    await assert.rejects(store.shutdown(), /detach/);
+    assert.equal(attached(), true);
+  });
+}
+
+test('shutdown distinguishes an unverifiable detach from a verified release', async t => {
+  const { store, hooks, attached } = fixture(t);
+  await store.putBatch([row]);
+  hooks.beforeQuery = async sql => {
+    if (sql === 'PRAGMA database_list') throw Error('cannot inspect connection');
+  };
+  await assert.rejects(store.shutdown(), /verify/);
+  assert.equal(attached(), true);
+});

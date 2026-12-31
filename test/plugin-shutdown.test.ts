@@ -51,7 +51,7 @@ test('uninstall does not remove a file while a slow transaction finishes', async
   const events: string[] = [];
   const hooks = runInNewContext(bootstrap + '\n({ shutdown, uninstall })', {
     instance: { hooks: { onShutdown: async () => ({ indexClosed: wait.wait() }) } },
-    APP_SHUTDOWN: 2, ADDON_UNINSTALL: 6, Zotero: { logError: assert.fail },
+    APP_SHUTDOWN: 2, ADDON_UNINSTALL: 6, Zotero: { logError: assert.fail, debug() {} },
     Services: { prefs: { getChildList: () => [] } },
     ZotSeekIndex: { removeOwnedIndex() { events.push('removed'); } },
   });
@@ -70,7 +70,7 @@ test('uninstall from a fresh scope waits for a preceding disable to release the 
     await cleanup.wait();
     return { indexClosed: index.wait() };
   } } };
-  const z = { ZotSeek: instance, logError: assert.fail };
+  const z = { ZotSeek: instance, logError: assert.fail, debug() {} };
   const events: string[] = [];
   function scope(current?: typeof instance) {
     return runInNewContext(bootstrap + '\n({ shutdown, uninstall })', {
