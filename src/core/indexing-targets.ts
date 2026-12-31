@@ -2,7 +2,7 @@ import { nativeLog } from '../utils/logger';
 import { registeredPdfId } from '../utils/zotero-api';
 import type { IVectorStore } from './storage-factory';
 import { collectNoteChunks, hashPassages, type ExtractedChunks, type StoredNotes } from './text-extractor';
-import { chunkDocumentEx, getChunkOptionsFromPrefs, getIndexingMode } from '../utils/chunker';
+import { chunkDocumentEx, chunkDocumentWithPagesEx, getChunkOptionsFromPrefs, getIndexingMode, type ChunkOptions } from '../utils/chunker';
 import { itemTitle } from '../utils/item-metadata';
 import type { IndexedInput, StoredDocument } from './storage-types';
 import { identityFromItem, type StableIdentity } from './identity-resolver';
@@ -107,6 +107,17 @@ export async function indexedSources(store: IVectorStore, items: any[], modelId:
   return sources;
 }
 
+/** v33 predates an explicit extraction path. Full metadata was already
+ * compared, so recognize the saved summary from either PDF chunker. */
+async function matchesSummary(item: any, input: IndexedInput, options: ChunkOptions): Promise<boolean> {
+  const { title, abstract, summary } = input;
+  const matches = (chunks: { text: string }[]) => chunks.length === summary.length &&
+    chunks.every((chunk, i) => chunk.text === summary[i]);
+  if (matches(chunkDocumentEx(title, abstract, null, 'abstract', options).chunks)) return true;
+  return matches(chunkDocumentWithPagesEx(title, abstract, null, 'abstract', options).chunks) &&
+    (!!input.pdfKey || await pdfAttachmentState(item) === 'present');
+}
+
 /** Compare the inputs that can be edited in Zotero, without opening any PDFs.
  * Use bounded reads so a library update never retains every note in memory. */
 export async function selectManualChanges(
@@ -139,14 +150,12 @@ export async function selectManualChanges(
           // needs to run if its own inputs changed.
           const retry = input.needsRetry && (full || (!input.hasDocument && await pdfAttachmentState(item) === 'absent'));
           if (!detached && !retry && input.title === title && input.abstract === abstract) {
-            const summary = chunkDocumentEx(title, abstract, null, 'abstract', options).chunks;
             const notes = await collectNoteChunks(item, title, { ...options, storedNotes: input });
             const parts = notes?.chunks ?? [];
             const sameNotes = parts.length === input.notes.length &&
               parts.every((c, j) => c.text === input.notes[j].text && c.noteKey === input.notes[j].noteKey);
-            if (sameNotes && summary.length === input.summary.length &&
-                summary.every((c, j) => c.text === input.summary[j]) &&
-                (!notes?.wasTruncated || input.wasTruncated)) continue;
+            if (sameNotes && (!notes?.wasTruncated || input.wasTruncated) &&
+                await matchesSummary(item, input, options)) continue;
           }
         } catch {
           // Let normal extraction report unreadable items in the progress window.
