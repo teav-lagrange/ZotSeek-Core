@@ -168,6 +168,11 @@ export class StableProgressWindow {
     while (this.waiting) await this.waiting;
   }
 
+  /**
+   * Close the window and release any pause. For a cancellable operation,
+   * then record the cancellation request and invoke its callback.
+   * Work already in flight can finish after this method returns.
+   */
   cancel(): void {
     if (this.closed) return;
     const cancellable = this.options.cancelCallback && (this.isPaused() || this.phase === 'running');

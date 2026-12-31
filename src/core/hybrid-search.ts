@@ -650,7 +650,9 @@ export class HybridSearchEngine {
    *
    * Properties:
    * - Doesn't need score normalization (works on ranks only)
-   * - Higher k = more emphasis on top ranks relative to lower ranks
+   * - Increasing k reduces the relative advantage of higher ranks.
+   *   In one list, rank 1 contributes (k + 10) / (k + 1) times as much
+   *   as rank 10: 5.5 at k = 1 and about 1.15 at k = 60.
    * - Typical k = 60 (from original RRF paper by Cormack et al.)
    *
    * @param semanticResults - Results from semantic search, ordered by similarity

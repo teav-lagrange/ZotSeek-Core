@@ -828,13 +828,13 @@ export class VectorStoreSQLite {
    *   not safe on a re-index path — an interruption between the delete and the
    *   write (a crash, a quit, a dropped ATTACH, a throwing insert) would leave
    *   the item with no chunks at all. `item_models` is deliberately left alone:
-   *   the write re-upserts it, so an aborted transaction changes nothing.
+   *   the batch upserts coverage unless skipItemModelsFor excludes the item.
    * @param options.preserveDocumentFor Keep the selected items' body passages in
    *   place while replacing its summary and notes. Collisions abort the batch.
    * @param options.skipItemModelsFor `${libraryKey}|${itemKey}` keys whose
-   *   chunks are written without an item_models upsert (#53): an item indexed
-   *   for the first time with a failed chunk keeps its good chunks searchable
-   *   but still counts as not indexed, so the next run retries it.
+   *   successful chunks are written without an item_models upsert (#53).
+   *   A first partial batch leaves no marker, so the next run can retry it.
+   *   Skipping an update leaves any previous marker intact.
    */
   async putBatch(
     embeddings: PaperEmbedding[],
@@ -861,8 +861,7 @@ export class VectorStoreSQLite {
           throw new Error('putBatch: embedding missing libraryKey/itemKey');
         }
         const key = `${e.libraryKey}|${e.itemKey}`;
-        // Resolve the identity once, but record coverage for every model
-        // contributing passages to this item in the transaction.
+        // Resolve each identity once and check coverage once per item and model.
         const pair = `${key}|${e.modelId}`;
         if (seenModels.has(pair)) continue;
         seenModels.add(pair);
@@ -878,8 +877,7 @@ export class VectorStoreSQLite {
           pagesIndexed: e.pagesIndexed,
           pagesTotal: e.pagesTotal,
         });
-        // #53: an item with a failed chunk gets its good chunks but no
-        // item_models row, so it still counts as not indexed and is retried.
+        // An excluded item still gets its passages below. Keep any prior coverage.
         if (!options?.skipItemModelsFor?.has(key)) {
           await this.upsertItemModel(pk, {
             modelId: e.modelId, indexedAt: e.indexedAt, contentHash: e.contentHash,

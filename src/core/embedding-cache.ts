@@ -1,9 +1,11 @@
 /**
  * The in-memory copy of the index that search reads.
  *
- * Reading it takes seconds and gigabytes on a large library, so it is kept
- * until something writes to the index. Nothing expires it: every write path has
- * to call invalidate(), or searches stay wrong until Zotero restarts.
+ * Loading a large library can take seconds and gigabytes. Each cache keeps
+ * its own rows with no time limit. Every write path must call invalidate().
+ * The shared generation counts invalidations, including after a rollback
+ * or leaving a group. If an invalidation is missed, a later one still
+ * forces the next read to reload stale rows without restarting Zotero.
  *
  * The main plugin owns the cache. Dialogs use its API. Concurrent requests
  * share a pending load. The generation also invalidates cached dialog results
