@@ -2,6 +2,15 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-8.1] - 2027-01-01
+
+This documentation update covers alpha-8 on Zotero 11. Search, indexing, the local API and the v33 index are unchanged. Upgrading from alpha-8 requires no reindexing.
+
+- The user guide explains how to open a matching passage, interpret **Section** and resume an interrupted job. It distinguishes ten-item checkpoints from the 25-item threshold for a restart offer.
+- The search guide shows how AND and OR limit results, how hybrid scores are calculated and what the historical measurements cover.
+- The REST and MCP examples show the same results, including note excerpts with and without a note key.
+- The contributor guide maps the source tree and shows how to test Trash with a disposable item. Source comments now describe the current defaults and storage behavior.
+
 ## [2.1.0-alpha-8] - 2026-12-31
 
 Alpha-8 improves search, updates and shutdown in Zotero 11. Upgrading from alpha-7 keeps the existing v33 index.
