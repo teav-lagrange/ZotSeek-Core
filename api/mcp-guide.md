@@ -45,6 +45,22 @@ The process that sends HTTP requests must be able to reach Zotero on this comput
 
 {{MCP_REFERENCE}}
 
+### Decode a search response
+
+The [REST request](REST.md#search-the-library) `GET /zotseek/search?q=wetlands` and the [MCP search example](#search) send the same free text. Both return matching papers. Neither exports an embedding vector.
+
+REST returns a JSON object with a `results` array. For MCP, pass the parsed JSON-RPC response from `POST /zotseek/mcp` to this function. ZotSeek puts the JSON in a text block and omits `structuredContent`.
+
+```js
+function decodeSearch(response) {
+  if (response.error) throw new Error(response.error.message);
+  if (response.result.isError) throw new Error(response.result.content[0].text);
+  return JSON.parse(response.result.content[0].text);
+}
+```
+
+With the same library and settings, `decodeSearch(response).results` gives the same rows as the REST response’s `results` array.
+
 ### Reading search results
 
 - `source` (`"both"` | `"semantic"` | `"keyword"`) is present on `search` results only — it reports which engine found the item.
@@ -52,16 +68,37 @@ The process that sends HTTP requests must be able to reach Zotero on this comput
 - `authors` and `year` depend on available Zotero metadata. `search` formats the authors as a string.
 - `matchedChunk.snippet` can contain the entire indexed passage or annotation text. Treat it as library content.
 - `matchedChunk` is `null` when no passage or page is available. The fields `page` and `textSource` are optional. A summary has no page. A page marked `pageIsEstimate: true` is approximate or comes from an older index with no PDF key.
-- A `"note"` excerpt has no page. Its optional `noteKey` identifies a child note in the same library. If the key is missing, the note was deleted or it no longer belongs to the paper, offer `links.select`.
+- A `"note"` excerpt has no page. See [note excerpts](#note-excerpts) for examples with and without `noteKey`.
 - An `"annotation"` excerpt can come from a keyword hit on a comment or highlight. It carries the annotation’s own `annotationKey` and may have a PDF page. An EPUB or snapshot annotation has no PDF page. Semantic search does not index annotations.
-- `score` is rounded to three decimals. In hybrid mode it ranks results by RRF within this response. Semantic mode returns cosine similarity and keyword mode returns normalized keyword relevance.
-- `semanticScore` and `keywordScore` give the available component scores. A missing score is `null`. A score of zero is a measured value.
+- `score`, `semanticScore` and `keywordScore` are rounded to three decimal places. A missing component is `null`. Zero is a measured value.
 
-#### Similarity threshold
+#### Ranking and similarity
 
-`min_similarity` (REST `minSimilarity`) filters semantic matches only. For example, with a threshold of 0.7, hybrid search can still return `source: "keyword"` and `semanticScore: 0.638`. The keyword engine found the item. ZotSeek then scored an indexed passage to provide an excerpt. This leaves `source` unchanged.
+In semantic mode, `score` is cosine similarity. In keyword mode it is keyword relevance (0.5 to 1). In hybrid mode, compare `score` only within the response. [Weighted reciprocal rank fusion](SEARCH_ARCHITECTURE.md#hybrid-search-with-rrf) uses one-based ranks, with zero contribution from a missing rank.
 
-Pure keyword searches skip semantic scoring. Even without an indexed passage, a matching annotation can supply an excerpt.
+In the `wetlands` example, both engines have equal weight and `k = 60`. *River ecology* ranks first by meaning and second by keyword. Its score is `0.5/61 + 0.5/62 ≈ 0.01626`, returned as `0.016`. Even two first places give only `1/61`, so `0.03` is out of range.
+
+`min_similarity` (REST `minSimilarity`) filters semantic retrieval only. With a cutoff of 0.3, the paper titled *Wetlands* ranks first by keyword alone. Compare the same item in two modes.
+
+| Mode | `source` | `score` | `semanticScore` | `keywordScore` |
+| --- | --- | ---: | ---: | ---: |
+| `keyword` | `keyword` | 0.95 | `null` | 0.95 |
+| `hybrid` | `keyword` | 0.008 | 0.238 | 0.95 |
+
+Pure keyword search skips vector scoring. Hybrid search ranks the hit at `0.5/61`, then scores an indexed passage for display. The extra cosine leaves the rank and `source` unchanged. Without a usable vector, `semanticScore` stays `null`.
+
+#### Note excerpts
+
+These are two possible serializations of the first paper’s `matchedChunk`. Older passages may lack a stored key even when the note still exists.
+
+| Stored key | REST | Decoded MCP |
+| --- | --- | --- |
+| Present | `{"snippet":"Wetlands support river biodiversity.","textSource":"note","noteKey":"ABCD2345"}` | `{"snippet":"Wetlands support river biodiversity.","textSource":"note","noteKey":"ABCD2345"}` |
+| Absent | `{"snippet":"Wetlands support river biodiversity.","textSource":"note"}` | `{"snippet":"Wetlands support river biodiversity.","textSource":"note"}` |
+
+Display `snippet` in both cases. Only offer a note link if you can verify that the key still identifies a live child note of this paper in the same library. For a missing or stale key, offer the parent’s `links.select` when available.
+
+To restore missing keys in older records, enable child note indexing and run [Verify and Repair Index](USER_GUIDE.md#update-repair-or-rebuild) with the original notes available. Clients must still handle both formats.
 
 ### Similar papers
 

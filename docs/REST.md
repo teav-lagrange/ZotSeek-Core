@@ -34,11 +34,35 @@ curl 'http://localhost:23119/zotseek/search?q=wetlands'
       "itemKey": "TEST1234",
       "libraryKey": "user",
       "title": "River ecology",
-      "score": 0.81,
-      "source": "semantic",
+      "score": 0.016,
+      "semanticScore": 0.81,
+      "keywordScore": 0.5,
+      "source": "both",
       "matchedChunk": {
         "snippet": "Wetlands support river biodiversity.",
-        "page": 3
+        "textSource": "note",
+        "noteKey": "ABCD2345"
+      },
+      "links": {
+        "select": "zotero://select/library/items/TEST1234",
+        "selectHttp": "http://localhost:23119/zotseek/open?target=select&key=TEST1234"
+      }
+    },
+    {
+      "itemKey": "RVER2345",
+      "libraryKey": "user",
+      "title": "Wetlands",
+      "score": 0.008,
+      "semanticScore": 0.238,
+      "keywordScore": 0.95,
+      "source": "keyword",
+      "matchedChunk": {
+        "snippet": "Coastal flood protection.",
+        "textSource": "summary"
+      },
+      "links": {
+        "select": "zotero://select/library/items/RVER2345",
+        "selectHttp": "http://localhost:23119/zotseek/open?target=select&key=RVER2345"
       }
     }
   ]
