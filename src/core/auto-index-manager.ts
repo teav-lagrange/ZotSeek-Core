@@ -505,9 +505,8 @@ export class AutoIndexManager {
         item && !item.deleted && !item.isNote() && !item.isAttachment());
 
       if (this.running && validItems.length > 0) {
-        // Trigger indexing via callback
+        // The writer reports committed results when it finishes this work.
         await this.indexCallback(validItems);
-        this.logger.info(`Auto-indexed ${validItems.length} item(s)`);
       }
     } catch (error: any) {
       this.logger.error(`Auto-indexing failed: ${error?.message || error}`);

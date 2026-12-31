@@ -223,14 +223,18 @@ export class IndexingEngine {
     this.checkRunning();
     const targets: any[] = [];
     const identities: Array<{ libraryKey: string; itemKey: string }> = [];
-    const seen = new Set<number>();
+    const seen = new Set<string>();
     let excluded = 0, removed = 0;
     for (const item of items) {
+      const identity = item && identityFromItem(item);
+      if (identity) {
+        const key = `${identity.libraryKey}|${identity.itemKey}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
       if (!item || item.deleted) { removed++; continue; }
       if (hasExcludeTag(item)) { excluded++; continue; }
-      const identity = identityFromItem(item);
-      if (!identity || seen.has(item.id)) continue;
-      seen.add(item.id);
+      if (!identity) continue;
       targets.push(item);
       if (kind === 'bulk') identities.push(identity);
     }
@@ -270,7 +274,7 @@ export class IndexingEngine {
       if (modelId !== getActiveModelId()) throw new Error('Active model changed during indexing');
     };
     const stats = {
-      recorded: 0, chunks: 0, failed: 0, skipped: 0, unchanged: 0, retainedPdfs: 0, retainedSnapshots: 0, reused: 0,
+      recorded: 0, chunks: 0, failed: 0, skipped: 0, removed: 0, unchanged: 0, retainedPdfs: 0, retainedSnapshots: 0, reused: 0,
       truncated: [] as string[], failedTitles: [] as string[],
     };
     const total = Math.ceil(items.length / CHECKPOINT_SIZE);
@@ -315,22 +319,23 @@ export class IndexingEngine {
           logger.warn('Truncated at chunk limit for item ' + item.itemId);
         }
       }
-      const { write, embedded } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {
+      const { write, embedded, removed } = await writeIndexBatch(store, extracted, modelId, options.kind, logger, {
         knownUnindexed,
         checkpoint,
         progress: (processed, n) => options.onProgress?.(batch, processed, n),
         saving: result => options.onSaving?.(batch, result),
       }, pipeline);
       this.checkRunning();
+      options.onCommit?.(batch, write);
       invalidate(extracted.map(e => e.itemId));
       stats.recorded += write.recordedItemIds.length;
       stats.chunks += write.embeddings.length;
       stats.failed += embedded.failedChunks;
       stats.reused += embedded.reused;
+      stats.removed += removed;
       if (embedded.failedChunks) {
         logger.warn(`${options.kind}: ${embedded.failedChunks} chunks failed in ${[...embedded.failedItems].join(', ')}`);
       }
-      options.onCommit?.(batch, write);
     }
     return stats;
   }
