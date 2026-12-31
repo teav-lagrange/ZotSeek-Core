@@ -14,19 +14,16 @@ if (!Zotero.ZotSeek?.api) {
   throw new Error("ZotSeek plugin is not installed");
 }
 
-// Optionally check if the pipeline is already warm
-if (Zotero.ZotSeek.api.isReady()) {
-  // Pipeline loaded, searches will be fast
-}
+const pipelineReady = Zotero.ZotSeek.api.isReady();
 ```
 
-`isReady()` returns `true` when the plugin is initialized and the active model’s embedding pipeline is loaded. The pipeline can load on first use, so you can call `search()` while `isReady()` is `false`.
+`isReady()` returns `true` when the plugin and the active model’s embedding pipeline are initialized. You can call `search()` while it is `false`.
 
 ## Cold start
 
-A text query can load the active model on first use. Later queries reuse the loaded pipeline. A precomputed `queryEmbedding` skips query inference entirely.
+On first use, a semantic text search can load the ONNX model or probe the configured inference server. Later queries can reuse the pipeline. Passing a precomputed `queryEmbedding` to `search()` skips query inference.
 
-Methods that don't need the embedding pipeline (`findSimilar`, `getStats`, `isReady`) are available immediately.
+The [passage cache](SEARCH_ARCHITECTURE.md#embedding-cache) is independent of pipeline readiness. A search may still need to load vectors for the requested library and model. `findSimilar`, `findSimilarByIdentity` and `getStats` read the index without starting the embedding pipeline.
 
 ## Methods
 
@@ -117,9 +114,12 @@ to a live PDF child of this item in the same library. The physical page starts a
 1. The reader takes `pageIndex = pageNumber - 1`. A page without a key is an
 estimate or an older location with unknown origin. Select the item in that case.
 
-A `"note"` result has no page. Its optional `noteKey` identifies the child note.
-Resolve it with `Zotero.Items.getByLibraryAndKey(item.libraryID, noteKey)`.
-If the key is missing or the note was deleted or moved, select the parent item.
+A `"note"` result has no page. Keep showing `chunkText` when available.
+Older passages can lack `noteKey` even if the note still exists. When present,
+resolve the key with `Zotero.Items.getByLibraryAndKey(item.libraryID, noteKey)`.
+Check that the result is a live child note of this item. If the key is missing
+or stale, select the parent item. See [REST and MCP note excerpts](MCP.md#note-excerpts)
+for the corresponding JSON and repair guidance.
 
 Results are ranked by similarity (descending). When `returnAllChunks` is `false` (default), MaxSim aggregation is used: each paper appears once with the score of its best-matching chunk.
 
@@ -134,7 +134,7 @@ const byKey = await Zotero.ZotSeek.api.findSimilarByIdentity("user", "ABCD2345",
 
 Both methods use only `topK` (default 20), `minSimilarity` (default 0.3), `libraryId` (restricts candidates) and `excludeItemIds`. They always exclude the source and compare stored vectors directly. They ignore `queryEmbedding`, `candidateFilter` and `returnAllChunks`.
 
-The returned `Promise<SearchResult[]>` contains one row per paper, ranked by the highest cosine similarity between any source and target passage. Rows include the target’s `textSource` and `matchedChunkIndex`. Both `search` and `findSimilar` can supply authors and year from live Zotero metadata. Similar-document rows omit `chunkText`, `chunkIndex` and passage locations. See the [REST and MCP result fields](MCP.md#result-shape) for the corresponding wire format.
+The returned `Promise<SearchResult[]>` contains one row per paper, ranked by the highest cosine similarity between any source and target passage. Rows include the target’s `textSource` and `matchedChunkIndex`. Both `search` and `findSimilar` can supply authors and year from live Zotero metadata. Similar-document rows omit `chunkText`, `chunkIndex` and passage locations. See the [REST and MCP result fields](MCP.md#similar-papers) for the corresponding wire format.
 
 ### `indexItems(items)`
 
@@ -175,6 +175,27 @@ A fatal error, including a failure to initialize or write the store, rejects the
 
 The writer commits batches of up to ten items. An update that saves no passages keeps the last writing mode and duration. Clearing the whole index removes those details. The settings pane hides them when the index is empty.
 
+#### Retry an interrupted call
+
+`indexItems` never saves a resume scope, even for 25 or more items. The [startup prompt](USER_GUIDE.md#resume-an-interrupted-job) applies to scoped jobs started in Zotero. Keep the original item identities so you can retrieve the current items after a restart.
+
+Check the active model and its coverage, then submit the affected items again. If you cannot tell which items remain, pass the original set. ZotSeek checks the inputs from the beginning and skips complete, unchanged items.
+
+```js
+async function retryIndexing(items, expectedModel) {
+  const api = Zotero.ZotSeek.api;
+  const before = await api.getStats();
+  if (before.activeModel !== expectedModel) {
+    throw new Error("The active model has changed");
+  }
+  const result = await api.indexItems(items);
+  const after = await api.getStats();
+  return { result, before: before.coverage, after: after.coverage };
+}
+```
+
+Inspect `result.status` for this call. Coverage counts span the index, so they cannot identify the next item or confirm that every requested item was saved.
+
 ### `getStats()`
 
 Read the index without loading the embedding pipeline. The promise rejects if the store cannot be opened or queried.
@@ -210,7 +231,7 @@ interface VectorStoreStats {
 
 ### `reindexForActiveModel()`
 
-Index every item that is not yet covered by the currently active embedding model, in the background. Embeddings produced by other models are preserved. This is the same action triggered by the "Index remaining" button in Settings and by the prompt shown when you switch models.
+Fill gaps in the active model’s coverage for eligible items already known to the index. Other models keep their embeddings. This is the action behind **Index remaining items** in Settings and the prompt when you switch models.
 
 ```js
 await Zotero.ZotSeek.api.reindexForActiveModel();
@@ -233,12 +254,9 @@ const result = await Zotero.ZotSeek.compactDatabase();
 
 > **Note:** This method is on `Zotero.ZotSeek` (not `Zotero.ZotSeek.api`).
 
-> **Note:** On Zotero 10 and later, compaction also runs on its own during
-> Zotero's idle database maintenance, so calling this is not the only way space
-> is reclaimed. The automatic pass is skipped unless at least 10 MB can be
-> recovered and no indexing is in progress, and users can turn it off with the
-> `zotseek.autoCompact` preference. Calling this method explicitly still works
-> regardless of that setting.
+> In Zotero 11, idle maintenance can reclaim space automatically if at least
+> 10 MiB is recoverable and indexing is idle. Set `zotseek.autoCompact` to
+> `false` to disable the automatic pass. You can still compact manually.
 
 ### `isReady()`
 

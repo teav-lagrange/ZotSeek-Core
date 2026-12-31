@@ -6,7 +6,7 @@ Start with [installation and your first search](../README.md#install-and-run-you
 
 ## Search and open results
 
-Open **Tools → ZotSeek**. Type at least three characters and pause for half a second, or press **Enter** to search immediately.
+Choose **Tools → ZotSeek** or click **Open ZotSeek** on the library toolbar. Type at least three characters and pause for half a second, or press **Enter** to search immediately.
 
 | Choose | When you want to find |
 | --- | --- |
@@ -18,15 +18,22 @@ The default keyword search covers **My Library** and accessible groups with inde
 
 ### Read a match
 
-Hover over a result to preview the matching text. **By Section** groups matches by paper. **By Location** lists individual passages, so one paper can appear several times. Double-click a row or press **Enter** to open it.
+Hover to preview the matching text. Click once to select a row. Double-click it or press **Enter** with the results table focused to open it.
 
-- A recorded PDF page opens in its source attachment. An annotation opens in its own PDF.
+**By Section** shows one row per paper. For a single query, **By Location** lists individual passages, so one paper can appear several times.
+
+The **Section** column estimates what a PDF passage is about. For pages read directly from the PDF, ZotSeek checks the first 100 characters of each paragraph or split fragment for [keywords](SEARCH_ARCHITECTURE.md#section-aware-chunking). A paragraph under *Results* can display as **Content**. Check the original heading before citing it.
+
+- A recorded PDF page opens in its source attachment. An annotation opens in its source attachment.
+- A note match opens the child note if it still belongs to the paper. Otherwise ZotSeek selects the parent.
 - **≈** marks an estimate or a page without a recorded PDF key. ZotSeek opens the parent paper for these results, for summaries and when the source is missing. To restore older page links, make the PDFs available locally and [run a repair](#update-repair-or-rebuild).
 
 ### Refine or repeat a search
 
-- Use **+** for up to four queries. For example, combine *machine learning* and *healthcare* with **AND** to require both topics. Use **OR** to accept either. Multiple queries return one row per paper.
-- For **AND**, **Minimum** uses the weakest match, **Product** uses the geometric mean and **Average** uses the arithmetic mean. See [multi-query ranking](SEARCH_ARCHITECTURE.md#multi-query-search).
+- Use **+** for up to four queries. Multiple queries return one row per paper, using its best eligible match for each input.
+- Choose **AND** to require every input. For example, a paper can match *machine learning* and *healthcare* even if it ranks 101st for the first query. ZotSeek applies **Results to show** after ranking the common papers. **Minimum** uses the weakest match, **Product** the geometric mean and **Average** the arithmetic mean.
+- Choose **OR** to accept a match in any input. With the default limit of 20 results, ZotSeek considers the first 100 papers per input and uses each paper’s highest score.
+- **Min similarity** filters semantic matches for each input. A keyword hit can still qualify, even if the [combined score](SEARCH_ARCHITECTURE.md#multi-query-search) falls below the threshold.
 - Click the empty first field or press the down arrow there to recall a search. ZotSeek keeps the last ten distinct first-field queries that displayed results, including empty result sets. Additional fields and filters stay out of history. Choose **Clear search history** in the same list to remove the entries.
 
 ### Start from a paper or a passage
@@ -41,7 +48,7 @@ Choose **Save Results as Collection** to save the listed papers. For a subset, s
 
 Right-click selected papers and choose **ZotSeek → Index Selected Items**. For one or more collections, right-click them and choose **ZotSeek → Index Current Collection**. This includes subcollections and processes each paper once.
 
-**Update Entire Library** follows **Index scope**. The default, **My Library**, covers your personal library. **All libraries** adds your groups. This setting also controls automatic indexing. Narrowing the scope leaves existing entries in the index.
+To update a library, right-click a paper and choose **ZotSeek → Update Entire Library**. The command follows **Index scope**. The default, **My Library**, covers your personal library. **All libraries** adds your groups. This setting also controls automatic indexing. Narrowing the scope leaves existing entries in the index.
 
 | Indexing mode | What it reads |
 | --- | --- |
@@ -54,7 +61,7 @@ Right-click selected papers and choose **ZotSeek → Index Selected Items**. For
 
 - To add notes to papers already indexed, right-click a paper and choose **ZotSeek → Add Note Text to Existing Items**. Use **Update Entire Library** to pick up deleted notes or new papers.
 - Turning the option off keeps existing passages searchable. Update and Repair skip new and edited note text, including edits waiting for automatic indexing. If you delete a note in Zotero, the next successful update or repair of that paper removes its passages. To remove all note text from selected papers, turn the option off, remove those papers from the index and index them again.
-- **Automatically index new items** is off by default. When enabled, it waits 10 seconds after the last addition. With child notes enabled, it also waits 60 seconds after the last note edit before updating the parent. Both delays are adjustable from 1 to 300 seconds.
+- **Automatically index new items** is off by default. When enabled, **Delay before indexing** sets the wait after the last addition (10 seconds by default). With child notes enabled, ZotSeek also waits 60 seconds after the last note edit before updating the parent. Enter a number from 1 to 300 seconds for each delay.
 
 ### Exclude a paper or remove it from the index
 
@@ -89,7 +96,7 @@ These fields take whole numbers. Values outside the range move to the nearest li
 
 Under **Embedding Model**, the bundled `nomic-embed-text-v1.5` works offline and targets English. For multilingual text, choose a [multilingual model](SEARCH_ARCHITECTURE.md#curated-model-set) and confirm the download from Hugging Face.
 
-Each model has its own coverage. After switching, accept the prompt or choose **Index remaining** to fill gaps. Switching back reuses saved passages. Under **Manage downloaded models**, removing a model also removes its embeddings. The bundled and active models cannot be removed.
+Each model has its own coverage. After switching, accept the prompt or choose **Index remaining items** to fill gaps. Switching back reuses saved passages. Under **Manage downloaded models**, removing a model also removes its embeddings. The bundled and active models cannot be removed.
 
 ### Use a local inference server
 
@@ -115,12 +122,23 @@ If Zotero cannot identify a paper’s attachments or notes, repair keeps its pas
 
 If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
 
-During a long job, use **Pause**, **Resume** or **Cancel**. Completed batches remain saved. If you quit Zotero or disable Core during a scoped job of at least 25 items, ZotSeek can offer to resume that job at the next startup. Clicking **Cancel** or closing the progress window yourself dismisses the offer for that job. Resuming a rebuild does not clear the index again.
-
 > [!WARNING]
 > **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
 
 Use **Refresh Stats** to check coverage. **Compact Database** reclaims free space after deletions. The button estimates the saving from 10 MiB upward and refreshes after compaction. Automatic compaction runs during idle time when enough space can be reclaimed.
+
+### Resume an interrupted job
+
+Use **Pause** and **Resume** during a run. ZotSeek saves completed batches of up to ten items. Clicking **Cancel** or closing the progress window yourself keeps those batches and cancels the startup offer for that job.
+
+If you quit Zotero or disable Core during a library or collection job, the initial item count matters.
+
+| Items at the start | What happens after a restart |
+| --- | --- |
+| 24 or fewer | Start the update again yourself. ZotSeek skips unchanged, complete items. |
+| 25 or more | ZotSeek can save the scope of the job. At startup it checks the current items from the beginning. If work remains, it asks for confirmation before indexing. |
+
+Resuming a rebuild never clears the index again. Adding note text and repairing the index use the same threshold. A resumed repair rechecks the indexed items for the same model. **Index Selected Items** and [JavaScript requests](API.md#retry-an-interrupted-call) have no startup offer.
 
 ## Back up or upgrade an index
 
