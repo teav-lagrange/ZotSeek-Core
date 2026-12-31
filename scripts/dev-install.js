@@ -247,7 +247,8 @@ function install(ctx) {
     }
   }
 
-  // Write one path per line. Zotero 11 also accepts a path without a final newline.
+  // Write one UTF-8 path followed by LF. The same path also worked
+  // without the final LF in the tested Zotero 11.0 environment.
   fs.writeFileSync(proxyFile, `${buildDir}\n`, 'utf8');
 
   console.log(`Plugin:  ${id}`);

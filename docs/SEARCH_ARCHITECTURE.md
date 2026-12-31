@@ -95,8 +95,9 @@ for option defaults and the fields returned by each method.
 branch runs. An incompatible library filter yields no results. Unscoped native
 keyword searches cover the personal library and accessible groups with any
 model coverage. The store checks group keys using indexed lookups without
-reading vectors. Each library contributes up to 5,000 resolved keyword
-candidates, ranked together. A failure to run a search propagates to the
+reading vectors. Single queries and OR take up to 5,000 distinct keyword
+parents per library before ranking them together. AND considers every
+eligible parent in scope. A failure to run a search propagates to the
 caller. A successful search with no matches returns an empty list.
 
 Book exclusion uses live Zotero item IDs before SIMD or JavaScript ranks
@@ -126,11 +127,16 @@ an unrelated full-text write on the same connection cannot change its identity.
 
 A new index starts at v33 with `schema_owner=zotseek-core`. [The schema guard](../src/core/index-schema.ts) checks ownership, version and columns. If no Core file exists, only a compatible v10 `zotseek.sqlite` can seed it. Core uses a SQLite snapshot, adds the nullable PDF key and stamps the copy in a transaction. The new file is published after validation. [Upgrade instructions](USER_GUIDE.md#back-up-or-upgrade-an-index) cover alpha-2 and other incompatible indexes.
 
-The bulk and automatic controllers in `src/ui/` translate engine events into
-progress messages. `src/core/indexing-resume.ts` validates the saved scope and
-resolves it against the current library before prompting. Resumed rebuilds
-select missing items without clearing the index again. A notes backfill uses
-the original library IDs. Repair markers apply only to the active model.
+The [indexing engine](../src/core/indexing-engine.ts) commits batches of up to
+ten items. The [resume handler](../src/core/indexing-resume.ts) can save a new
+scope for a library, collection, notes backfill or repair job starting with
+at least 25 items. It stores no position in the input list. At startup it
+checks the current scope from the beginning and asks for confirmation if
+work remains. A resumed rebuild skips unchanged items without clearing the
+index again. Notes backfill uses the original library IDs. Repair rechecks
+the indexed items for the same model. [API callers](API.md#retry-an-interrupted-call)
+must retry their own requests.
+
 When Zotero grants a quit, Core stops the writer before progress windows
 unload. Explicit cancellation clears the matching marker. During a restart,
 the new bootstrap waits for the old store to finish closing, even if the
@@ -160,73 +166,15 @@ and the last writing mode and duration in one transaction. Schema and migration
 metadata survive. Subsequent batches cover only the confirmed scope and active
 model. Cancelling after the clear can leave a partial index.
 
-The plugin offers three search modes.
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                        SEARCH ARCHITECTURE OVERVIEW                          │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                              │
-│                              USER QUERY                                      │
-│                                  │                                           │
-│                                  ▼                                           │
-│                       ┌───────────────────┐                                  │
-│                       │   Query Analyzer  │                                  │
-│                       │   (Auto-weights)  │                                  │
-│                       └─────────┬─────────┘                                  │
-│                                 │                                            │
-│              ┌──────────────────┼──────────────────┐                         │
-│              │                  │                  │                         │
-│              ▼                  ▼                  ▼                         │
-│    ┌─────────────────┐ ┌───────────────┐ ┌─────────────────┐                │
-│    │ 🧠 Semantic      │ │ 🔗 Hybrid     │ │ 🔤 Keyword      │                │
-│    │ (Embeddings)    │ │ (RRF Fusion)  │ │ (Zotero Search) │                │
-│    └────────┬────────┘ └───────┬───────┘ └────────┬────────┘                │
-│             │                  │                  │                          │
-│             │         ┌───────┴───────┐          │                          │
-│             │         │               │          │                          │
-│             ▼         ▼               ▼          ▼                          │
-│    ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐             │
-│    │ Cosine     │ │ Semantic   │ │ Keyword    │ │ Title/     │             │
-│    │ Similarity │ │ Results    │ │ Results    │ │ Author/    │             │
-│    └────────────┘ └─────┬──────┘ └─────┬──────┘ │ Year Match │             │
-│                         │              │        └────────────┘             │
-│                         └──────┬───────┘                                    │
-│                                │                                            │
-│                                ▼                                            │
-│                    ┌───────────────────────┐                                │
-│                    │  Reciprocal Rank      │                                │
-│                    │  Fusion (RRF)         │                                │
-│                    │                       │                                │
-│                    │  score = Σ 1/(k+rank) │                                │
-│                    └───────────┬───────────┘                                │
-│                                │                                            │
-│                                ▼                                            │
-│                    ┌───────────────────────┐                                │
-│                    │   RANKED RESULTS      │                                │
-│                    │   with indicators:    │                                │
-│                    │   🔗 Both sources     │                                │
-│                    │   🧠 Semantic only    │                                │
-│                    │   🔤 Keyword only     │                                │
-│                    └───────────────────────┘                                │
-│                                                                              │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
----
-
 ## Search Modes
 
 ### 🔗 Hybrid (Recommended)
 
-Combines semantic understanding with exact keyword matching for best results.
-
-| Query Type | Pure Semantic | Pure Keyword | Hybrid |
-|------------|---------------|--------------|--------|
-| "trust in AI" | ✅ Great | ❌ Poor | ✅ Great |
-| "Smith 2023" | ❌ Poor | ✅ Great | ✅ Great |
-| "RLHF" | ⚠️ Maybe | ✅ Exact only | ✅ Both |
-| "automation bias healthcare" | ✅ Good | ⚠️ Partial | ✅ Best |
+Hybrid search combines two lists. A paper about *trust in AI* might match
+the topic through a passage about confidence in automated decisions. A
+query for *Smith 2023* might find the paper through its author and date.
+[Query analysis](#query-analysis) adjusts the relative weights of the lists
+unless the caller supplies a weight.
 
 ### 🧠 Semantic Only
 
@@ -265,122 +213,60 @@ PDF or a note is credited to the paper the file or the note belongs to (see
 
 ### What is Reciprocal Rank Fusion?
 
-RRF is a technique for combining ranked lists from different search systems without requiring score normalization or tuning.
+ZotSeek combines the two ranked lists using one-based ranks. Let `w` be the
+semantic weight. The keyword weight is `1 − w`. A missing rank contributes
+zero. The default `k` is 60.
 
-```
-                    RECIPROCAL RANK FUSION (RRF)
-                    ════════════════════════════
-
-    Formula:  RRF_score(doc) = Σ 1/(k + rank_i)
-
-    Where:
-    • k = constant (default: 60, from original RRF paper)
-    • rank_i = document's rank in each result list
-
-    ┌─────────────────────────────────────────────────────────────────┐
-    │ EXAMPLE: Query "Smith automation bias healthcare"               │
-    ├─────────────────────────────────────────────────────────────────┤
-    │                                                                 │
-    │ SEMANTIC SEARCH (by similarity):                                │
-    │ ┌────┬──────────────────────────────────────────┬─────────┐    │
-    │ │Rank│ Paper                                    │ Score   │    │
-    │ ├────┼──────────────────────────────────────────┼─────────┤    │
-    │ │ 1  │ Automation bias in clinical AI systems   │ 89%     │    │
-    │ │ 2  │ Human-AI decision making in medicine     │ 85%     │    │
-    │ │ 3  │ Trust calibration for automated systems  │ 82%     │    │
-    │ └────┴──────────────────────────────────────────┴─────────┘    │
-    │                                                                 │
-    │ KEYWORD SEARCH (by relevance):                                  │
-    │ ┌────┬──────────────────────────────────────────┬─────────┐    │
-    │ │Rank│ Paper                                    │ Score   │    │
-    │ ├────┼──────────────────────────────────────────┼─────────┤    │
-    │ │ 1  │ Smith, J. - "Bias in ML systems"         │ 95%     │    │
-    │ │ 2  │ Automation bias in clinical AI systems   │ 90%     │    │
-    │ │ 3  │ Healthcare AI ethics review              │ 85%     │    │
-    │ └────┴──────────────────────────────────────────┴─────────┘    │
-    │                                                                 │
-    │ RRF FUSION (k=60):                                              │
-    │ ┌────────────────────────────────────────────────────────────┐ │
-    │ │                                                            │ │
-    │ │ "Automation bias in clinical AI systems"                   │ │
-    │ │   Semantic: rank 1 → 1/(60+1) = 0.0164                    │ │
-    │ │   Keyword:  rank 2 → 1/(60+2) = 0.0161                    │ │
-    │ │   TOTAL: 0.0325  ← HIGHEST (appears in BOTH!)             │ │
-    │ │                                                            │ │
-    │ │ "Smith, J. - Bias in ML systems"                          │ │
-    │ │   Semantic: not found → 0                                  │ │
-    │ │   Keyword:  rank 1 → 1/(60+1) = 0.0164                    │ │
-    │ │   TOTAL: 0.0164                                           │ │
-    │ │                                                            │ │
-    │ │ "Human-AI decision making in medicine"                     │ │
-    │ │   Semantic: rank 2 → 1/(60+2) = 0.0161                    │ │
-    │ │   Keyword:  not found → 0                                  │ │
-    │ │   TOTAL: 0.0161                                           │ │
-    │ │                                                            │ │
-    │ └────────────────────────────────────────────────────────────┘ │
-    │                                                                 │
-    │ FINAL RANKING:                                                  │
-    │ 1. 🔗 Automation bias in clinical AI   (0.0325) - BOTH        │
-    │ 2. 🔤 Smith, J. - Bias in ML systems   (0.0164) - Keyword     │
-    │ 3. 🧠 Human-AI decision making         (0.0161) - Semantic    │
-    │                                                                 │
-    └─────────────────────────────────────────────────────────────────┘
+```text
+score = w / (k + semanticRank) + (1 − w) / (k + keywordRank)
 ```
 
-### Why RRF?
+With equal weights, the [REST example](REST.md#search-the-library) gives
+these ranks for *wetlands*.
 
-| Property | Benefit |
-|----------|---------|
-| **No score normalization** | Works on ranks, not raw scores |
-| **No tuning required** | k=60 works well across domains |
-| **Robust** | Top results from ANY source get boosted |
-| **Production-proven** | Used by Elasticsearch, Vespa, Pinecone |
+| Paper | Semantic rank | Keyword rank | Weighted score | Returned `score` |
+| --- | ---: | ---: | --- | ---: |
+| River ecology | 1 | 2 | 0.5/61 + 0.5/62 ≈ 0.01626 | 0.016 |
+| Wetlands | — | 1 | 0.5/61 ≈ 0.00820 | 0.008 |
+
+Two first places give the maximum `1/61 ≈ 0.01639`. A score of 0.03 would
+exceed that bound. Increasing `k` reduces the relative lead of higher ranks.
+The raw cosine and keyword relevance determine the two ranks. Clients can
+read them separately as [component scores](MCP.md#ranking-and-similarity).
 
 ### Result Indicators
 
 | Icon | Meaning | Interpretation |
 |------|---------|----------------|
-| 🔗 | Found by BOTH | High confidence - matches semantically AND by keywords |
+| 🔗 | Found by both | The paper appears in both ranked lists. |
 | 🧠 | Semantic only | Conceptually related but may use different terminology |
 | 🔤 | Keyword only | Retrieved by Zotero search. An indexed passage can still supply an excerpt and a score. |
 
 ### The Similarity Threshold
 
-The **Min similarity** preference (`zotseek.minSimilarityPercent`, and the `minSimilarity` option on the search APIs) is a floor on **cosine similarity to the query vector**. It is applied inside the semantic leg, before fusion: `SearchEngine.search()` drops every item whose best chunk scores below it, so nothing sub-threshold ever reaches RRF.
+**Min similarity** sets a cosine cutoff for semantic retrieval. The service
+uses the selected threshold even when it [adjusts weights](#query-analysis)
+automatically. For a single query, the effect depends on the search mode.
 
-It is deliberately **not** applied to the fused result set, which means a keyword-only hit is never removed by it.
+| Mode | Ranking and threshold |
+| --- | --- |
+| Semantic | Return passages at or above the cutoff, or each paper’s best eligible passage. Rank by cosine. |
+| Keyword | Rank by [keyword relevance](#keyword-scoring) from 0.5 to 1. Skip vector scoring. |
+| Hybrid | Apply the cutoff to the semantic list before fusion. Keep keyword matches eligible regardless of cosine. Rank by weighted RRF. |
 
-```
-    QUERY: "RCIS 2025"
-
-    SEMANTIC LEG                        KEYWORD LEG
-    ┌──────────────────────────┐        ┌──────────────────────────┐
-    │ cosine vs query vector   │        │ literal string present   │
-    │ threshold applied HERE   │        │ in title/notes/PDF text  │
-    │ (sub-threshold dropped)  │        │ no threshold applies     │
-    └────────────┬─────────────┘        └────────────┬─────────────┘
-                 │                                   │
-                 └──────────────┬────────────────────┘
-                                ▼
-                        ┌───────────────┐
-                        │  RRF FUSION   │   ← no second threshold pass
-                        └───────┬───────┘
-                                ▼
-                     back-fill keyword-only hits
-                     (score + citable chunk, for display)
-```
-
-**Why the two legs are judged differently.** A keyword hit exists because the query string is literally present in the item. The back-filled cosine attached to it measures something else entirely: how close the *meaning* of the item is to the query string. For a rare literal — a conference acronym, a grant number, a dataset name — that number is close to noise, and the paper containing the string can easily score 0.2 against it. Rejecting the hit on that basis throws away the strongest evidence in the result.
-
-Measured on a 15,000-item library with the threshold at the user's 70%: `RCIS 2025` in hybrid mode returned **0 results**, while the same query at 0.3 returned 10, including the article whose note contains the string. Ordinary semantic queries were unaffected either way.
-
-For a keyword-only hybrid hit, `scoreItems` can add a passage and its cosine using the active model’s stored vectors. This leaves `source` and the ranking unchanged. Without a usable vector, `semanticScore` stays `null`.
+A paper that matches only by keyword can still have indexed passages.
+After ranking, `scoreItems` can supply an excerpt and a cosine below the
+cutoff. In the example above, *Wetlands* has `semanticScore: 0.238` at a
+cutoff of 0.3. It keeps `source: "keyword"` and the same rank. Without
+usable vectors the cosine stays `null`. The dialog shows the available
+cosine or, if absent, the keyword score. REST and MCP return the fused
+value in `score` for hybrid searches.
 
 ### Which Chunk Represents a Keyword Hit
 
-The back-fill also decides which passage the result shows, and cosine is the wrong judge of that for the same reason it is the wrong filter. Scoring the item's chunks against the query vector and taking the closest picked a passage that merely *read* like the query: for `RCIS 2025` it chose a Methods chunk at 0.456 and reported page 6, while the string lives only in a note. A result that points at a page the words are not on is worse than one that points nowhere.
-
-Candidate chunks are therefore ranked by **how many distinct query terms the chunk text contains**, descending, with cosine breaking ties:
+For a hybrid result found only by keyword, `scoreItems` selects the passage
+covering the most distinct query terms. Cosine breaks ties. In this example,
+the note contains both terms in `RCIS 2025` and wins despite a lower cosine.
 
 ```
     keyword-only hit, item's chunks:
@@ -394,171 +280,81 @@ Candidate chunks are therefore ranked by **how many distinct query terms the chu
 - **When no chunk contains any term** — a hit matched on a tag or a creator, say — every candidate sits at zero and the ranking collapses to plain MaxSim, which is the pre-1.22.0 behaviour. There is no separate fallback path.
 - **Semantic hits are untouched.** Where the semantic leg found the item, its closest chunk *is* the reason it matched, so no term map is supplied and nothing changes.
 
-The term counts come from `VectorStoreSQLite.getChunkTextsContaining()`, which reads only the chunks of the items on the current result page (`item_pk IN (...)`) that literally contain a term. The item scope is load-bearing, not an optimisation: a 15,000-item library holds over 200,000 chunks, and a `LIKE` across all of them takes seconds, while the scoped read measures 15-42 ms for 20 items. Every term is bound as a parameter with its `%` and `_` escaped, so a query containing SQL wildcards matches them literally instead of matching everything.
-
-Consequences worth knowing:
-
-| Mode | Effect of `minSimilarity` |
-|------|---------------------------|
-| `semantic` | Filters the whole result set — every result is a similarity |
-| `hybrid` | Filters the semantic leg only; keyword matches always pass |
-| `keyword` | No effect — nothing is compared against the query vector |
+`VectorStoreSQLite.getChunkTextsContaining()` checks only the requested items and model. It escapes `%` and `_` in bound search terms so SQLite treats them literally. The read returns up to 600 matching passages. Any remaining candidates rely on similarity alone.
 
 ---
 
 ## Multi-Query Search
 
-ZotSeek supports combining up to 4 search queries with AND/OR logic to find papers at the intersection of multiple topics.
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                      MULTI-QUERY SEARCH ARCHITECTURE                        │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  USER INPUT:                                                                │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ Query 1: "machine learning"                                           │ │
-│  │ Query 2: "healthcare"                                                 │ │
-│  │ Query 3: "ethics"                                                     │ │
-│  │ Operator: AND (Minimum formula)                                       │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                               │                                           │
-│                               ▼                                           │
-│  PARALLEL EXECUTION:                                                       │
-│  ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐            │
-│  │ Search Q1       │  │ Search Q2       │  │ Search Q3       │            │
-│  │ "machine        │  │ "healthcare"    │  │ "ethics"        │            │
-│  │  learning"      │  │                 │  │                 │            │
-│  └────────┬────────┘  └────────┬────────┘  └────────┬────────┘            │
-│           │                    │                    │                      │
-│           ▼                    ▼                    ▼                      │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ Paper A: [0.85, 0.72, 0.68]  ← scores from each query                 │ │
-│  │ Paper B: [0.91, 0.45, null]  ← missing Q3 = excluded by AND           │ │
-│  │ Paper C: [0.78, 0.81, 0.75]  ← all queries match                      │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                               │                                           │
-│                               ▼                                           │
-│  SCORE COMBINATION (AND with Minimum formula):                             │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ Paper A: min(0.85, 0.72, 0.68) = 0.68                                 │ │
-│  │ Paper B: EXCLUDED (doesn't match all queries)                         │ │
-│  │ Paper C: min(0.78, 0.81, 0.75) = 0.75  ← HIGHEST                      │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                               │                                           │
-│                               ▼                                           │
-│  FINAL RANKING:                                                            │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ 1. Paper C: 75% (78|81|75)  ← combined score (per-query scores)       │ │
-│  │ 2. Paper A: 68% (85|72|68)                                            │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+The search dialog combines up to four inputs. Each contributes at most one
+score per paper, even in passage view. One input can still return several
+passages from the same paper.
 
 ### AND/OR Combination
 
-For each input, the semantic branch applies the user's threshold and keeps
-the highest scoring passage per paper. A combined search considers up to
-`max(100, finalTopK)` papers per input. The final limit applies after combining
-and sorting. A single input in passage view still returns distinct passages.
+- **AND** considers every eligible parent per input. It applies the final
+  result limit only after intersecting and ranking the papers.
+- **OR** keeps up to `max(100, finalTopK)` papers per input. A match in any
+  retained list qualifies. The highest component score wins.
 
-The combination uses cosine similarity for semantic matches and normalized
-keyword relevance for literal-only matches. A missing keyword score falls
-back to the fusion score for ranking. Neither the fusion score nor a cosine
-computed only to choose a keyword excerpt is tested against the threshold.
-`combinedScore` drives display and sorting. `queryScores` describes each input,
-using zero for a missing match. Membership is tracked separately so AND can
-distinguish a missing input from an eligible zero score.
+The [search service](../src/core/search-service.ts) uses cosine for a
+semantic or dual match. For a keyword-only match it uses keyword relevance,
+falling back to the fusion score if that component is absent. A cosine
+computed for a keyword excerpt cannot affect eligibility or ranking.
 
-| Operator | Behavior | Result Set |
-|----------|----------|------------|
-| **AND** | Paper must match ALL queries | Intersection - stricter, fewer results |
-| **OR** | Paper can match ANY query | Union - broader, more results |
+```text
+perInputLimit = infinity for AND, max(100, finalTopK) for OR
+for each input:
+    retrieve papers with the selected semantic cutoff and perInputLimit
+    for each hit:
+        if source is keyword:
+            value = keywordScore if present, otherwise rrfScore
+        else:
+            skip if semanticScore < minSimilarity
+            value = semanticScore
+        keep the highest eligible value for this paper and input
 
-**AND Mode:**
-- Only papers appearing in ALL query results are included
-- Combined score determined by the selected formula (see below)
-- Best for finding papers at the intersection of multiple topics
+for each paper with at least one match:
+    skip if AND and any input is missing
+    combinedScore = selected AND formula or maximum for OR
+sort by combinedScore descending and return the first finalTopK papers
+```
 
-**OR Mode:**
-- Papers appearing in ANY query result are included
-- Combined score = maximum score across all queries
-- Best for broadening search with synonyms or related terms
+Consider three cases with `finalTopK = 20` and `minSimilarity = 0.70`.
+
+1. Paper A ranks 101st for the first input and first for the second.
+   If A is the only common paper, AND returns it. OR keeps only the
+   first 100 papers per input, so A competes on its second score alone.
+2. Two passages from A score 0.84 and 0.76 for the first input. A contributes
+   0.84 regardless of passage order.
+3. Suppose the second input finds A by keyword alone at 0.50. AND with
+   **Minimum** keeps A at 0.50. The cutoff applies to each semantic match
+   before combination. There is no cutoff on the combined score.
+
+`queryScores` lists each contribution in input order. OR displays zero for
+a missing input. The service tracks membership separately so a genuine zero
+can still count as a match.
 
 ### AND Combination Formulas
 
-When using AND mode, three formulas are available for combining scores:
+With the default cutoff of 0.30, three semantic scores of 0.85, 0.72 and
+0.68 all qualify. The dialog rounds each percentage to a whole number.
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                     AND COMBINATION FORMULAS                                │
-├─────────────────────────────────────────────────────────────────────────────┤
-│                                                                             │
-│  Example: Paper scores for 3 queries = [0.85, 0.72, 0.68]                   │
-│                                                                             │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ MINIMUM (default)                                                     │ │
-│  │ Formula: min(scores)                                                  │ │
-│  │ Result:  min(0.85, 0.72, 0.68) = 0.68                                 │ │
-│  │                                                                       │ │
-│  │ Behavior: Score limited by weakest query match                        │ │
-│  │ Use when: You want strict intersection - paper must be                │ │
-│  │           strongly relevant to ALL queries                            │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                                                                             │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ PRODUCT (geometric mean)                                              │ │
-│  │ Formula: (∏ scores)^(1/n) = nth root of product                       │ │
-│  │ Result:  (0.85 × 0.72 × 0.68)^(1/3) = 0.746                           │ │
-│  │                                                                       │ │
-│  │ Behavior: Penalizes if ANY query is weak, but less harsh than min     │ │
-│  │ Use when: You want balanced relevance across all queries              │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                                                                             │
-│  ┌───────────────────────────────────────────────────────────────────────┐ │
-│  │ AVERAGE (arithmetic mean)                                             │ │
-│  │ Formula: Σ scores / n                                                 │ │
-│  │ Result:  (0.85 + 0.72 + 0.68) / 3 = 0.75                              │ │
-│  │                                                                       │ │
-│  │ Behavior: Most lenient - one strong match can compensate for weak     │ │
-│  │ Use when: You want papers that are good overall, even if              │ │
-│  │           one query matches less strongly                             │ │
-│  └───────────────────────────────────────────────────────────────────────┘ │
-│                                                                             │
-│  COMPARISON:                                                                │
-│  ┌────────────┬────────────┬────────────┬─────────────────────────────┐   │
-│  │ Formula    │ Result     │ Strictness │ Ranking Impact              │   │
-│  ├────────────┼────────────┼────────────┼─────────────────────────────┤   │
-│  │ Minimum    │ 0.68       │ Strictest  │ Rewards consistent matches  │   │
-│  │ Product    │ 0.746      │ Moderate   │ Balanced consideration      │   │
-│  │ Average    │ 0.75       │ Lenient    │ Favors strong single match  │   │
-│  └────────────┴────────────┴────────────┴─────────────────────────────┘   │
-│                                                                             │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+| Setting | Calculation | `combinedScore` (up to three decimals) | Match column |
+| --- | --- | ---: | --- |
+| Minimum (default) | min(0.85, 0.72, 0.68) | 0.68 | `68% (85\|72\|68)` |
+| Product | (0.85 × 0.72 × 0.68)^(1/3) | 0.747 | `75% (85\|72\|68)` |
+| Average | (0.85 + 0.72 + 0.68) / 3 | 0.75 | `75% (85\|72\|68)` |
 
-### Implementation Details
+The [JavaScript API](API.md#searchqueriesqueries-options) accepts `min`,
+`product` (geometric mean) and `average` (arithmetic mean).
 
-```typescript
+```js
 const { results } = await Zotero.ZotSeek.api.searchQueries(
-  ['soil erosion', 'river banks'],
-  { mode: 'hybrid', operator: 'and', andFormula: 'min', finalTopK: 20 }
+  ["soil erosion", "river banks"],
+  { mode: "hybrid", operator: "and", andFormula: "min", finalTopK: 20 }
 );
-// Each result has a combined score and the per-query scores in queryScores.
 ```
-
-### Display Format
-
-The Match column shows combined score plus per-query breakdown:
-
-```
-73% (85|72|68)
- │    └──┴──┴── Individual query scores (Q1|Q2|Q3)
- └───────────── Combined score using selected formula
-```
-
-This helps users understand which queries matched strongly and which were weaker.
 
 ---
 
@@ -568,27 +364,23 @@ This helps users understand which queries matched strongly and which were weaker
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│                     EMBEDDING PIPELINE                               │
+│                     EMBEDDING PIPELINE                              │
 ├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  INPUT TEXT                           EMBEDDING VECTOR               │
+│                                                                     │
+│  INPUT TEXT                           EMBEDDING VECTOR              │
 │  ┌─────────────────────────┐         ┌─────────────────────┐        │
 │  │ "Machine learning for   │         │ [0.023, -0.045,     │        │
 │  │  medical diagnosis      │   →     │  0.012, 0.089,      │        │
 │  │  using deep neural      │         │  -0.034, 0.056,     │        │
 │  │  networks..."           │         │  ... 768 values]    │        │
 │  └─────────────────────────┘         └─────────────────────┘        │
-│                                                                      │
-│  MODEL: nomic-embed-text-v1.5                                       │
-│  ├── Context: 8192 tokens                                           │
+│                                                                     │
+│  BUNDLED MODEL                                                      │
+│  ├── Xenova/nomic-embed-text-v1.5 (quantized ONNX)                  │
 │  ├── Dimensions: 768                                                │
-│  ├── Size: 131MB (quantized)                                        │
-│  └── Quality: Outperforms OpenAI text-embedding-3-small             │
-│                                                                      │
-│  INSTRUCTION PREFIXES (improve retrieval quality):                   │
 │  ├── Documents: "search_document: <text>"                           │
 │  └── Queries:   "search_query: <text>"                              │
-│                                                                      │
+│                                                                     │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -738,47 +530,15 @@ const key = returnAllChunks
 
 ### Trade-offs: Chunk Size Selection
 
-Embedding time scales **O(n²)** with sequence length due to transformer attention. Chunk size directly impacts both indexing speed and search quality:
-
-| Chunk Size | Speed | Precision | Recall | Best For |
-|------------|-------|-----------|--------|----------|
-| **500-800 tokens** | Very fast (~0.3-0.5s/chunk) | High | Lower | Finding specific claims, methods, passages |
-| **2000 tokens** | Moderate (~3s/chunk) | Balanced | Balanced | General use (default) |
-| **4000+ tokens** | Slow (~10s+/chunk) | Lower | Higher | Finding papers about broad topics |
-| **7000 tokens** | Very slow (~45s/chunk) | Low | High | Not recommended |
-
-**Precision vs Recall:**
-- **Smaller chunks** = more precise matches to specific passages, but may miss broader context
-- **Larger chunks** = captures more context, but similarity scores get "diluted" by surrounding text
+Smaller chunks can isolate a detail but may exhaust the passage budget earlier in a long paper. Larger chunks keep more context around a match. The effect on retrieval depends on the text, model and query. See the [historical comparison of two settings](#chunk-size-trade-offs-empirical-analysis).
 
 ### Default maxTokens
 
-Startup, the settings pane and the chunker share defaults of **2000 tokens** per chunk and **100 chunks** per paper. The worker also enforces its character limit.
+The [defaults](../src/core/index-settings.ts) are `maxTokens = 2000` and `maxChunksPerPaper = 100`. The first sets an estimated token budget per passage. The second limits the number of passages. Notes have a [separate budget](#note-text-chunking).
 
 ### Paragraph-Based Chunking
 
-The `maxTokens` setting is a **ceiling, not a target**. The chunker:
-
-1. Splits text at paragraph boundaries (`\n\n`)
-2. Accumulates paragraphs into a chunk
-3. Flushes when adding another paragraph would exceed `maxTokens`
-4. **Never splits a paragraph across chunks**
-
-```
-Example with maxTokens=800:
-
-Paragraph 1: 200 tokens  ─┐
-Paragraph 2: 350 tokens   ├─► Chunk 1 (550 tokens)
-                         ─┘
-Paragraph 3: 400 tokens  ─┐
-                          ├─► Chunk 2 (400 tokens) ← under limit, that's OK
-                         ─┘
-Paragraph 4: 900 tokens  ─┐
-                          ├─► Chunk 3 (900 tokens) ← exceeds limit, but kept whole
-                         ─┘
-```
-
-A chunk might be 400 tokens if that's where the paragraph ends naturally. Paragraphs larger than `maxTokens` are split at sentence boundaries into multiple chunks, preserving all content with correct page location data.
+The [chunker](../src/utils/chunker.ts) reserves space for the title and splits oversized paragraphs at sentence boundaries. A single sentence can exceed the token estimate. A separate [limit of 8,000 UTF-16 code units](../src/utils/embedding-limits.ts) applies to each passage, including its title, before the model prefix. The chunker splits longer text again, even within a sentence if necessary. Raising `maxTokens` cannot override this limit.
 
 ### Truncation Detection (Max Chunks per Paper)
 
@@ -799,33 +559,13 @@ To include more passages, raise **Max chunks per paper** and run **Verify and Re
 
 ### Token Estimation
 
-Tokens are estimated at ~1.3 tokens per whitespace-separated word, plus one token per CJK character:
-
-```
-1000 words ≈ 1300 tokens ≈ 6000 characters
-1000 Chinese characters ≈ 1000 tokens
-```
-
-Chinese and Japanese prose has no spaces between words, so the word count alone put a 1,500-character Chinese paragraph at 2 tokens. That estimate feeds the minimum-paragraph gate (15 tokens), the `maxTokens` ceiling and the sentence-level split, so such paragraphs were dropped from the index entirely (issue #60). One token per character is exact for WordPiece tokenizers (nomic), which split every CJK character, and conservative for SentencePiece ones (bge-m3, e5), which merge some pairs. Sentence splitting recognises `。！？` alongside `.!?`.
-
-| maxTokens | Approximate Size |
-|-----------|------------------|
-| 500 | ~385 words, ~1500 chars |
-| 800 | ~615 words, ~2400 chars |
-| 2000 | ~1540 words, ~6000 chars |
+`estimateTokens()` counts each matched CJK character or full-width punctuation mark as one token. It multiplies the remaining whitespace-separated word count by 1.3 and rounds up. For example, 1,000 English words yield an estimate of 1,300 tokens. The model’s tokenizer may count differently, and the number of characters depends on the text.
 
 ### Chunk Overlap
 
-Currently, there is **no overlap** between chunks. Each paragraph belongs to exactly one chunk.
+ZotSeek does not deliberately repeat body text across consecutive chunks. It can repeat the title to provide context.
 
-The paper title is prepended to each chunk for embedding context, but this is for retrieval quality, not overlap.
-
-**Why no overlap?**
-- Keeps index size predictable
-- Paragraphs are natural semantic boundaries in academic writing
-- Avoids duplicate matches for the same content
-
-Overlap is common in RAG systems (e.g., LangChain defaults to ~200 token overlap) and could be added as a future enhancement for cases where important information spans paragraph boundaries.
+For comparison, the [Python LangChain `TextSplitter` at revision `fa7da1c`](https://github.com/langchain-ai/langchain/blob/fa7da1c8db821b751c5a32814e9e89b2cba6ec54/libs/text-splitters/langchain_text_splitters/base.py#L65-L68) sets `chunk_overlap=200` and `length_function=len` by default. On Python strings this measures 200 Unicode code points. Both settings are configurable. Measuring overlap in tokens requires a token-counting function.
 
 ### Note Text Chunking
 
@@ -843,11 +583,11 @@ chunkNotesEx(title, [{key, text}, ...], options)
         │         as the main content), then indices re-based across the
         │         combined set and maxChunksPerPaper applied to that set
         ▼
-Chunk[] with type: 'note' and noteKey  ─►  appended to the item's other chunks
+Chunk[] with type 'note', optional noteKey ─► appended to the item's other chunks
                                             BEFORE the content hash is computed
 ```
 
-One note per chunking call, rather than one call over the joined text, for two reasons. The separator between two notes would be `"\n\n"`, which is exactly what the chunker splits paragraphs on, so short notes collapsed into a single chunk and a single vector: an item with three notes totalling 21,000 characters produced one chunk under `maxTokens: 8000`, too diluted to match a query aimed at any one of them. And embedding reuse keys off chunk text, so editing one note changed the joined text and forced every note chunk to be re-embedded — the exact case reuse was built for.
+Keeping notes separate prevents short notes from sharing one vector. It also lets the indexer reuse unchanged passages when a different note is edited.
 
 Because note chunks are appended before `hashContent()` runs, editing a note's text changes the item's content hash exactly like editing the PDF would, which is what makes silent re-indexing pick up note edits.
 
@@ -861,9 +601,9 @@ A note chunk can carry the child note’s stable eight-character `noteKey`. Acti
 
 ### Note Backfill for Already-Indexed Items
 
-Switching `zotseek.indexNotes` on changes nothing about a library that is already indexed. Bulk indexing decides what to skip by **presence**, not by content: `indexItems()` drops any item `isIndexedByIdentity()` reports as indexed under the active model, whatever its content hash now says. The items whose notes are missing from the index are therefore exactly the ones every bulk path refuses to touch, and the only other trigger (a note edit, through the auto-index path) reaches one item at a time.
-
-"Add Note Text to Index" (`onBackfillNotes()` in `src/index.ts`) closes that gap by feeding those items back through the ordinary bulk pipeline:
+Enabling child note indexing does not start a job. **Update Entire Library**
+compares enabled notes with stored passages. **Add Note Text to Existing Items**
+restricts the scan to indexed papers with child notes in the selected libraries.
 
 ```
 onBackfillNotes()
@@ -885,7 +625,7 @@ collectNoteBackfillItems()  (src/utils/note-backfill.ts)
 indexItems(candidates, { type: 'notes-backfill', libraryIds })
 ```
 
-`notes-backfill` is a `BulkScope` variant alongside `library` and `collections`, which buys the whole bulk apparatus unchanged: checkpoint batching, the progress window with pause and cancel, and the persisted resume marker that offers to finish an interrupted run at the next startup. Two behaviours key off that variant, and off nothing else, so no other path can reach them:
+The `notes-backfill` scope uses the same checkpoints, progress controls and [restart threshold](USER_GUIDE.md#resume-an-interrupted-job) as a library or collection update.
 
 | Behaviour | Ordinary bulk run | Notes backfill |
 |-----------|-------------------|----------------|
@@ -893,14 +633,14 @@ indexItems(candidates, { type: 'notes-backfill', libraryIds })
 | Vector reuse | Checkpoints containing updates | All checkpoints |
 | Replacement guards | Changed items | All items |
 
-The reuse switch is what makes backfilling a whole library affordable. A candidate's document chunks come back from extraction byte-identical, so `splitReusable()` matches them against the stored embeddings by chunk text and only the note chunks reach the model. Extraction itself is not saved: in Full Document mode each candidate PDF is read again, which is also what lets the unchanged-content guard detect items whose notes are already indexed.
+In Full paper mode, backfill reads each candidate’s document again.
+If a previously indexed PDF is still attached but unreadable,
+`filterReindexTargets()` can preserve its passages for a later retry.
+An unchanged content hash lets ZotSeek skip embedding and writing.
+For changed items, `splitReusable()` reuses vectors for unchanged text.
 
-`filterReindexTargets()` matters more here than anywhere else. A backfill candidate is by definition already indexed and about to have its chunks **replaced**, which is precisely the exposure the guard was written for: an item whose PDF has become unreachable would otherwise have its full text replaced by a summary chunk plus its notes, permanently and without a visible symptom, because `item_models` survives and every bulk path skips the item afterwards. The guard's own `alreadyIndexed` test is satisfied by every candidate, so it fires exactly where it should.
-
-Two consequences worth knowing:
-
-- **Re-running the backfill is safe but not free.** Items whose notes are already indexed come back with an unchanged content hash and are dropped before embedding or writing, but they are still extracted first.
-- **Resuming an interrupted backfill re-lists items the run had already reached.** The resume path rebuilds candidates from the same selection, and "already backfilled" is not one of its rules, so those items pay for a second extraction and are then dropped by the same unchanged-hash guard. Nothing is re-embedded or re-written.
+Resuming rebuilds the candidate list. A paper already reached can be read
+again, even if the comparison finds nothing left to write.
 
 ### Partial Writes: Failed Chunks Never Count as Indexed
 
@@ -971,7 +711,7 @@ With `indexNotes` off, Repair, Update and automatic indexing preserve the saved 
 
 Delivery: a `BulkScope` variant `{ type: 'repair'; modelId }` is persisted for runs of 25 items or more, so a crash offers to resume (the resumed run re-checks every item; unchanged ones cost an extraction and no write). Two prefs, `zotseek.repair.done` and `zotseek.repair.offered`, hold JSON maps `modelId → REPAIR_VERSION`. After startup, once crash resume has settled, `maybeOfferRepair()` asks once per model; a model with nothing indexed is marked done without asking, and so is a model that `reindexForActiveModel` built from nothing. A completed pass records `done`; a cancelled one does not. Bumping `REPAIR_VERSION` offers the pass again to everyone.
 
-**Cost, measured.** On 2026-12-01 the pass ran over the maintainer's library: 2,601 items under `nomic-embed-text-v1.5`, 2,041 of them in Full Document mode, indexed with 1.22.x. It took 6,222 s (1 h 44 min) on a 14-thread Apple Silicon Mac.
+**Historical repair run.** On 2026-12-01, a [pre-Core repair](https://github.com/teav-lagrange/ZotSeek-Core/blob/7bac9a3c33b7f7962b6412dec368fb20e3471ff7/docs/SEARCH_ARCHITECTURE.md?plain=1#L836-L846) took 6,222 seconds (about 1 h 44 min) on a 14-thread Apple Silicon Mac. The library contained 2,601 items indexed with ZotSeek 1.22.8 and `nomic-embed-text-v1.5`, including 2,041 in Full Document mode. The report does not specify the initial cache state.
 
 | | Result |
 |---|---|
@@ -983,100 +723,31 @@ Delivery: a `BulkScope` variant `{ type: 'repair'; modelId }` is persisted for r
 | Chunks under the model | 146,793 before, 149,904 after |
 | Kept (PDF unreachable), unreadable, to retry | 0, 0, 0 |
 
-The design expected 15 to 60 minutes, with re-extraction (about 0.3 s per PDF of up to 40 pages) as the main cost. The pass took about 3 s per Full Document item, so the rest goes to re-embedding and writing. Chunks pack paragraphs up to `maxTokens`, so a paragraph the #68 chunker keeps or drops moves the boundary of every later chunk of the item, and reuse matches stored chunks by exact text: a chunk whose boundaries moved is embedded again even when most of its text is unchanged. `estimateRepairMinutes()` uses 3 s per Full Document item and 0.2 s per other item, and the dialogs say a slower computer takes longer. A chunker whose boundaries did not cascade would make future extractor fixes much cheaper to deliver.
+The [repair estimate](../src/core/index-integrity.ts) allows 3 seconds per item with document text and 0.2 seconds per other item. These constants drive the confirmation dialog. Actual work depends on how many passages the indexer can reuse. A change to paragraph boundaries can force later passages to be embedded again.
 
 ---
 
 ## Section-Aware Chunking
 
-### Academic Paper Structure
+The **Section** column shows a passage label. **By Section** controls how results are grouped, with one row per paper. Neither identifies the original heading in a PDF.
 
-Unlike generic chunkers that split at arbitrary character boundaries, our chunker respects academic paper structure:
+### Paged PDFs
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                    SECTION-AWARE CHUNKING                            │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  INPUT: Full PDF Text                                               │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │ Title: Deep Learning for Medical Diagnosis                   │   │
-│  │                                                              │   │
-│  │ Abstract: We propose a novel approach to medical...          │   │
-│  │                                                              │   │
-│  │ 1. Introduction                                              │   │
-│  │ Machine learning has revolutionized healthcare...            │   │
-│  │                                                              │   │
-│  │ 2. Related Work                                              │   │
-│  │ Prior studies by Smith et al. (2020) showed...              │   │
-│  │                                                              │   │
-│  │ 3. Methods                                                   │   │
-│  │ We collected data from 500 patients...                       │   │
-│  │                                                              │   │
-│  │ 4. Results                                                   │   │
-│  │ Our analysis shows 95% accuracy...                          │   │
-│  │                                                              │   │
-│  │ 5. Discussion                                                │   │
-│  │ These findings suggest that AI can assist...                │   │
-│  │                                                              │   │
-│  │ 6. Conclusion                                                │   │
-│  │ In summary, we demonstrated...                              │   │
-│  └─────────────────────────────────────────────────────────────┘   │
-│                              │                                       │
-│                              ▼                                       │
-│  OUTPUT: Semantic Chunks                                            │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │                                                              │  │
-│  │  CHUNK 1: summary                                            │  │
-│  │  ├── Title + Abstract                                        │  │
-│  │  └── "What is this paper about?"                             │  │
-│  │                                                              │  │
-│  │  CHUNK 2-3: methods                                          │  │
-│  │  ├── Introduction + Related Work + Methods                   │  │
-│  │  └── "How did they do it?"                                   │  │
-│  │                                                              │  │
-│  │  CHUNK 4-5: findings                                         │  │
-│  │  ├── Results + Discussion + Conclusion                       │  │
-│  │  └── "What did they find?"                                   │  │
-│  │                                                              │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-│                                                                      │
-│  SECTION PATTERNS DETECTED:                                         │
-│  ├── Methods-like: Introduction, Background, Literature Review,     │
-│  │                 Methods, Methodology, Materials, Data Collection │
-│  │                                                                  │
-│  └── Findings-like: Results, Findings, Evaluation, Discussion,     │
-│                     Conclusions, Implications, Limitations         │
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
-```
+The [chunker](../src/utils/chunker.ts) checks the first 100 characters of each paragraph before adding the title. When it splits a long paragraph at sentence boundaries, it checks each fragment separately. It looks for whole English words, ignoring case. The first matching rule wins.
 
-### Chunk Types and Display
+| Rule | Stored type | Section |
+| --- | --- | --- |
+| 1. `result`, `results`, `finding`, `findings`, `discussion`, `conclusion`, `analysis` or `implications` | `findings` | Results |
+| 2. `method`, `approach`, `data`, `study`, `sample`, `participant`, `participants`, `procedure` or `design` | `methods` | Methods |
+| 3. No match | `content` | Content |
 
-| Chunk Type | Contains | Source Display | Purpose |
-|------------|----------|----------------|---------|
-| `summary` | Title + Abstract | "Abstract" | What is this paper about? |
-| `methods` | Intro, Background, Methods | "Methods" | How did they do it? |
-| `findings` | Results, Discussion, Conclusions | "Results" | What did they find? |
-| `content` | Fallback (no sections detected) | "Content" | Generic content |
-| `note` | Child note text (opt-in) | "Note" | What did the reader annotate? |
+For example, a separate paragraph under *Results* reads “By the sixth week, 32 of the 40 nests along the river were occupied, compared with 18 in the first week.” It displays as **Content**. If the extractor joins the heading to the paragraph, the word *Results* changes the label. Conversely, “Earlier findings informed the study design” triggers **Results** even in an introduction.
 
-### Fallback Behavior
+### Unpaged text
 
-When a PDF doesn't have recognizable section headers (e.g., book chapters, reports, non-standard formats):
+For text without page boundaries, such as a PDF cache, `splitIntoSemanticSections` looks for the first line break followed by a findings heading such as *Results* or *Discussion*. If the break is past character 500, the chunker labels the earlier text `methods` and the rest `findings`, keeping only parts longer than 300 characters. Without a usable split it chunks the body as `content`. Any page numbers on this path are estimates.
 
-1. **Section detection fails** - No "Results", "Methods", etc. found
-2. **Fallback triggered** - Entire text split at paragraph boundaries
-3. **Chunks labeled `content`** - Displays as "Content" in Source column
-
-| Document Type | Chunks Created | Source Column Shows |
-|---------------|----------------|---------------------|
-| Standard academic paper | summary + methods + findings | Abstract, Methods, Results |
-| Book chapter / Report | summary + content chunks | Abstract, Content, Content... |
-| Abstract-only mode | summary only | Abstract |
-| No PDF, no abstract | title only | Abstract |
-
-The search still works perfectly with `content` chunks - you just won't know which *part* of the document matched.
+The [table](../src/ui/result-rows.ts) displays `summary` as **Abstract** even when it contains only the title. Child note passages display as **Note**.
 
 ### References Filtering
 
@@ -1117,22 +788,6 @@ Measured against the previous filter on 100 random PDFs that were not used for t
 | Papers at the 100-chunk cap | 33 | 29 |
 
 Before this, a references header was only recognised when it happened to stand alone (blank-line text or a header that ended its page), and then every later page was skipped; citation patterns such as `(2021).`, `Vol. 12` or `doi:` ran on every paragraph and dropped whole merged paragraphs of body text for a single hit.
-
-### Performance-Optimized Chunking
-
-See [Chunking Strategy](#chunking-strategy) for detailed trade-offs. Summary:
-
-| Chunk Size | Time per Chunk | Notes |
-|------------|----------------|-------|
-| 7000 tokens | ~45 seconds | Too slow for practical use |
-| 2000 tokens | ~3 seconds | **Default** |
-| 800 tokens | ~0.5 seconds | Higher precision, finds specific passages |
-| 500 tokens | ~0.3 seconds | Fastest, highest precision |
-
-**Default settings:**
-- `maxTokens`: 2000 — tuned for Firefox 140+ WASM
-- `maxChunksPerPaper`: 100 — covers most full papers
-- Paragraph-aware splitting (never splits mid-paragraph)
 
 ---
 
@@ -1203,8 +858,9 @@ independently of ONNX Runtime and WebGPU.
 
 The kernel and score bound derive from
 [ZotSeek Lagrange at 70e1fcd](https://github.com/teav-lagrange/ZotSeek/tree/70e1fcdb4fc70cf83d2d01f8b32e2f26e3f9b422/src/core).
-The cache design uses the model, library and generation checks discussed in
-[project 11, issue 34](https://github.com/teav-lagrange/ZotSeek-Supervision/issues/34#issuecomment-8133103660).
+The [embedding cache](../src/core/embedding-cache.ts) reuses rows only if
+the model and generation match and the cached scope covers the request.
+For example, a cache for My Library cannot serve a group search.
 These changes keep the existing SQLite schema and stored vectors.
 
 ### Embedding Reuse on Re-Index
@@ -1254,20 +910,12 @@ First-time coverage can write a summary for a scanned PDF. Manual refreshes pres
 
 ### Performance Benchmarks
 
-These historical ZotSeek measurements predate ZotSeek-Core. They illustrate how library size and cache state affect timing. No equivalent measurements have been recorded here for this alpha.
+Record the model, runtime, hardware, number of passages, library scope and cache state when comparing runs. Time pipeline startup and encoding one passage separately from indexing an item. End-to-end search can include [pipeline startup](API.md#cold-start), query inference, loading and scoring vectors, and keyword retrieval in hybrid mode.
 
-The first sample used a MacBook Pro M3.
+Two pre-Core reports describe different workloads. Neither establishes a latency target for Core.
 
-| Operation | Time |
-|-----------|------|
-| Model loading | ~1.5 seconds |
-| Index 1 chunk | ~3 seconds |
-| Index 10 papers (40 chunks) | ~2 minutes |
-| First search | ~200ms on a small library (see [Embedding Cache](#embedding-cache) for a large one) |
-| Subsequent searches | <50ms |
-| Hybrid search | ~150ms |
-
-A second sample used an Apple Silicon Mac with 2,601 papers and about 150,000 passages. Loading the index took 1.0 s. The first search after launching Zotero took 1.5 s, and subsequent searches took 0.13–0.14 s. Peak memory during the first search rose 1.6 GB above idle, including the model.
+- The [MacBook Pro M3 report](https://github.com/teav-lagrange/ZotSeek-Core/blob/4b92eac527e01c55e8aa244b1a534af51dac3d13/docs/SEARCH_ARCHITECTURE.md?plain=1#L423-L432) lists model loading, indexing one passage and indexing 40 passages across ten papers. It gives no passage lengths or startup conditions. Its first, subsequent and hybrid search entries lack a corpus size, library scope and cache state.
+- The [Apple Silicon search report](https://github.com/teav-lagrange/ZotSeek-Core/blob/c3dbc380e1eb709c902949ae111f4d793594b188/README.md?plain=1#L879-L886) covers 2,601 papers and about 150,000 passages. It distinguishes loading the index, the first search after launching Zotero and later searches. The report does not identify the search model or the scope of each query.
 
 ---
 
@@ -1275,7 +923,7 @@ A second sample used an Apple Silicon Mac with 2,601 papers and about 150,000 pa
 
 ### Curated Model Set
 
-ZotSeek uses a single source of truth — `src/core/model-registry.ts` — that defines each selectable model:
+The [model registry](../src/core/model-registry.ts) defines these models and their display labels. The labels describe the options in Settings. They provide no benchmark ranking for a particular library.
 
 | Model ID | Label | Dims | Pooling | Prefixes | Bundled | Approx. size |
 |----------|-------|------|---------|----------|---------|--------------|
@@ -1342,10 +990,9 @@ represented in their top results. Concurrent loads share a promise.
 active model in one ordered statement. Similar Documents scores them against
 candidates from the same model partition, including single-passage sources.
 
-Three model-aware triggers can re-index the library, all preserving embeddings from other models:
-1. The prompt shown immediately after switching to a new model.
-2. The **Index remaining N** button on the coverage line in Settings (shows count of items lacking coverage for the active model).
-3. The toolbar / right-click **Index Library** action.
+To fill gaps for the active model, accept the prompt after switching models or choose **Index remaining items** in **Settings → ZotSeek**. The count covers papers already known to the index.
+
+To include new papers and refresh changed items, right-click a paper and choose **ZotSeek → Update Entire Library** or click **Update Index** in **Settings → ZotSeek**. Both follow the configured library scope and preserve other models’ embeddings. The **Open ZotSeek** toolbar button opens search.
 
 ### Server-Backed Embeddings
 
@@ -1431,7 +1078,12 @@ A paper may be fully indexed under one model and truncated under another. Read i
 
 ### Note Identity
 
-`chunks.note_key` holds the stable Zotero key of the child note that supplied a note passage. It is `NULL` for other sources. At click time the plugin resolves the key in the parent item's library. Local IDs can differ between machines.
+The nullable `chunks.note_key` identifies the child note in its parent’s
+library. An older note passage can have a null key even while the note
+exists. A stored key can also become stale if the note moves or is deleted.
+In both cases keep the excerpt and select the parent when available.
+The [REST and MCP examples](MCP.md#note-excerpts) show how a missing key
+is omitted from `matchedChunk`. A note excerpt has no page.
 
 ### PDF Sources
 
@@ -1466,44 +1118,37 @@ for the active model.
 
 ## Query Analysis
 
-The plugin automatically adjusts semantic vs keyword weights based on query characteristics:
+[HybridSearchEngine.analyzeQuery](../src/core/hybrid-search.ts) uses
+heuristics to choose the two hybrid weights. Starting at 50% semantic, add
+each matching adjustment once in percentage points, then clamp the result
+to 20–80%. The keyword weight is the remainder. An explicit valid weight
+overrides automatic analysis.
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                      QUERY ANALYSIS                                  │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                      │
-│  KEYWORD BOOSTERS (favor exact matching):                           │
-│  ┌────────────────────────────────────────────────────────────────┐│
-│  │ Pattern              │ Example              │ Boost            ││
-│  ├──────────────────────┼──────────────────────┼──────────────────┤│
-│  │ Year present         │ "Smith 2023"         │ +15% keyword     ││
-│  │ Author pattern       │ "Jones et al."       │ +20% keyword     ││
-│  │ Acronym              │ "RLHF models"        │ +10% keyword     ││
-│  │ Quoted phrase        │ "machine learning"   │ +15% keyword     ││
-│  │ Special characters   │ "p < 0.05"           │ +10% keyword     ││
-│  └────────────────────────────────────────────────────────────────┘│
-│                                                                      │
-│  SEMANTIC BOOSTERS (favor meaning matching):                        │
-│  ┌────────────────────────────────────────────────────────────────┐│
-│  │ Pattern              │ Example                      │ Boost    ││
-│  ├──────────────────────┼──────────────────────────────┼──────────┤│
-│  │ Question format      │ "how does AI affect..."      │ +15% sem ││
-│  │ Conceptual (4+ words)│ "trust in automated systems" │ +10% sem ││
-│  └────────────────────────────────────────────────────────────────┘│
-│                                                                      │
-│  EXAMPLES:                                                          │
-│  ┌────────────────────────────────────────────────────────────────┐│
-│  │ Query                        │ Weight │ Reasoning              ││
-│  ├──────────────────────────────┼────────┼────────────────────────┤│
-│  │ "Smith 2023"                 │ 35%/65%│ Year + author pattern  ││
-│  │ "how does AI affect trust"   │ 65%/35%│ Question + conceptual  ││
-│  │ "machine learning"           │ 50%/50%│ Balanced query         ││
-│  │ "PRISMA 2020 guidelines"     │ 25%/75%│ Acronym + year         ││
-│  └────────────────────────────────────────────────────────────────┘│
-│                                                                      │
-└─────────────────────────────────────────────────────────────────────┘
-```
+| Trigger | Change to semantic weight |
+| --- | ---: |
+| Year from 1900 through 2099 | −15 |
+| A word of at least two ASCII letters followed by `et al`, `&` or `and` (case-insensitive) | −20 |
+| Whole word of at least two uppercase ASCII letters | −10 |
+| Straight double quote or apostrophe anywhere | −15 |
+| Any of `<`, `>`, `=` | −10 |
+| At most two whitespace-separated tokens, one of length 1–3 | −10 |
+| Starts with `what`, `how`, `why`, `when`, `where`, `which` or `who` | +15 |
+| At least four tokens, without a year or author pattern | +10 |
+| Contains `related to`, `similar to`, `about`, `regarding` or `concerning` | +10 |
+
+| Input | Rules that fire | Semantic / keyword |
+| --- | --- | --- |
+| `Smith 2023` | Year alone (50 − 15). Both tokens exceed three characters. | 35% / 65% |
+| `Smith & Jones` | Author pattern (50 − 20) | 30% / 70% |
+| `Smith and Jones` | Author pattern (50 − 20) | 30% / 70% |
+| `trust and safety` | False positive for the same author pattern (50 − 20) | 30% / 70% |
+| `where do wetlands form` | Question and four tokens (50 + 15 + 10) | 75% / 25% |
+| `air` | Short term (50 − 10) | 40% / 60% |
+| `related to rivers` | Conceptual phrase (50 + 10) | 60% / 40% |
+| `how does AI affect trust` | Question, five tokens and acronym (50 + 15 + 10 − 10) | 65% / 35% |
+| `PRISMA 2020 guidelines` | Acronym and year (50 − 10 − 15) | 25% / 75% |
+| `Smith's AI 2023` | Apostrophe, acronym and year (10%, raised to 20%) | 20% / 80% |
+| `which studies are related to rivers` | Question, six tokens and conceptual phrase (85%, capped at 80%) | 80% / 20% |
 
 ### Resolving Keyword Matches to Papers
 
@@ -1532,12 +1177,10 @@ Zotero.Search (quicksearch-everything)
   relevance scoring below, then top K
 ```
 
-Order matters at every step. The book filter cannot be a search condition,
-because the match's own type is `attachment` and only the resolved paper can be
-a book. Deduping has to happen before the results are capped, otherwise one
-paper's attachments would fill the cap and crowd out other papers. And the cap
-itself is applied only after scoring, since Zotero returns its matches in no
-relevance order at all.
+The book filter checks the resolved paper’s type. Deduplication prevents
+several matching attachments from using several slots. Single searches and
+OR limit each library to 5,000 distinct parents before relevance scoring.
+AND lifts that limit as well as the per-input result limit.
 
 Grandchildren resolve in one step: an annotation hangs off an attachment, and
 what it resolves to is the paper at the top of that chain, not the PDF.
@@ -1562,8 +1205,7 @@ keyword-only hit with a matched annotation
         │                                         textSource 'annotation', page from
         │                                         annotationPosition.pageIndex, opens
         │                                         the reader on the annotation
-        └── annotation terms <= passage terms ──► the passage stays (a true excerpt
-                                                  with a page in the document)
+        └── annotation terms <= passage terms ──► the passage stays
 ```
 
 `keyword` mode reads no passages, so a matched annotation is always the excerpt
@@ -1606,34 +1248,26 @@ Maximum: 1.00 (100%)
 | Preference | Default | Description |
 |------------|---------|-------------|
 | `indexingMode` | `"full"` | `"abstract"` or `"full"` |
-| `maxTokens` | `2000` | Max tokens per chunk |
+| `maxTokens` | `2000` | Estimated token budget per chunk |
 | `maxChunksPerPaper` | `100` | Max chunks per paper |
 
 ### Chunk Size Trade-offs (Empirical Analysis)
 
-A retrieval evaluation comparing maxTokens=512 vs maxTokens=2000 was conducted using 486 citation-pair queries across 646 papers. Citation pairs (A cites B) served as ground truth: when searching with paper A's abstract, cited paper B should appear in the top results.
+A [pre-Core study](https://github.com/teav-lagrange/ZotSeek-Core/blob/a9e6e08e054519d947f7ca76d26fc9a04dcfde47/docs/SEARCH_ARCHITECTURE.md?plain=1#L902-L920) compared `maxTokens=512` and `maxTokens=2000`. It reported 486 citation-based queries across 646 papers. The [evaluation script](https://github.com/teav-lagrange/ZotSeek-Core/blob/7b8b721968c146bab7b0c25ee0f1c8f642429113/eval/run-eval.mjs) used `nomic-ai/nomic-embed-text-v1.5` in FP32. It grouped citations by source paper, queried with the title and any available abstract, excluded the source and treated indexed papers it cited as relevant.
 
-**Quality results (no meaningful difference):**
+The table uses the published rounded scores. The difference is the score at 512 minus the score at 2,000. The relative change divides that difference by the score at 2,000.
 
-| Metric | 512 tokens | 2000 tokens | Delta |
-|--------|-----------|-------------|-------|
-| MRR | 0.2514 | 0.2550 | -0.4% |
-| Recall@10 | 0.3014 | 0.3095 | -0.8% |
-| NDCG@10 | 0.2177 | 0.2236 | -0.6% |
+| Metric | 512 | 2,000 | Difference in score | Relative change |
+| --- | ---: | ---: | ---: | ---: |
+| Mean reciprocal rank (MRR) | 0.2514 | 0.2550 | −0.0036 | −1.41% |
+| Recall@10 | 0.3014 | 0.3095 | −0.0081 | −2.62% |
+| NDCG@10 | 0.2177 | 0.2236 | −0.0059 | −2.64% |
 
-**Indexing speed in Zotero (WASM, 50 papers):**
+For example, recall fell by 0.81 percentage points, from 30.95% to 30.14%.
 
-| | 512 tokens | 2000 tokens |
-|--|-----------|-------------|
-| Chunks/paper | 99.0 | 93.9 |
-| Total time | 22.1 min | 23.9 min |
-| Per item | 26.5s | 28.7s |
+**Indexing time.** A separate Zotero WASM test covered 50 papers. At 512 the report lists 99.0 passages per paper and 22.1 minutes in total. At 2,000 it lists 93.9 passages per paper and 23.9 minutes. Moving from 512 to 2,000 added 1.8 minutes (8.14% relative to 22.1 minutes). The report omits the timing run’s hardware, model and initial cache state. The totals cannot isolate per-passage encoding time.
 
-Both strategies produce similar chunk counts because most papers hit the `maxChunksPerPaper` ceiling. The per-chunk embedding time is lower for 512 tokens (~0.4s vs ~0.9s in WASM), but the higher chunk count negates the advantage.
-
-**Conclusion:** `maxTokens` has negligible impact on both quality and speed in practice. The effective bottleneck is `maxChunksPerPaper`, not chunk granularity.
-
-Full eval framework: `eval/` directory. Raw results: `eval/data/eval-results.json`.
+The [evaluation chunker](https://github.com/teav-lagrange/ZotSeek-Core/blob/7b8b721968c146bab7b0c25ee0f1c8f642429113/eval/lib/chunker.mjs#L166) defaulted to 200 passages per paper. The timing report does not specify the cap used in Zotero. The repository lacks the input corpus and raw per-query results. The published averages alone cannot establish statistical significance or identify a bottleneck.
 
 ---
 
@@ -1644,7 +1278,7 @@ ZotSeek combines:
 1. **Semantic Understanding** - AI embeddings capture meaning, not just keywords
 2. **Keyword Precision** - Zotero's search finds exact author/year/term matches
 3. **Intelligent Fusion** - RRF combines both without score normalization
-4. **Section Awareness** - Chunks respect academic paper structure
+4. **Section labels** - The chunker estimates a passage’s role from its text
 5. **Performance** - Optimized chunking and caching for fast searches
 
 This hybrid approach gives you the best of both worlds: finding conceptually related papers while still being able to search for specific authors, years, and technical terms.

@@ -439,7 +439,8 @@ class ZotSeekPlugin {
   }
 
   /**
-   * Public method to index all libraries (called from preferences pane)
+   * Update eligible items in My Library by default. Setting zotseek.indexScope
+   * to 'all' adds accessible group libraries. Feeds are excluded.
    */
   public indexLibrary(): void {
     this.onIndexLibrary();
@@ -579,7 +580,7 @@ class ZotSeekPlugin {
 
   /**
    * Read the user's index scope preference.
-   * 'user' = My Library only, 'all' = all libraries (user + groups).
+   * Only 'all' adds accessible groups. Missing or invalid values use 'user'.
    */
   private getIndexScope(): 'user' | 'all' {
     const Z = getZotero();
@@ -593,7 +594,8 @@ class ZotSeekPlugin {
   }
 
   /**
-   * Index My Library, optionally including accessible groups.
+   * Update Entire Library selects My Library by default and adds accessible
+   * groups only for 'all'. Item filters apply within that scope.
    */
 
   private async onIndexLibrary(rebuild = false): Promise<void> {
@@ -875,8 +877,10 @@ class ZotSeekPlugin {
   }
 
   /**
-   * Index items for semantic search
-   * Current modes are abstract and full. Legacy mode names occur only in saved statistics.
+   * Index items for semantic search. Only an explicit 'abstract' value for
+   * zotseek.indexingMode selects Abstract only. The default is 'full' (Full
+   * paper), including for missing or obsolete values such as 'fulltext'.
+   * zotseek.indexNotes controls child notes independently in both modes.
    *
    * Implements checkpoint/incremental saving:
    * - Checks active-model summaries and child notes before skipping an item

@@ -2,6 +2,17 @@
 
 Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.md). The manifests target Zotero 11.0 through 11.*. Qualify future major versions before widening the upper bound. The browser build targets Firefox 153.
 
+## Source map
+
+| Area | Where to start |
+| --- | --- |
+| Plugin lifecycle | [bootstrap.js](../bootstrap.js) loads [src/index.ts](../src/index.ts). |
+| Search and indexing | [src/core/](../src/core/) owns the [shared search and indexing services](SEARCH_ARCHITECTURE.md#shared-search-and-indexing). See [current query weights](SEARCH_ARCHITECTURE.md#query-analysis). [src/worker/](../src/worker/) runs local model inference. |
+| Interface | [src/ui/](../src/ui/) handles menus, dialogs and preferences. [content/](../content/) contains the window layouts. |
+| Languages | [English](../locale/en-US/), [French](../locale/fr-FR/) and [Simplified Chinese](../locale/zh-CN/) each provide menu and interface messages. |
+| Local API | [src/server/](../src/server/) handles REST and MCP requests. |
+| Builds and tests | [scripts/](../scripts/) builds and packages the plugin and runs the [Node tests](../test/). [src/dev/](../src/dev/) contains the development entry and in-app tests. |
+
 ## Local API reference
 
 Edit [openapi.yaml](../api/openapi.yaml) for wire formats, examples and tools.
@@ -56,6 +67,28 @@ When replacing the bundled ONNX model, update the path, size and SHA-256 in `scr
 - Never substitute methods on Zotero, existing services or prototypes. Use injected dependencies and isolated doubles. See [test coverage](ROADMAP.md#test-coverage) for the automated checks.
 - Check multi-window menus, toolbar teardown, selection search, progress cancellation, model switching, local offline inference, semantic and hybrid results, and opt-in REST and MCP requests in Zotero. Compare SIMD and JavaScript results on the same fixtures.
 
+## Diagnostics in Zotero 11
+
+For build or packaging problems, check the [local build steps](#build-and-test) and [contribution guide](../CONTRIBUTING.md). For runtime errors, open **Tools → Developer → Error Console**. To inspect a hidden preference, go to **Settings → Advanced → Config Editor**.
+
+### Trash a disposable item
+
+Use an isolated test profile with its own data directory, sync off and an empty Trash. Create one synthetic item as a control. Open **Tools → Developer → Run JavaScript**, enable asynchronous execution and run this example once. It creates a second item and passes its numeric ID to Zotero’s trash transaction.
+
+```js
+const newItem = new Zotero.Item('journalArticle');
+newItem.libraryID = Zotero.Libraries.userLibraryID;
+newItem.setField('title', 'ZotSeek disposable trash test');
+await newItem.saveTx();
+if (!Number.isSafeInteger(newItem.id) || newItem.id <= 0) {
+  throw new Error('Expected a positive integer item ID');
+}
+await Zotero.Items.trashTx(newItem.id);
+return newItem.id;
+```
+
+Verify that Trash contains only the item with the returned ID and the control is unchanged. Never use a selection from a personal library for this test.
+
 ## SQLite self-tests
 
 Use a disposable Zotero 11 profile with its own data directory and synthetic items. Load `build-dev/`, set the global boolean preference `zotseek.devMode` to `true` and restart Zotero. The [development entry](../src/dev/entry.ts) exposes the runner only when this preference is enabled. The production XPI omits it.
@@ -76,7 +109,7 @@ Run both suites on an empty index and on a copy of a populated index upgraded fr
 
 ## Historical development journal
 
-The following journal records the original implementation. Its old targets, installation commands and API examples are historical. The current ZotSeek-Core requirements and build commands above take precedence.
+The following journal records the original implementation. Its targets, commands, API examples, timings and model comparisons describe earlier releases. The current ZotSeek-Core requirements and build commands above take precedence.
 
 > **📝 Disclaimer:** This is a development journal documenting lessons learned while building ZotSeek. It contains hard-won insights about Zotero 8 plugin development, ChromeWorker + Transformers.js integration, and SQLite quirks. Some information may be version-specific. Use as a reference, not a step-by-step tutorial.
 >
