@@ -44,8 +44,12 @@ export interface ChunkWithLocation extends Chunk {
 }
 
 export interface ChunkOptions {
-  maxTokens?: number;      // Estimated token ceiling per passage
-  maxChunks?: number;      // Passage limit per paper
+  /** Splitting target, initially 2,000 estimated tokens per passage.
+   * getChunkOptionsFromPrefs() applies overrides to the NUMBER_SETTINGS defaults. */
+  maxTokens?: number;
+  /** Default 100 passages per budget. One summary passage leaves up to 99
+   * for the document. All child notes share a separate budget of 100. */
+  maxChunks?: number;
   maxChars?: number;       // Hard character limit per chunk (must match embedding worker MAX_CHARS)
   totalPages?: number;     // Total pages from Zotero.Fulltext.getPages() for calibrated estimation
   // Repair excludes notes on items with no prior note passages (#52/#53).
@@ -83,35 +87,18 @@ const SECTION_PATTERNS = {
   findings: /\n(?=(?:\d+\.?\s*)?(?:Results?|Findings|Evaluation|Experiments?|Analysis|Discussion|Implications|Conclusion|Conclusions|Summary|Limitations|Future\s*Work|Recommendations)\b)/i,
 };
 
-/**
- * Split after runs of `.`, `!` or `?` and keep any final unterminated text.
- *
- * This replaces `text.match(/[^.!?]+[.!?]+/g) || [text]`, which backtracks
- * quadratically on text with no terminators in it and, past roughly 50,000
- * such characters, exhausts SpiderMonkey's regex stack and throws
- * `InternalError: too much recursion`. That is what aborted a user's whole
- * indexing run in #54: their item was a 99,841-character Python source file
- * with not a single `.`, `!` or `?` in it. Source code, data dumps, CSV
- * exports, logs and Chinese or Japanese text (whose terminators are `。！？`)
- * all have that shape.
- *
- * It finds the same sentences the regex did, and additionally keeps whatever
- * follows the last terminator, which the regex discarded. That discard is
- * worth 0.15% of an oversized paragraph on real PDFs, and the whole document
- * when the terminators all sit near the start: 90,000 characters preceded by
- * one `.` used to index 11 of them. `test/sentence-split.test.ts` pins both
- * halves, that nothing is lost and that breaks only happen after a
- * terminator.
- */
-/**
- * ASCII terminators plus the CJK ones (`。！？` and full-width `．`). Chinese
- * and Japanese prose never contains the ASCII set, so without these an
- * oversized CJK paragraph was one unsplittable sentence.
- */
 function isSentenceTerminator(c: string): boolean {
   return c === '.' || c === '!' || c === '?' || c === '。' || c === '！' || c === '？' || c === '．';
 }
 
+/**
+ * Split after runs of ASCII or CJK punctuation (`.!?` and `。！？．`) and
+ * keep any final fragment without punctuation.
+ *
+ * Scan once. The old regex backtracked on long stretches without a
+ * terminator and exhausted SpiderMonkey's stack on a source file (#54).
+ * It also dropped text after the last terminator.
+ */
 export function splitIntoSentences(text: string): string[] {
   const sentences: string[] = [];
   let start = 0;
@@ -227,12 +214,8 @@ function splitChunkByCharLimit(chunk: Chunk, maxChars: number): Chunk[] {
 
     // A single "sentence" longer than the limit used to be capped with
     // substring() and the remainder thrown away, silently and without setting
-    // any truncation flag, so the item was written as fully indexed with most
-    // of its text missing. A sentence only gets this long when the text has no
-    // sentence boundaries in it at all: tables lifted out of PDFs, data
-    // appendices, source code, bad OCR, and Chinese or Japanese text, whose
-    // terminators are not the ASCII ones splitIntoSentences looks for. It is
-    // emitted as consecutive slices instead.
+    // any truncation flag. Emit consecutive slices when a table, source
+    // file or long sentence exceeds the limit between recognized breaks.
     while (remaining.length > availableChars) {
       flush();
       const end = fittingLength(remaining);

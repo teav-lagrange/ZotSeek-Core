@@ -19,6 +19,10 @@ export interface IndexGeneration {
   rejected?: { message: string };
 }
 
+/**
+ * Share one generation across stores on this connection. Its value counts
+ * cache invalidations, including those after a transaction rolls back.
+ */
 export function indexGeneration(): IndexGeneration {
   return (Zotero.zotseekIndexGeneration ??= { value: 0 });
 }

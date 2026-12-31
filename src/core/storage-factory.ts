@@ -1,8 +1,11 @@
 /**
  * Storage Factory - Provides the SQLite vector store
  *
- * Zotero attaches zotseek-core.sqlite to its own connection. putBatch writes
- * items, model coverage and passages in one transaction per checkpoint.
+ * Zotero attaches zotseek-core.sqlite to its own connection. Each putBatch
+ * checkpoint commits its item, coverage and passage writes together.
+ * See VectorStoreSQLite.putBatch: skipItemModelsFor saves successful passages
+ * without upserting item_models for those items. A first partial write can
+ * leave coverage absent. An existing marker stays in place.
  * put writes a single passage through separate statements. It does not
  * promise rollback of earlier statements if a later one fails.
  * deleteItem and clear remove dependent rows in explicit transactions.
