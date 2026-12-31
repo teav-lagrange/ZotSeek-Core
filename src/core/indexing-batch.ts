@@ -312,7 +312,7 @@ export async function writeIndexBatch(
     saving(embedded: EmbedChunksResult): void;
   },
   pipeline: BatchPipeline,
-): Promise<{ embedded: EmbedChunksResult; write: BatchWrite }> {
+): Promise<{ embedded: EmbedChunksResult; write: BatchWrite; removed: number }> {
   const chunks = extracted.flatMap(e => e.chunks.map(c => ({
     id: `${e.itemId}_${c.index}`, text: c.text, title: e.title,
   })));
@@ -353,5 +353,5 @@ export async function writeIndexBatch(
       skipItemModelsFor: write.skipItemModelsFor,
     });
   }
-  return { embedded, write };
+  return { embedded, write, removed: removed.size };
 }

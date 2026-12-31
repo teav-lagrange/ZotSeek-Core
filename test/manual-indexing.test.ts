@@ -340,3 +340,110 @@ test('automatic selection distinguishes trash from the exclusion tag at the last
   assert.equal(result.excluded,1);
   assert.deepEqual(result.targets,[items[2]]);
 });
+
+function observeAuto(z: Awaited<ReturnType<typeof fixture>>['z']) {
+  const messages: string[] = [], logs: string[] = [];
+  z.ProgressWindow = class {
+    changeHeadline() {}
+    show() {}
+    startCloseTimer() {}
+    ItemProgress = class {
+      constructor(_icon: string, text: string) { messages.push(text); }
+      setError() {}
+      setProgress() {}
+      setText(text: string) { messages.push(text); }
+      setItemTypeAndIcon() {}
+    };
+  };
+  return { messages, logs, logger: { ...logger, info(message: string) { logs.push(message); },
+    error(message: string) { logs.push(message); } } };
+}
+
+test('automatic progress and logs distinguish entirely skipped work from a failed open', async t => {
+  const { ctx, items, store, z, db } = await fixture();
+  t.after(() => db.close());
+  const trace = observeAuto(z);
+  Object.assign(items[0], { getTags: () => [{ tag: 'zotseek-exclude' }] });
+  await indexingEngine.run(() => runAutoIndex({ ...ctx, logger: trace.logger }, [items[0]]));
+  assert.ok(trace.messages.includes('zotseek-indexing-allExcluded'));
+  assert.match(trace.logs.at(-1)!, /0 indexed, 0 partial, 0 unchanged, 1 skipped, 0 failed/);
+  assert.equal(await store.getCount(), 0);
+  const unavailable = { ...ctx, logger: trace.logger, async ready(): Promise<never> { throw Error('cannot open'); } };
+  await indexingEngine.run(() => runAutoIndex(unavailable, [items[1]]));
+  assert.ok(trace.logs.some(line => /cannot open/.test(line)));
+  assert.match(trace.logs.at(-1)!, /interrupted.*0 indexed, 0 partial/);
+  assert.equal(await store.getCount(), 0);
+});
+
+test('automatic reporting counts committed parents rather than passages and reports a rollback', async t => {
+  const { ctx, items, store, z, db, engine } = await fixture();
+  t.after(() => db.close());
+  const trace = observeAuto(z);
+  Object.assign(items[1], { getTags: () => [{ tag: 'zotseek-exclude' }] });
+  const run = (items: any[]) => engine.auto(items, current => runAutoIndex({ ...ctx, logger: trace.logger }, current, engine));
+  await run([items[0], items[1], items[0]]);
+  assert.match(trace.logs.at(-1)!, /1 indexed, 0 partial, 0 unchanged, 1 skipped, 0 failed/);
+  assert.ok(trace.messages.includes('zotseek-indexing-autoResult'));
+  assert.equal((await store.getItemChunksByIdentity('user', items[0].key)).length, 2);
+  await run([items[0]]);
+  assert.match(trace.logs.at(-1)!, /0 indexed, 0 partial, 1 unchanged, 0 skipped, 0 failed/);
+  db.exec(`CREATE TEMP TRIGGER fail_chunk BEFORE INSERT ON zotseek.chunks BEGIN SELECT RAISE(ABORT, 'forced rollback'); END`);
+  await run([items[2]]);
+  assert.match(trace.logs.at(-1)!, /interrupted.*0 indexed, 0 partial/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM zotseek.chunks').all()[0].n, 2);
+  assert.equal(await store.isIndexedByIdentity('user', items[2].key), false);
+});
+
+test('automatic failures stay distinct for two parents of the same title on retry', async t => {
+  const pending = new Set([1, 2]);
+  const { ctx, items, store, z, db, engine } = await fixture({
+    async extractChunksFromItems(batch, _mode, _opts, progress) {
+      return batch.flatMap((item, i) => {
+        if (pending.has(item.id)) {
+          progress?.({ current: i + 1, total: batch.length, currentTitle: 'Same title', status: 'error', skipped: 0 });
+          return [];
+        }
+        return [{ itemId: item.id, itemKey: item.key, libraryId: item.libraryID, title: 'Same title',
+          abstract: null, contentHash: 'first', wasTruncated: false, pagesTotal: 0, pagesIndexed: 0,
+          chunks: [{ index: 0, text: 'Recovered summary', type: 'summary' as const }] }];
+      });
+    },
+  });
+  t.after(() => db.close());
+  const trace = observeAuto(z);
+  items[0].title = items[1].title = 'Same title';
+  const run = () => engine.auto(items.slice(0, 2), current => runAutoIndex({ ...ctx, logger: trace.logger }, current, engine));
+  await run();
+  assert.match(trace.logs.at(-1)!, /0 indexed, 0 partial, 0 unchanged, 0 skipped, 2 failed/);
+  pending.delete(1);
+  await run();
+  assert.match(trace.logs.at(-1)!, /1 indexed, 0 partial, 0 unchanged, 0 skipped, 1 failed/);
+  assert.equal(await store.isIndexedByIdentity('user', items[0].key), true);
+  assert.equal(await store.isIndexedByIdentity('user', items[1].key), false);
+});
+
+test('two overlapping deferred requests report only once after the writer is released', { timeout: 1000 }, async t => {
+  const { ctx, items, store, z, db, engine } = await fixture();
+  t.after(() => db.close());
+  const one = z.Items.getAsync;
+  z.Items.getAsync = async (id: number | number[]) => Array.isArray(id) ? Promise.all(id.map(one)) : one(id);
+  const trace = observeAuto(z);
+  const [first, second] = items;
+  for (const item of [first, second]) Object.assign(item, { isNote: () => false, isAttachment: () => false });
+  let done!: () => void;
+  const completed = new Promise<void>(resolve => { done = resolve; });
+  const task = async (current: any[]) => {
+    await runAutoIndex({ ...ctx, logger: trace.logger }, current, engine);
+    done();
+  };
+  await engine.run(async () => {
+    await engine.auto([first], task);
+    await engine.auto([first, second], task);
+    assert.deepEqual(trace.logs, []);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM zotseek.chunks').all()[0].n, 0);
+  });
+  await completed;
+  assert.equal(trace.logs.filter(line => line.includes('finished')).length, 1);
+  assert.match(trace.logs.at(-1)!, /2 indexed, 0 partial, 0 unchanged, 0 skipped, 0 failed/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM zotseek.chunks').all()[0].n, 3);
+});
