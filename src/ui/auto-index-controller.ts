@@ -32,7 +32,10 @@ function showProgress(Z: any, items: any[]) {
   return { progressWin, itemRow };
 }
 
-function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count: number): void {
+type AutoCounts = { indexed: number; partial: number; unchanged: number; skipped: number; failed: number };
+
+function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count: number, totals: AutoCounts): void {
+  new progressWin.ItemProgress('document', getString('indexing-autoResult', totals));
   const warnings = extractionWarnings(stats);
   if (stats.truncated.length) {
     warnings.push(getString('indexing-completeTruncated', { count: stats.truncated.length }));
@@ -64,21 +67,29 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
 }
 
 /** Automatic work is queued and serialized by indexingEngine.auto. */
-export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<void> {
+export async function runAutoIndex(ctx: IndexingContext, items: any[], engine = indexingEngine): Promise<void> {
   const Z = getZotero();
   const modelId = getActiveModelId();
   ctx.logger.info(`Auto-indexing ${items.length} items...`);
   await waitForLibraryItems(items.map(item => item?.libraryID));
-  if (indexingEngine.stopped) return;
+  if (engine.stopped) return;
   const { progressWin, itemRow } = showProgress(Z, items);
   activeWindow = progressWin;
+  const committed = new Map<string, boolean>();
+  const savedCounts = () => {
+    const indexed = [...committed.values()].filter(complete => complete).length;
+    return { indexed, partial: committed.size - indexed };
+  };
+  const logResult = ({ indexed, partial, unchanged, skipped, failed }: AutoCounts) => {
+    ctx.logger.info(`Auto-indexing finished (${modelId}): ${indexed} indexed, ${partial} partial, ${unchanged} unchanged, ${skipped} skipped, ${failed} failed`);
+  };
   try {
     const store = await ctx.ready();
     const indexingMode = getIndexingMode(Z);
 
-    const { targets: filteredItems, removed, excluded } = await indexingEngine.select(store, items, 'auto');
+    const { targets: filteredItems, removed, excluded } = await engine.select(store, items, 'auto');
     if (filteredItems.length === 0) {
-      ctx.logger.info('All queued items were removed or excluded');
+      logResult({ ...savedCounts(), unchanged: 0, skipped: removed + excluded, failed: 0 });
       itemRow.setProgress(100);
       itemRow.setText(removed > 0 && !excluded
         ? getString('indexing-skippedRemoved', { count: removed })
@@ -87,20 +98,32 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[]): Promise<
       return;
     }
 
-    const stats = await indexingEngine.process(store, ctx.logger, filteredItems, modelId, {
+    const stats = await engine.process(store, ctx.logger, filteredItems, modelId, {
       kind: 'auto',
       mode: indexingMode,
       onStart: () => itemRow.setText(getString('indexing-extracting')),
       onProgress: (_, current, total) => itemRow.setText(getString('indexing-embedding', { current, total })),
       onSaving: () => itemRow.setText(getString('indexing-saving')),
+      onCommit: (_, write) => {
+        for (const row of write.embeddings) {
+          const key = `${row.libraryKey}|${row.itemKey}`;
+          committed.set(key, !!row.contentHash && !write.skipItemModelsFor.has(key));
+        }
+      },
     }, ctx.invalidate);
-    if (!indexingEngine.stopped) showResult(progressWin, itemRow, stats, filteredItems.length);
+    if (engine.stopped) return;
+    const totals = { ...savedCounts(), unchanged: stats.unchanged, skipped: removed + excluded + stats.skipped + stats.removed,
+      failed: filteredItems.length - committed.size - stats.unchanged - stats.skipped - stats.removed };
+    logResult(totals);
+    showResult(progressWin, itemRow, stats, filteredItems.length, totals);
   } catch (error: any) {
-    if (indexingEngine.stopped) return;
+    if (engine.stopped) return;
     ctx.logger.error(`Auto-indexing failed: ${error?.message || error}`);
-    const errMsg = error?.message || 'Unknown error';
+    const counts = savedCounts();
+    ctx.logger.info(`Auto-indexing interrupted (${modelId}): ${counts.indexed} indexed, ${counts.partial} partial`);
+    new progressWin.ItemProgress('document', getString('indexing-autoInterrupted', counts));
     itemRow.setError();
-    itemRow.setText(`✗ Error: ${errMsg}`);
+    itemRow.setText(getString('action-error', { error: error?.message || String(error) }));
     progressWin.startCloseTimer(4000);
   } finally {
     if (activeWindow === progressWin) activeWindow = undefined;

@@ -215,3 +215,36 @@ test('cancelling one reader does not interrupt a transaction or another waiting 
   assert.equal(result?.name, 'AbortError');
   assert.deepEqual(dirtyReads, []);
 });
+
+test('SQLite AND selects a hidden parent and fetches its winning passage after intersection', async t => {
+  const { openTestStore } = await import('./helpers/sqlite-db');
+  const { db, store, zotero: z } = await openTestStore({ 'zotseek.excludeBooks': false, 'zotseek.simd.enabled': false });
+  t.after(() => db.close());
+  const items = Array.from({ length: 101 }, (_, offset) => {
+    const id = 1 + offset;
+    const key = `TEST${String(id).padStart(4, '0')}`;
+    return { key, id, libraryID: 1, isRegularItem: () => true,
+      getDisplayTitle: () => key, getField: () => '', getCreators: () => [] };
+  });
+  z.Items.get = (id: number) => items[id - 1];
+  z.Items.getAsync = async (id: number | number[]) => Array.isArray(id) ? id.map(z.Items.get) : z.Items.get(id);
+  z.Libraries.get = () => ({ libraryType: 'user' });
+  z.Search = class { addCondition() {} async search() { return []; } };
+  const modelId = getActiveModelId();
+  const engine = new SearchEngine({ isReady: () => true, init: async () => {},
+    async embedQuery(q) { return { embedding: q === 'a' ? [1, 0, 0] : [0, 1, 0], modelId, processingTimeMs: 0 }; },
+  }, store);
+  const api = createSearchService(new HybridSearchEngine(engine), engine);
+  const rows = items.map(({ key, id }): PaperEmbedding => {
+    z.itemIds.set(`1/${key}`, id);
+    const [a, b] = id === 101 ? [.5, .8] : id === 1 ? [.89, .31] : [.7, .1];
+    return { libraryKey: 'user', itemKey: key, title: key, chunkIndex: 0, textSource: 'content', modelId,
+      chunkText: key, pageNumber: id, embedding: [a, b, Math.sqrt(1 - a * a - b * b)],
+      indexedAt: '2026-01-01', contentHash: 'first' };
+  });
+  await store.putBatch(rows);
+  for (const mode of ['semantic', 'hybrid'] as const) {
+    const { results } = await api.searchQueries(['a', 'b'], { libraryId: 1, mode, finalTopK: 1 });
+    assert.deepEqual(results.map(r => [r.itemKey, r.chunkText, r.pageNumber]), [['TEST0101', 'TEST0101', 101]]);
+  }
+});

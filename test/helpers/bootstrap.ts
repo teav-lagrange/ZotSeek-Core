@@ -9,6 +9,7 @@ const bootstrap = readFileSync('bootstrap.js', 'utf8');
 export function bootstrapScope(z: ZoteroStub, load: () => unknown) {
   const observers = new Set<{ observe(): void }>();
   const scope = runInNewContext(bootstrap + '\n({ startup, shutdown })', {
+    ZotSeekIndex: { showLifecycleNotice() {} },
     Zotero: z, APP_SHUTDOWN: 2, ADDON_ENABLE: 3, ADDON_DISABLE: 4, ADDON_UNINSTALL: 6,
     ChromeUtils: { importESModule: () => ({ AddonManager: {
       getAddonByID: async () => ({ isActive: true, userDisabled: false }),

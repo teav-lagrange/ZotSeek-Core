@@ -766,3 +766,79 @@ test('#183 a deliberate passage limit is distinct from a failed page read', asyn
   assert.equal(outcome.failedExtractions, 0);
   assert.deepEqual((await body()).map(r => r.pageNumber), [1]);
 });
+
+for (const length of [199, 200, 201, 250, 300, 301]) {
+  for (const mode of ['pages', 'no PDF', 'cached PDF', 'abstract'] as const) {
+    test(`Update skips an unchanged ${length}-character title (${mode})`, async t => {
+      const { item, source, bulk, rows, prefs, inputs, db } = await fixture(t, 'pdf');
+      item.title = 'P'.repeat(length);
+      if (mode === 'no PDF') item.attached = false;
+      if (mode === 'cached PDF') {
+        source.knownCount = false;
+        source.cached = source.pages.join(' ');
+      }
+      if (mode === 'abstract') prefs.set('zotseek.indexingMode', 'abstract');
+      assert.equal((await bulk()).status, 'completed');
+      const saved = await rows();
+      const changes = () => db.prepare('SELECT total_changes() AS n').all()[0].n;
+      const before = [source.pageReads, inputs.length, changes()];
+      for (let pass = 0; pass < 3; pass++) assert.equal((await bulk()).status, 'unchanged');
+      assert.deepEqual([source.pageReads, inputs.length, changes()], before);
+      assert.deepEqual(await rows(), saved);
+    });
+  }
+}
+
+for (const length of [200, 201, 250]) {
+  test(`Update skips a ${length}-character title when its indexed PDF is offline`, async t => {
+    const { item, source, bulk, body, rows, coverage, hits, inputs, warnings, db } = await fixture(t, 'pdf');
+    item.title = 'A'.repeat(length);
+    assert.equal((await bulk()).status, 'completed');
+    const saved = await rows();
+    const before = await coverage();
+    const beforeHits = await hits();
+    const changes = () => db.prepare('SELECT total_changes() AS n').all()[0].n;
+    const counters = [source.pageReads, inputs.length, changes(), warnings.length];
+    source.online = false;
+    assert.equal((await bulk()).status, 'unchanged');
+    assert.deepEqual(await rows(), saved);
+    assert.deepEqual(await coverage(), before);
+    assert.deepEqual(await hits(), beforeHits);
+    assert.ok((await body()).every(p => p.attachmentKey === source.key && p.pageNumber));
+    source.online = true;
+    assert.equal((await bulk()).status, 'unchanged');
+    assert.deepEqual([source.pageReads, inputs.length, changes(), warnings.length], counters);
+  });
+}
+
+test('Update retries an initially missing PDF and preserves complete metadata on real edits', async t => {
+  const { item, source, bulk, body, rows, note, inputs } = await fixture(t, 'pdf');
+  const prefix = 'Q'.repeat(300);
+  item.title = prefix + 'A';
+  item.abstract = 'Brief original';
+  item.notes = [note.id];
+  source.online = false;
+  assert.equal((await bulk()).status, 'partial');
+  assert.equal((await body()).length, 0);
+  source.online = true;
+  assert.equal((await bulk()).status, 'completed');
+  assert.deepEqual((await body()).map(p => [p.attachmentKey, p.pageNumber]),
+    [1, 2, 3].map(p => [source.key, p]));
+  assert.equal((await bulk()).status, 'unchanged');
+  for (const edit of [
+    () => { item.title = prefix + 'B'; },
+    () => { item.abstract = 'Brief revised'; },
+    () => { note.text = 'A separate note now records a change in timing.'; },
+  ]) {
+    const before = inputs.length;
+    edit();
+    assert.equal((await bulk()).status, 'completed');
+    const saved = await rows();
+    assert.ok(saved.every(p => p.title === item.title && p.abstract === item.abstract));
+    assert.equal(saved.find(p => p.noteKey === note.key)?.chunkText?.includes(note.text), true);
+    assert.deepEqual((await body()).map(p => [p.attachmentKey, p.pageNumber]),
+      [1, 2, 3].map(p => [source.key, p]));
+    assert.ok(inputs.length - before <= 1, 'Reuses every unaffected vector');
+    assert.equal((await bulk()).status, 'unchanged');
+  }
+});

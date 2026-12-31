@@ -2,6 +2,15 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-8] - 2026-12-31
+
+Alpha-8 improves search, updates and shutdown in Zotero 11. Upgrading from alpha-7 keeps the existing v33 index.
+
+- AND search ranks all eligible parents that match every input before applying the result limit. Broad AND searches may take longer on large libraries (#194).
+- Update skips unchanged PDFs with long titles. ZotSeek still saves the full title and can finish reading a PDF that was unavailable on the first pass (#187).
+- Automatic indexing reports committed parents in the progress window and debug log. The summary distinguishes completed, partial, unchanged, skipped and failed items (#198).
+- ZotSeek explains a long wait during shutdown and checks that SQLite released the index before starting again. Uninstall reports incomplete preference or index cleanup and preserves files that are still attached or whose ownership could not be verified (#215).
+
 ## [2.1.0-alpha-7] - 2026-12-30
 
 Alpha-7 keeps readable passages searchable during an incomplete first index. It also protects the index during maintenance, plugin restarts and restores from Trash. Upgrading from alpha-6 keeps the v33 index.

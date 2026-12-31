@@ -48,7 +48,8 @@ function copyStaticFiles() {
   // shared index guard, so uninstall works without starting the main bundle.
   esbuild.buildSync({
     stdin: {
-      contents: "export { removeOwnedIndex } from './core/index-schema';",
+      contents: `export { removeOwnedIndex } from './core/index-schema';
+        export { showLifecycleNotice } from './ui/lifecycle-notices';`,
       resolveDir: srcDir,
       loader: 'ts',
     },

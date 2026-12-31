@@ -1,6 +1,7 @@
 /** Only the dedicated Core file can be used as the live index. The old
  * filename is a source for a single, non-destructive v10 import. */
 declare const Zotero: any;
+declare const Components: any;
 declare const IOUtils: any;
 declare const PathUtils: any;
 
@@ -61,6 +62,16 @@ export async function stampCore(schema: 'zotseek' | 'zs_copy'): Promise<void> {
     [String(SCHEMA_VERSION), SCHEMA_OWNER]);
 }
 
+/** Compare the expected filename, also through Zotero's directory alias. */
+export function isCoreIndexPath(file: string, path = PathUtils.join(Zotero.DataDirectory.dir, DB_FILE)): boolean {
+  if (file === path) return true;
+  if (typeof Components === 'undefined') return false;
+  const dir = Components.classes['@mozilla.org/file/local;1'].createInstance(Components.interfaces.nsIFile);
+  dir.initWithPath(Zotero.DataDirectory.dir);
+  dir.normalize();
+  return file === PathUtils.join(dir.path, DB_FILE);
+}
+
 async function usingFile(path: string, schema: 'zs_source' | 'zs_copy' | 'zs_remove', run: () => Promise<void>) {
   await Zotero.DB.queryAsync(`ATTACH DATABASE ? AS ${schema}`, [path]);
   try { await run(); }
@@ -101,17 +112,30 @@ export async function importIfNeeded(destination: string, requireRunning: () => 
   }
 }
 
-/** Bootstrap can run after shutdown, even if the add-on was disabled.
- * Any failure to establish ownership or detach must leave all files alone. */
+async function requireReleasedIndex(): Promise<void> {
+  const open: { name: string; file: string }[] = await Zotero.DB.queryAsync('PRAGMA database_list');
+  if (open.some(row => row.name === 'zotseek' || row.name === 'zs_remove' ||
+    (row.file && isCoreIndexPath(row.file)))) {
+    throw new Error('ZotSeek index is still attached');
+  }
+}
+
+/** A disabled add-on can be uninstalled in a fresh bootstrap scope. */
 export async function removeOwnedIndex(): Promise<void> {
   const path = PathUtils.join(Zotero.DataDirectory.dir, DB_FILE);
-  if (!await IOUtils.exists(path)) return;
-  const open = await Zotero.DB.queryAsync('PRAGMA database_list');
-  if (open.some((row: { file: string }) => row.file === path)) return;
+  const sidecars = ['-journal', '-wal', '-shm'].map(suffix => path + suffix);
+  await requireReleasedIndex();
+  if (!await IOUtils.exists(path)) {
+    for (const file of sidecars) {
+      if (await IOUtils.exists(file)) throw new Error('Cannot verify index ownership from sidecar files');
+    }
+    return;
+  }
   await usingFile(path, 'zs_remove', async () => {
     await inspectIndex('zs_remove');
   });
-  for (const suffix of ['', '-journal', '-wal', '-shm']) {
-    await IOUtils.remove(path + suffix, { ignoreAbsent: true });
+  await requireReleasedIndex();
+  for (const file of [path, ...sidecars]) {
+    await IOUtils.remove(file, { ignoreAbsent: true });
   }
 }

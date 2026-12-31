@@ -21,7 +21,13 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   // connection, even after the bounded disable callback has returned.
   const closing = Zotero.zotseekIndexGeneration?.pluginClosed;
   if (closing) {
-    await closing;
+    try {
+      await closing;
+    } catch {
+      // The failed close was already reported. Only a host restart releases
+      // the startup guard after an unverified outcome.
+      return;
+    }
     if (pendingStartup !== token) return;
   }
   // Zotero loads locales asynchronously on enable. A disable may already
@@ -119,8 +125,8 @@ function shareShutdown(shutdown) {
     if (shared.pluginClosed === closed) delete shared.pluginClosed;
   };
   closed.then(release, error => {
-    release();
     Zotero.logError(error);
+    ZotSeekIndex.showLifecycleNotice('blocked');
   });
 }
 
@@ -162,27 +168,36 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
 // Global prefs (Zotero.Prefs with global=true) and legacy plugin defaults
 // live in separate namespaces. Leave defaults to Zotero's plugin manager.
 function clearZotSeekPreferences() {
+  let cleared = true;
   for (const prefix of ["zotseek.", "extensions.zotero.zotseek."]) {
     try {
       for (const name of Services.prefs.getChildList(prefix)) {
         try {
           if (Services.prefs.prefHasUserValue(name)) Services.prefs.clearUserPref(name);
         } catch {
+          cleared = false;
           // Preference errors can include the stored query or API key.
           Zotero.logError(new Error("Could not clear a ZotSeek preference"));
         }
       }
     } catch {
+      cleared = false;
       Zotero.logError(new Error("Could not enumerate preferences under " + prefix));
     }
   }
+  return cleared;
 }
 
 async function uninstall(data, reason) {
   if (reason !== ADDON_UNINSTALL) return;
 
   // Clear credentials and history even if the data directory is unavailable.
-  clearZotSeekPreferences();
+  if (clearZotSeekPreferences()) {
+    Zotero.debug('[ZotSeek Bootstrap] Uninstall preferences cleared');
+  } else {
+    Zotero.debug('[ZotSeek Bootstrap] Uninstall preference cleanup incomplete');
+    ZotSeekIndex.showLifecycleNotice('preferences');
+  }
   try {
     // A disable can still be draining when an upgrade creates a new scope.
     await Zotero.zotseekIndexGeneration?.pluginClosed;
@@ -190,7 +205,10 @@ async function uninstall(data, reason) {
     await result?.indexClosed;
     // The build includes the same ownership checks used when opening the index.
     await ZotSeekIndex.removeOwnedIndex();
+    Zotero.debug('[ZotSeek Bootstrap] Uninstall index cleanup complete');
   } catch (error) {
+    Zotero.debug('[ZotSeek Bootstrap] Uninstall index cleanup incomplete');
     Zotero.logError(error);
+    ZotSeekIndex.showLifecycleNotice('files');
   }
 }
