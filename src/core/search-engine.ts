@@ -197,8 +197,10 @@ export class SearchEngine {
    * Search for papers similar to a query string
    * Filter passages before scoring, then rank papers (MaxSim) or individual passages.
    */
-  async search(query: string, options: SearchOptions = {}, vectors?: QueryVectorProvider): Promise<SearchResult[]> {
-    return trackSearch(() => this.searchInternal(query, options, vectors));
+  async search(
+    query: string, options: SearchOptions = {}, vectors?: QueryVectorProvider, includeDetails = true,
+  ): Promise<SearchResult[]> {
+    return trackSearch(() => this.searchInternal(query, options, vectors, includeDetails));
   }
 
   private async shortlist(
@@ -215,7 +217,9 @@ export class SearchEngine {
     return keep;
   }
 
-  private async searchInternal(query: string, options: SearchOptions = {}, vectors?: QueryVectorProvider): Promise<SearchResult[]> {
+  private async searchInternal(
+    query: string, options: SearchOptions, vectors: QueryVectorProvider | undefined, includeDetails: boolean,
+  ): Promise<SearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
 
     this.logger.info('Semantic search started');
@@ -261,9 +265,11 @@ export class SearchEngine {
     // deliberately keep chunk_text out of the in-memory embedding cache to avoid
     // bloating RAM on large libraries.
     checkRevision(revision);
-    await this.populateChunkText(topResults, revision.model);
-    await loadResultMetadata(topResults);
-    checkRevision(revision);
+    if (includeDetails) {
+      await this.populateChunkText(topResults, revision.model);
+      await loadResultMetadata(topResults);
+      checkRevision(revision);
+    }
 
     const searchTime = Date.now() - startTime;
     this.logger.info(`Found ${topResults.length} results in ${searchTime}ms`);

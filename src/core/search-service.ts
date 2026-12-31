@@ -1,6 +1,6 @@
 import { boundedSetting } from './index-settings';
 import { searchEngine, type SearchOptions } from './search-engine';
-import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult } from './hybrid-search';
+import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult, type SearchDetails } from './hybrid-search';
 import { excludeBooks } from './search-scope';
 import { withConsistentSearch, type SearchControl } from './search-recovery';
 import { getActiveModelId } from './model-registry';
@@ -30,7 +30,13 @@ function aggregate(values: number[], options: QueryOptions): number {
 
 /** Keep the strongest eligible passage for each item in each input box.
  * Missing boxes affect membership, never the numerical similarity cutoff. */
-function combine(groups: HybridSearchResult[][], options: QueryOptions): HybridSearchResult[] {
+type CombinedHit = {
+  best: HybridSearchResult;
+  group: number;
+  scores: Pick<HybridSearchResult, 'source' | 'semanticScore' | 'keywordScore' | 'rrfScore' | 'queryScores' | 'combinedScore'>;
+};
+
+function combine(groups: HybridSearchResult[][], options: QueryOptions): CombinedHit[] {
   const items = new Map<number, Array<HybridSearchResult | null>>();
   groups.forEach((rows, column) => {
     for (const row of rows) {
@@ -42,7 +48,7 @@ function combine(groups: HybridSearchResult[][], options: QueryOptions): HybridS
     }
   });
 
-  const results: HybridSearchResult[] = [];
+  const results: CombinedHit[] = [];
   for (const rows of items.values()) {
     const hits = rows.filter((row): row is HybridSearchResult => row !== null);
     if (options.operator !== 'or' && hits.length !== groups.length) continue;
@@ -51,16 +57,20 @@ function combine(groups: HybridSearchResult[][], options: QueryOptions): HybridS
     const lexical = hits.filter(row => row.source === 'keyword' || row.source === 'both');
     const combinedScore = aggregate(hits.map(component), options);
     results.push({
-      ...best,
-      source: !semantic.length ? 'keyword' : lexical.length ? 'both' : 'semantic',
-      semanticScore: semantic.length ? aggregate(semantic.map(component), options) : null,
-      keywordScore: lexical.length ? aggregate(lexical.map(row => row.keywordScore ?? row.rrfScore), options) : null,
-      combinedScore,
-      rrfScore: combinedScore,
-      queryScores: rows.map(row => row ? component(row) : 0),
+      best,
+      group: rows.indexOf(best),
+      scores: {
+        source: !semantic.length ? 'keyword' : lexical.length ? 'both' : 'semantic',
+        semanticScore: semantic.length ? aggregate(semantic.map(component), options) : null,
+        keywordScore: lexical.length ? aggregate(lexical.map(row => row.keywordScore ?? row.rrfScore), options) : null,
+        combinedScore,
+        rrfScore: combinedScore,
+        queryScores: rows.map(row => row ? component(row) : 0),
+      },
     });
   }
-  results.sort((a, b) => b.rrfScore - a.rrfScore);
+  results.sort((a, b) => b.scores.rrfScore - a.scores.rrfScore ||
+    (options.operator === 'or' ? 0 : a.best.itemId - b.best.itemId));
   return results.slice(0, options.finalTopK ?? 20);
 }
 
@@ -120,17 +130,23 @@ export function createSearchService(
     if (opts.rrfK === undefined || !Number.isSafeInteger(opts.rrfK) || opts.rrfK <= 0) opts.rrfK = defaults.rrfK;
     return withConsistentSearch(options, async vectors => {
       const multi = inputs.length > 1;
-      // Combined rows represent items. MaxSim gives each item one slot even
-      // when a single paper contains hundreds of high-scoring passages.
-      const perQuery = multi
-        ? { ...opts, returnAllChunks: false, finalTopK: Math.max(100, opts.finalTopK) }
-        : opts;
-      const groups = await Promise.all(inputs.map(query =>
-        opts.mode === 'hybrid' && smart
-          ? hybrid.smartSearch(query, perQuery, vectors)
-          : hybrid.search(query, perQuery, vectors)
-      ));
-      const matches = multi ? combine(groups, { ...opts, operator, andFormula }) : groups[0] ?? [];
+      const exactAnd = multi && operator !== 'or';
+      // Each box contributes every eligible parent to AND. Only the combined
+      // ranking is limited. OR and single-box searches retain their budgets.
+      const perQuery = multi ? { ...opts, returnAllChunks: false,
+        finalTopK: exactAnd ? Infinity : Math.max(100, opts.finalTopK) } : opts;
+      const details: Array<SearchDetails | undefined> = [];
+      const groups = await Promise.all(inputs.map((query, i) => {
+        const defer = exactAnd ? (load: SearchDetails) => { details[i] = load; } : undefined;
+        return opts.mode === 'hybrid' && smart
+          ? hybrid.smartSearch(query, perQuery, vectors, defer)
+          : hybrid.search(query, perQuery, vectors, defer);
+      }));
+      const selected = multi ? combine(groups, { ...opts, operator, andFormula }) : [];
+      await Promise.all(details.map((load, i) => load?.(
+        selected.filter(hit => hit.group === i).map(hit => hit.best),
+      )));
+      const matches = multi ? selected.map(({ best, scores }) => ({ ...best, ...scores })) : groups[0] ?? [];
       const raw = opts.excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== opts.excludeItemId);
       return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };
     }, opts.mode === 'keyword');

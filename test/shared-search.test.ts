@@ -40,7 +40,7 @@ test('multiple queries apply the selected threshold before AND formulas and OR',
   const thresholds: number[] = [];
   const search = async (q: string, opts: any) => {
     thresholds.push(opts.minSimilarity);
-    assert.equal(opts.finalTopK, 100);
+    assert.ok(opts.finalTopK === Infinity || opts.finalTopK === 100);
     return q === 'first' ? [hit(1, .9), hit(2, 1)] : [hit(1, .4), hit(3, .1)];
   };
   const searchService = createSearchService({ search, smartSearch: search });
@@ -171,4 +171,51 @@ test('hybrid preferences keep zero and yield to explicit weights and automatic a
   await service.searchQueries(['delta']);
   await service.searchQueries(['delta'],{semanticWeight:0,rrfK:9});
   assert.deepEqual(calls,[[0,23],[.5,23],[1,23],[.5,23],[.5,23],['auto',60],[0,9]]);
+});
+
+function limitedSearch(groups: Record<string, HybridSearchResult[]>) {
+  const search = async (q: string, opts?: { finalTopK?: number }) =>
+    groups[q].slice(0, opts?.finalTopK ?? 20);
+  return createSearchService({ search, smartSearch: search });
+}
+
+for (const mode of ['semantic', 'hybrid', 'keyword'] as const) {
+  test(`${mode} AND keeps the only common parent at each cutoff boundary`, async () => {
+    const row = (id: number, score: number): HybridSearchResult => ({
+      ...hit(id, score), source: mode === 'keyword' ? 'keyword' : 'semantic',
+      keywordScore: mode === 'keyword' ? score : null,
+    });
+    for (const rank of [50, 51, 100, 101, 151]) {
+      const fillers = Array.from({ length: rank - 1 }, (_, i) => row(i + 2, .9));
+      const api = limitedSearch({ a: [...fillers, row(1, .5)], b: [row(1, .8)] });
+      for (const finalTopK of [5, 20, 100, 151]) {
+        const { results } = await api.searchQueries(['a', 'b'], { mode, finalTopK, operator: 'and' });
+        assert.deepEqual(results.map(r => r.itemId), [1], `rank ${rank}, limit ${finalTopK}`);
+      }
+    }
+  });
+}
+
+test('AND ranks a hidden winner against a full page and all exhaustive formulas', async () => {
+  const winners = [hit(1, .5), hit(1, .4)];
+  const visible = Array.from({ length: 20 }, (_, i) => hit(2 + i, .89 - i / 1000));
+  const fillers = Array.from({ length: 99 }, (_, i) => hit(22 + i, .75));
+  const api = limitedSearch({ a: [...visible, ...fillers, ...winners],
+    b: [hit(1, .8), ...visible.map(row => hit(row.itemId, .31)), ...fillers.map(row => hit(row.itemId, .25))] });
+  const score = {
+    min: (a: number, b: number) => Math.min(a, b),
+    average: (a: number, b: number) => (a + b) / 2,
+    product: (a: number, b: number) => Math.sqrt(a * b),
+  };
+  for (const formula of ['min', 'average', 'product'] as const) {
+    const reference = [[1, score[formula](.5, .8)], ...visible.map(row =>
+      [row.itemId, score[formula](row.semanticScore!, .31)])]
+      .sort((a, b) => b[1] - a[1] || a[0] - b[0]).slice(0, 20).map(row => row[0]);
+    for (const inputs of [['a', 'b'], ['b', 'a']]) {
+      const { results } = await api.searchQueries(inputs, { operator: 'and', andFormula: formula });
+      assert.deepEqual(results.map(row => row.itemId), reference);
+    }
+  }
+  assert.deepEqual((await api.searchQueries(['a', 'b'], { minSimilarity: .92 })).results, []);
+  assert.equal((await api.searchQueries(['a', 'b'], { operator: 'or' })).results[0].itemId, 2);
 });

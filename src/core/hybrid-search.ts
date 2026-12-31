@@ -79,7 +79,11 @@ export interface HybridSearchResult {
 
 type SemanticHit = Pick<HybridSearchResult,
   'itemId' | 'textSource' | 'chunkIndex' | 'chunkText' | 'pageNumber' | 'paragraphIndex' | 'noteKey' | 'attachmentKey'
-> & { score: number };
+> & { score: number; itemPk: number };
+
+/** A combined search selects rows before fetching excerpts or metadata. */
+export type SearchDetails = (rows: HybridSearchResult[]) => Promise<void>;
+type DeferSearchDetails = (load: SearchDetails) => void;
 
 export interface HybridSearchOptions {
   // How many results to fetch from each source before fusion
@@ -244,7 +248,9 @@ export class HybridSearchEngine {
   /**
    * Perform hybrid search combining semantic and keyword results
    */
-  async search(query: string, options: HybridSearchOptions = {}, vectors?: QueryVectorProvider): Promise<HybridSearchResult[]> {
+  async search(
+    query: string, options: HybridSearchOptions = {}, vectors?: QueryVectorProvider, deferDetails?: DeferSearchDetails,
+  ): Promise<HybridSearchResult[]> {
     const opts = { ...DEFAULT_OPTIONS, ...options };
     opts.semanticTopK = Math.max(opts.semanticTopK, opts.finalTopK);
     opts.keywordTopK = Math.max(opts.keywordTopK, opts.finalTopK);
@@ -258,9 +264,9 @@ export class HybridSearchEngine {
 
     // Handle mode overrides
     if (opts.mode === 'semantic') {
-      return this.semanticOnlySearch(query, opts, vectors);
+      return this.semanticOnlySearch(query, opts, vectors, deferDetails);
     } else if (opts.mode === 'keyword') {
-      return this.keywordOnlySearch(query, opts);
+      return this.keywordOnlySearch(query, opts, deferDetails);
     }
 
     // Embed the query once. The semantic leg needs it, and so does the keyword
@@ -270,7 +276,7 @@ export class HybridSearchEngine {
 
     // Run both searches in parallel
     const [semanticResults, keywordResults] = await Promise.all([
-      this.semanticSearchQuery(query, opts, queryEmbedding),
+      this.semanticSearchQuery(query, opts, queryEmbedding, undefined, !deferDetails),
       this.keywordSearchQuery(query, opts),
     ]);
 
@@ -301,34 +307,28 @@ export class HybridSearchEngine {
     // scores) stands.
     const top = fusedResults.slice(0, opts.finalTopK);
 
-    // Give the keyword-only hits the similarity and the chunk they arrived
-    // without, so they have a score to show and something citable (issue #44).
-    // Only the rows actually being returned need it, now that nothing
-    // downstream filters on the result.
-    const backfilled = await this.backfillKeywordHits(top, query, queryEmbedding, opts);
-
-    // A keyword-only hit that came from an annotation shows the annotation
-    // whenever it holds more of the query than the chosen passage does. Comments
-    // are not indexed, so for a phrase that exists only in one, no passage holds
-    // it and the back-fill could only offer an unrelated one (issue #65). Rows
-    // the semantic leg found keep their chunk, for the reason given in
-    // `backfillKeywordHits`.
-    const annotations = new Map<number, AnnotationChoice>();
-    for (const r of keywordResults) {
-      if (r.annotation) annotations.set(r.itemId, r.annotation);
-    }
-    for (const result of top) {
-      if (result.source !== 'keyword') continue;
-      const choice = annotations.get(result.itemId);
-      if (choice && annotationWins(choice, backfilled.get(result.itemId)?.termHits)) {
-        showAnnotation(result, choice.evidence);
+    const load: SearchDetails = async rows => {
+      const backfilled = await this.backfillKeywordHits(rows, query, queryEmbedding, opts);
+      const annotations = new Map<number, AnnotationChoice>();
+      for (const r of keywordResults) {
+        if (r.annotation) annotations.set(r.itemId, r.annotation);
       }
-    }
+      for (const result of rows) {
+        if (result.source !== 'keyword') continue;
+        const choice = annotations.get(result.itemId);
+        if (choice && annotationWins(choice, backfilled.get(result.itemId)?.termHits)) {
+          showAnnotation(result, choice.evidence);
+        }
+      }
 
-    await Promise.all([
-      this.populateItemMetadata(top),
-      this.populateBackfilledChunkText(top, backfilled, modelId),
-    ]);
+      await Promise.all([
+        this.populateItemMetadata(rows),
+        this.populatePassageText(rows, backfilled, modelId),
+        deferDetails ? this.populateScoredPassageText(rows, semanticResults, modelId) : undefined,
+      ]);
+    };
+    if (deferDetails) deferDetails(load);
+    else await load(top);
 
     return top;
   }
@@ -388,9 +388,9 @@ export class HybridSearchEngine {
    *
    * Fetch the selected passages in batches after applying the result limit.
    */
-  private async populateBackfilledChunkText(
+  private async populatePassageText(
     results: HybridSearchResult[],
-    matches: Map<number, ChunkMatch>,
+    matches: ReadonlyMap<number, { itemPk?: number; chunkIndex?: number }>,
     modelId: string,
   ): Promise<void> {
     if (matches.size === 0) return;
@@ -399,7 +399,7 @@ export class HybridSearchEngine {
     for (const result of results) {
       if (result.chunkText) continue;
       const match = matches.get(result.itemId);
-      if (!match || match.itemPk === undefined) continue;
+      if (match?.itemPk === undefined || match.chunkIndex === undefined) continue;
       pending.push({ result, itemPk: match.itemPk, chunkIndex: match.chunkIndex });
     }
     if (pending.length === 0) return;
@@ -413,6 +413,16 @@ export class HybridSearchEngine {
     }
   }
 
+  private async populateScoredPassageText(
+    rows: HybridSearchResult[], hits: SemanticHit[], modelId: string,
+  ): Promise<void> {
+    if (!rows.length) return;
+    const selected = rows.filter(row => row.source !== 'keyword');
+    const ids = new Set(selected.map(row => row.itemId));
+    const matches = new Map(hits.filter(hit => ids.has(hit.itemId)).map(hit => [hit.itemId, hit]));
+    await this.populatePassageText(selected, matches, modelId);
+  }
+
   /**
    * Semantic-only search (converts to HybridSearchResult format)
    */
@@ -420,8 +430,10 @@ export class HybridSearchEngine {
     query: string,
     opts: SearchSettings,
     vectors?: QueryVectorProvider,
+    deferDetails?: DeferSearchDetails,
   ): Promise<HybridSearchResult[]> {
-    const results = await this.semanticSearchQuery(query, opts, undefined, vectors);
+    const modelId = getActiveModelId();
+    const results = await this.semanticSearchQuery(query, opts, undefined, vectors, !deferDetails);
 
     const hybridResults: HybridSearchResult[] = results.map((r, index) => ({
       itemId: r.itemId,
@@ -444,8 +456,12 @@ export class HybridSearchEngine {
       attachmentKey: r.attachmentKey,
     }));
 
-    await this.populateItemMetadata(hybridResults.slice(0, opts.finalTopK));
-    return hybridResults.slice(0, opts.finalTopK);
+    const top = hybridResults.slice(0, opts.finalTopK);
+    if (deferDetails) deferDetails(async rows => {
+      await Promise.all([this.populateItemMetadata(rows), this.populateScoredPassageText(rows, results, modelId)]);
+    });
+    else await this.populateItemMetadata(top);
+    return top;
   }
 
   /**
@@ -453,7 +469,8 @@ export class HybridSearchEngine {
    */
   private async keywordOnlySearch(
     query: string,
-    opts: SearchSettings
+    opts: SearchSettings,
+    deferDetails?: DeferSearchDetails,
   ): Promise<HybridSearchResult[]> {
     const results = await this.keywordSearchQuery(query, opts);
 
@@ -477,8 +494,10 @@ export class HybridSearchEngine {
       if (r.annotation) showAnnotation(hybridResults[index], r.annotation.evidence);
     });
 
-    await this.populateItemMetadata(hybridResults.slice(0, opts.finalTopK));
-    return hybridResults.slice(0, opts.finalTopK);
+    const top = hybridResults.slice(0, opts.finalTopK);
+    if (deferDetails) deferDetails(rows => this.populateItemMetadata(rows));
+    else await this.populateItemMetadata(top);
+    return top;
   }
 
   /**
@@ -489,6 +508,7 @@ export class HybridSearchEngine {
     opts: SearchSettings,
     queryEmbedding?: Float32Array,
     vectors?: QueryVectorProvider,
+    includeDetails = true,
   ): Promise<SemanticHit[]> {
     if (!this.semanticSearch.isReady()) await this.semanticSearch.init();
     const results = await this.semanticSearch.search(query, {
@@ -498,12 +518,13 @@ export class HybridSearchEngine {
       returnAllChunks: opts.returnAllChunks,
       candidateFilter: await eligibleCandidates(opts),
       queryEmbedding,
-    }, vectors);
+    }, vectors, includeDetails);
 
     return results
       .filter((r): r is SearchResult & { itemId: number } => r.itemId !== undefined && r.itemId > 0)
       .map(r => ({
         itemId: r.itemId,
+        itemPk: r.itemPk,
         score: r.similarity,
         textSource: r.textSource,
         chunkIndex: r.chunkIndex ?? r.matchedChunkIndex,
@@ -529,7 +550,8 @@ export class HybridSearchEngine {
   ): Promise<KeywordHit[]> {
     const itemIds = new Set<number>();
     const annotationCandidates: AnnotationCandidate[] = [];
-    const resolution = { excludeBooks: excludeBooks(), limit: MAX_KEYWORD_CANDIDATES };
+    const resolution = { excludeBooks: excludeBooks(),
+      limit: opts.keywordTopK === Infinity ? Infinity : MAX_KEYWORD_CANDIDATES };
     // Bound broad matches per library so a large personal library cannot
     // displace every group hit before they are scored together.
     for await (const ids of keywordMatches(this.semanticSearch, query, opts)) {
@@ -864,14 +886,16 @@ export class HybridSearchEngine {
   /**
    * Smart search that auto-adjusts weights based on query analysis
    */
-  async smartSearch(query: string, options: HybridSearchOptions = {}, vectors?: QueryVectorProvider): Promise<HybridSearchResult[]> {
+  async smartSearch(
+    query: string, options: HybridSearchOptions = {}, vectors?: QueryVectorProvider, deferDetails?: DeferSearchDetails,
+  ): Promise<HybridSearchResult[]> {
     const analysis = this.analyzeQuery(query);
     this.logger.info(`Query analysis: weight=${analysis.semanticWeight.toFixed(2)}, ${analysis.reasoning}`);
 
     return this.search(query, {
       ...options,
       semanticWeight: options.semanticWeight ?? analysis.semanticWeight,
-    }, vectors);
+    }, vectors, deferDetails);
   }
 
 }
