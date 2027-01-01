@@ -20,7 +20,7 @@ export interface CachedEmbedding {
   itemPk: number;
   libraryKey: string;
   itemKey: string;
-  /** @deprecated Compatibility field: current local Zotero ID, or -1 for orphans. */
+  /** @deprecated Current local Zotero ID, or -1 when unresolved. */
   itemId?: number;
   chunkIndex: number;
   title: string;

@@ -1,18 +1,4 @@
-/**
- * Pure decisions behind the index-integrity fixes of 1.23.0.
- *
- * - #53: an item with failed chunks must never be recorded as indexed, or every
- *   later run skips it on an unchanged hash and the missing passages are never
- *   retried. planBatchWrites() decides what a batch with failures may write.
- * - The "Verify and Repair Index" pass re-extracts every indexed item the way
- *   it was indexed and rewrites only items whose stored chunks no longer match:
- *   changed text (#68, any extractor change), missing chunks (#53), note chunks
- *   without a note_key (#52). repairReasons() is that comparison.
- * - The repair is offered once per model after updating; the offer state lives
- *   in two JSON prefs read through parseVersionMap().
- *
- * No Zotero access here: everything is unit-tested in Node.
- */
+/** Decide which passages and coverage markers to write or repair, independently of Zotero. */
 
 /** Bump to offer the repair again to every user, for every model. */
 export const REPAIR_VERSION = 1;
@@ -35,22 +21,16 @@ export function itemIdFromChunkId(chunkId: string): number {
 export interface BatchWritePlan {
   /** Chunks to write. */
   writeChunkIds: Set<string>;
-  /** Items written without an item_models row: first-time items with a failed chunk. */
+  /** Store successful passages without updating coverage. */
   skipItemModelsFor: Set<number>;
-  /** Already-indexed items with a failed chunk: nothing written, old chunks and row kept. */
+  /** Skip all writes for these items to preserve previous work. */
   keptOldItemIds: Set<number>;
 }
 
 /**
- * What a batch may write once embedding is done (#53).
- *
- * - No failure: every embedded chunk, plus the item_models row.
- * - Failure on an item indexed for the first time under the model: its good
- *   chunks are written so they are searchable meanwhile, but no item_models
- *   row, so the item still counts as not indexed and the next run retries it.
- * - Failure on an item that already has a row for the model: nothing at all.
- *   Its old chunks and row stay, so coverage never gets worse than before the
- *   run, and the old hash makes the next repair or edit retry it.
+ * On an embedding failure (#53), keep the old passages for items in
+ * alreadyIndexedIds. For other items, write successful passages without
+ * advancing coverage so the missing passages can be retried.
  */
 export function planBatchWrites(input: {
   items: Array<{ itemId: number; chunkIds: string[] }>;
@@ -75,21 +55,18 @@ export function planBatchWrites(input: {
 
 /** What the store holds for one item under one model. */
 export interface StoredItemProfile {
-  /** The active model has searchable chunks but no completed coverage. */
+  /** The requested model has passages without an item_models row. */
   partial?: boolean;
   pdfKey?: string;
   contentHash: string | null;
   chunkCount: number;
   /** Chunk count per text_source. */
   sourceCounts: Record<string, number>;
-  /** Note chunks written before schema v10, which cannot open their note. */
+  /** Note passages with a NULL note_key. */
   nullNoteKeyCount: number;
 }
 
-/**
- * The mode the item was indexed in, read from its own chunks. The library-wide
- * indexingMode metadata is the last bulk run's mode, not each item's.
- */
+/** Infer the mode from passages. The indexingMode setting describes the last bulk run. */
 export function inferIndexedMode(p: StoredItemProfile): 'full' | 'abstract' {
   for (const [source, count] of Object.entries(p.sourceCounts)) {
     if (count > 0 && DOCUMENT_TEXT_SOURCES.has(source)) return 'full';

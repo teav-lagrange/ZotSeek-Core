@@ -1,5 +1,4 @@
-/** Only the dedicated Core file can be used as the live index. The old
- * filename is a source for a single, non-destructive v10 import. */
+/** A compatible v10 snapshot can seed a missing Core file. Only the copy is upgraded. */
 declare const Zotero: any;
 declare const Components: any;
 declare const IOUtils: any;
@@ -9,6 +8,8 @@ export const DB_FILE = 'zotseek-core.sqlite';
 export const SCHEMA_VERSION = 33;
 export const SCHEMA_OWNER = 'zotseek-core';
 
+// Minimum columns shared by v10 and v33. Check chunks.attachment_key separately.
+// The full creation DDL, including constraints and indexes, is in docs/schema/v33.sql.
 const tables = {
   metadata: 'key value',
   items: 'item_pk library_key item_key title abstract model_id indexed_at content_hash was_truncated pages_indexed pages_total',
@@ -25,8 +26,8 @@ function incompatible(source: boolean) {
     : 'Incompatible zotseek-core.sqlite. Expected a ZotSeek-Core v33 index. Back up the file before rebuilding.');
 }
 
-/** Validate metadata and table layout before creating indexes or changing data.
- * A v11 file must fail even if its version has been relabelled as v10. */
+/** Check compatibility before use. Both layouts require a nullable note_key.
+ * Reject a source with attachment_key even if it is labelled v10. */
 export async function inspectIndex(schema: Schema, allowEmpty = false): Promise<'empty' | 'valid'> {
   const db = Zotero.DB;
   const source = schema === 'zs_source' || schema === 'zs_copy';

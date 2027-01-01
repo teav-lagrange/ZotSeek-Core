@@ -145,9 +145,9 @@ disable callback timed out.
 `src/core/index-cleanup-observer.ts` captures the identity of a deleted or
 trashed item before the host can forget it. The engine drains deferred
 deletions before replaying automatic changes, including when a writer fails.
-A trash notification deletes passages only if the stable identity is still
-in Zotero's deleted items table inside the cleanup transaction. Permanent
-deletions use the captured identity without that check.
+For a trash notification, Core reloads the item through the Zotero API
+inside the cleanup transaction and deletes passages only if the item is
+still in the trash. Permanent deletions use the captured identity directly.
 Leaving a group invalidates local IDs and preserves its embeddings. An
 explicit orphan purge removes chunks, model coverage and item rows in one
 transaction for the reserved `orphan` library key.
@@ -1046,35 +1046,29 @@ For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If a
 
 ## Database Schema
 
-ZotSeek stores embeddings in a separate SQLite database (`zotseek-core.sqlite`) attached to Zotero's main connection. The schema is normalized into three tables:
+Core attaches `zotseek-core.sqlite` to Zotero’s connection. A fresh v33
+index has five tables. `items` holds shared identities, `chunks` stores
+passages and vectors, and `item_models` records coverage by model.
+`metadata` holds index settings and ownership markers. `orphan_items`
+can retain diagnostics for unresolved identities from an imported v10
+index. Core adds no rows to this table when indexing into a v33 database.
 
-- **`items`** — one row per indexed paper, keyed by an internal autoincrement `item_pk`, with its stable identity (`library_key`, `item_key`) and metadata (title, abstract).
-- **`chunks`** — one row per embedding chunk per model, referencing `item_pk`, with the chunk text, source label, base64-encoded Float32 embedding, location metadata (page, paragraph, char offsets, bbox) and optional source keys (`note_key` or `attachment_key`).
-- **`item_models`** — one row per (item, model), holding that pairing's indexing status: timestamp, content hash, and truncation/coverage fields (`was_truncated`, `pages_indexed`, `pages_total`).
-
-See [Per-Model Embeddings](#per-model-embeddings) for the status fields used by each model.
+See the [SQLite reference](DATABASE.md) for the annotated SQL, table and
+column catalogs, ER diagram and Merise logical data model.
 
 ### Stable Identity
 
-ZotSeek identifies indexed items using a stable `(library_key, item_key)` pair, decoupled from Zotero's mutable local IDs:
-
-- `library_key`: `'user'` for the user library, or `'group:<groupID>'` where `<groupID>` is the server-assigned Zotero group ID.
-- `item_key`: Zotero's 8-character `Item.key`, generated once at item creation and propagated by sync.
-
-Both identifiers are stable across all machines syncing the same library, and survive Zotero reinstalls, profile rebuilds, and database moves. The `items` table uses an internal autoincrement `item_pk` as the primary key referenced by `chunks`. Local `Zotero.Item.id` values are resolved at runtime via `identity-resolver.ts` and never stored.
-
+Core identifies an item by its Zotero key and library scope (`user` or
+`group:<groupID>`). The group ID comes from the server. The
+[identity resolver](../src/core/identity-resolver.ts) maps these stable
+keys to local Zotero IDs at runtime. Within the index, `item_pk` links
+the item to its passages and coverage.
 
 ### Per-Model Embeddings
 
-The v33 index holds embeddings from multiple models simultaneously.
-
-**`chunks` table** — primary key `(item_pk, chunk_index, model_id)`. A given paragraph can have one row per model, each with its own embedding vector. The search engine filters by the active `model_id` before computing cosine similarity, so results are always within a single model's embedding space.
-
-**`item_models` table** — records per-(item, model) indexing status:
-- `item_pk` (FK to `items`), `model_id` (composite PK together)
-- `indexed_at`, `content_hash`, `was_truncated`, `pages_indexed`, `pages_total`
-
-A paper may be fully indexed under one model and truncated under another. Read its status for the active model.
+A paragraph can span several passages. Search selects the active model’s
+vectors before comparing them. Read coverage for that same model since
+a paper can be complete under one model and truncated under another.
 
 ### Note Identity
 
@@ -1109,8 +1103,8 @@ The dialog, REST and MCP resolve the attachment in the paper’s library and che
 the parent before offering a reader target. A missing or stale key leaves the
 paper as the target. An annotation uses its own attachment and annotation keys.
 
-Migration appends any missing `note_key` and `attachment_key` columns and records
-the version in one transaction. Existing rows keep null for unknown sources.
+A compatible v10 index already has `note_key`. During import, Core adds
+`attachment_key` to the copy. Existing passages start with a null PDF key.
 **Verify and Repair Index** can recover PDF keys by reading local pages again
 for the active model.
 

@@ -66,8 +66,8 @@ export interface HybridSearchResult {
   chunkText?: string;
 
   // Location information from matched chunk
-  pageNumber?: number;        // 1-based page number
-  paragraphIndex?: number;    // 0-based paragraph index within page
+  pageNumber?: number;        // One-based, possibly estimated without a PDF key
+  paragraphIndex?: number;    // Zero-based within the page or fallback text
   noteKey?: string;           // Key of the child note the matched chunk came from
   annotationKey?: string;     // Key of the annotation a keyword hit came from (textSource 'annotation')
   attachmentKey?: string;     // Source of a PDF passage or annotation
