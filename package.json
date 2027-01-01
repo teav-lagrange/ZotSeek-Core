@@ -1,6 +1,6 @@
 {
   "name": "zotseek",
-  "version": "2.1.0-alpha-8.1",
+  "version": "2.1.0-alpha-8.2",
   "description": "Search your Zotero library by meaning and discover related papers. Connect AI agents through the built-in REST API and MCP server.",
   "author": "Lagrange (by TEAV Inc.), José Fernandes (original author of ZotSeek)",
   "license": "MIT",
