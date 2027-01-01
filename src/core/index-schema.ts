@@ -92,7 +92,7 @@ export async function importIfNeeded(destination: string, requireRunning: () => 
     let empty = false;
     await usingFile(legacy, 'zs_source', async () => {
       empty = await inspectIndex('zs_source', true) === 'empty';
-      if (!empty) await db.queryAsync(`VACUUM zs_source INTO '${temp.replace(/'/g, "''")}'`);
+      if (!empty) await db.queryAsync('VACUUM zs_source INTO ?', [temp]);
     });
     if (empty) return;
     await usingFile(temp, 'zs_copy', async () => {

@@ -555,6 +555,15 @@ export class VectorStoreSQLite {
     };
   }
 
+  /** Call with the index attachment held. */
+  private async findItemPk(libraryKey: string, itemKey: string): Promise<number | undefined> {
+    const pk = Number(await Zotero.DB.valueQueryAsync(
+      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
+      [libraryKey, itemKey]
+    ));
+    return Number.isSafeInteger(pk) && pk > 0 ? pk : undefined;
+  }
+
   /** Refresh the snapshot shared by all models and return its local item_pk. */
   private async getOrCreateItemPk(meta: {
     libraryKey: string;
@@ -568,13 +577,8 @@ export class VectorStoreSQLite {
     pagesIndexed?: number;
     pagesTotal?: number;
   }): Promise<number> {
-    // Try to find existing
-    const existing = await Zotero.DB.valueQueryAsync(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [meta.libraryKey, meta.itemKey]
-    );
-
-    if (existing && Number(existing) > 0) {
+    const existing = await this.findItemPk(meta.libraryKey, meta.itemKey);
+    if (existing !== undefined) {
       // Update metadata in case it changed (re-index path)
       await Zotero.DB.queryAsync(`
         UPDATE ${DB_NAME}.items
@@ -587,9 +591,9 @@ export class VectorStoreSQLite {
         meta.wasTruncated ? 1 : 0,
         meta.pagesIndexed ?? 0,
         meta.pagesTotal ?? 0,
-        Number(existing)
+        existing
       ]);
-      return Number(existing);
+      return existing;
     }
 
     // Insert new
@@ -603,17 +607,9 @@ export class VectorStoreSQLite {
       meta.modelId, meta.indexedAt, meta.contentHash,
       meta.wasTruncated ? 1 : 0, meta.pagesIndexed ?? 0, meta.pagesTotal ?? 0
     ]);
-    return this.insertedItemPk(meta.libraryKey, meta.itemKey);
-  }
-
-  /** Zotero's own FTS writes can change the connection's last insert ID
-   * between two awaits. Resolve the row by its unique, stable identity. */
-  private async insertedItemPk(libraryKey: string, itemKey: string): Promise<number> {
-    const pk = Number(await Zotero.DB.valueQueryAsync(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [libraryKey, itemKey]
-    ));
-    if (!Number.isSafeInteger(pk) || pk < 1) throw new Error('Inserted index item could not be resolved');
+    // Zotero's FTS writes can change the connection's last insert ID between awaits.
+    const pk = await this.findItemPk(meta.libraryKey, meta.itemKey);
+    if (pk === undefined) throw new Error('Inserted index item could not be resolved');
     return pk;
   }
 
@@ -869,17 +865,16 @@ export class VectorStoreSQLite {
   async deleteItem(libraryKey: string, itemKey: string, condition?: 'if-trashed'): Promise<boolean> {
     await this.ensureInit();
 
-    const pk = await this.readValue(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [libraryKey, itemKey]
-    );
-    if (!pk || Number(pk) <= 0) {
+    const pk = await this.access(() => this.findItemPk(libraryKey, itemKey));
+    if (pk === undefined) {
       this.logger.debug(`deleteItem: no item for (${libraryKey}, ${itemKey})`);
       return false;
     }
 
     let removed = false;
     await this.invalidatingTransaction(async () => {
+      // A rebuild can reuse the key while this transaction is queued.
+      if (await this.findItemPk(libraryKey, itemKey) !== pk) return;
       // Read the persisted state inside the transaction. A cached item can
       // retain the wrong trash flag after a rollback.
       if (condition === 'if-trashed') {
@@ -893,20 +888,20 @@ export class VectorStoreSQLite {
       }
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
-        [Number(pk)]
+        [pk]
       );
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.item_models WHERE item_pk = ?`,
-        [Number(pk)]
+        [pk]
       );
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.items WHERE item_pk = ?`,
-        [Number(pk)]
+        [pk]
       );
       removed = Number(await Zotero.DB.valueQueryAsync('SELECT changes()')) === 1;
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.orphan_items WHERE item_pk = ?`,
-        [Number(pk)]
+        [pk]
       );
     });
 
@@ -918,25 +913,23 @@ export class VectorStoreSQLite {
    * Keep the shared items row. */
   async deleteChunksForItem(libraryKey: string, itemKey: string, modelId?: string): Promise<void> {
     await this.ensureInit();
-    const pk = await this.readValue(
-      `SELECT item_pk FROM ${DB_NAME}.items WHERE library_key = ? AND item_key = ?`,
-      [libraryKey, itemKey]
-    );
-    if (!pk || Number(pk) <= 0) return;
+    const pk = await this.access(() => this.findItemPk(libraryKey, itemKey));
+    if (pk === undefined) return;
     await this.invalidatingTransaction(async () => {
+      if (await this.findItemPk(libraryKey, itemKey) !== pk) return;
       if (modelId) {
         await Zotero.DB.queryAsync(
-          `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?`, [Number(pk), modelId]);
+          `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ? AND model_id = ?`, [pk, modelId]);
         await Zotero.DB.queryAsync(
-          `DELETE FROM ${DB_NAME}.item_models WHERE item_pk = ? AND model_id = ?`, [Number(pk), modelId]);
+          `DELETE FROM ${DB_NAME}.item_models WHERE item_pk = ? AND model_id = ?`, [pk, modelId]);
       } else {
         await Zotero.DB.queryAsync(
           `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
-          [Number(pk)]
+          [pk]
         );
         await Zotero.DB.queryAsync(
           `DELETE FROM ${DB_NAME}.item_models WHERE item_pk = ?`,
-          [Number(pk)]
+          [pk]
         );
       }
     });
@@ -1042,12 +1035,16 @@ export class VectorStoreSQLite {
   async countIndexedItemsWithDocumentText(modelId: string): Promise<number> {
     await this.ensureInit();
     const n = await this.readValue(
-      `SELECT COUNT(DISTINCT c.item_pk) FROM ${DB_NAME}.chunks c
-         JOIN ${DB_NAME}.item_models im ON im.item_pk = c.item_pk AND im.model_id = c.model_id
-         JOIN ${DB_NAME}.items i ON i.item_pk = c.item_pk
-        WHERE c.model_id = ? AND i.library_key != 'orphan'
-          AND c.text_source IN ('content', 'methods', 'findings', 'fulltext')`,
-      [modelId]
+      `SELECT COUNT(DISTINCT im.item_pk)
+       FROM ${DB_NAME}.item_models im
+       JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
+       WHERE im.model_id = ? AND i.library_key != 'orphan'
+         AND EXISTS (
+           SELECT 1 FROM ${DB_NAME}.chunks c
+           WHERE c.item_pk = im.item_pk AND c.model_id = im.model_id
+             AND c.text_source IN (${DOCUMENT_PARAMS})
+         )`,
+      [modelId, ...DOCUMENT_SOURCES]
     );
     return Number(n) || 0;
   }
@@ -1505,6 +1502,9 @@ export class VectorStoreSQLite {
     await this.ensureInit();
     const rows = new Map<string, IndexedInput>();
     if (!identities.length) return rows;
+    // Duplicate VALUES rows would repeat every matching summary and note.
+    const wanted = new Map(identities.map(id => [`${id.libraryKey}|${id.itemKey}`, id]));
+    const unique = Array.from(wanted.values());
     await this.readRows(
       `SELECT i.library_key, i.item_key, i.title, i.abstract, im.was_truncated,
               c.text_source, c.chunk_text, c.note_key, im.content_hash,
@@ -1512,7 +1512,7 @@ export class VectorStoreSQLite {
                FROM ${DB_NAME}.chunks body WHERE body.item_pk = i.item_pk
                  AND body.model_id = ? AND body.text_source IN (${DOCUMENT_PARAMS})),
               i.model_id, i.was_truncated, i.content_hash
-       FROM (VALUES ${identities.map(() => '(?, ?)').join(',')}) AS wanted
+       FROM (VALUES ${unique.map(() => '(?, ?)').join(',')}) AS wanted
        JOIN ${DB_NAME}.items i ON i.library_key = wanted.column1 AND i.item_key = wanted.column2
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
        LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk AND c.model_id = ?
@@ -1521,7 +1521,7 @@ export class VectorStoreSQLite {
          SELECT 1 FROM ${DB_NAME}.chunks existing WHERE existing.item_pk = i.item_pk AND existing.model_id = ?
        )
        ORDER BY i.item_pk, c.chunk_index`,
-      [modelId, ...DOCUMENT_SOURCES, ...identities.flatMap(id => [id.libraryKey, id.itemKey]),
+      [modelId, ...DOCUMENT_SOURCES, ...unique.flatMap(id => [id.libraryKey, id.itemKey]),
         modelId, modelId, modelId], col => {
         const key = `${col(0)}|${col(1)}`;
         let row = rows.get(key);
@@ -1883,11 +1883,7 @@ export class VectorStoreSQLite {
     this.logger.debug('SQLite store closed');
   }
 
-  /**
-   * Compact the database to reclaim unused space.
-   * Uses VACUUM INTO to create a compacted copy, then replaces the original.
-   * This is necessary because SQLite VACUUM doesn't work on ATTACHed databases.
-   */
+  /** Compact the index into a separate file before replacing the original. */
   async compactDatabase(): Promise<{ beforeBytes: number; afterBytes: number }> {
     await this.ensureInit();
     return this.keepAttached(() => changeAttachment(this.generation, async () => {
@@ -1908,10 +1904,7 @@ export class VectorStoreSQLite {
     this.logger.info(`Compacting database (current size: ${beforeBytes} bytes)...`);
 
     try {
-      // VACUUM INTO creates a fresh, compacted copy
-      // Note: VACUUM INTO does not support parameter binding in SQLite's grammar
-      const safePath = tempPath.replace(/'/g, "''");
-      await Zotero.DB.queryAsync(`VACUUM ${DB_NAME} INTO '${safePath}'`);
+      await Zotero.DB.queryAsync(`VACUUM ${DB_NAME} INTO ?`, [tempPath]);
       this.requireRunning();
 
       // Detach current database

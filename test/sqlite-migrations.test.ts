@@ -10,7 +10,7 @@ import { removeOwnedIndex } from '../src/core/index-schema';
 import { checkCurrentSchema } from '../src/dev/suites/task-37b-schema-v9';
 
 function fixture(t: TestContext, after?: Parameters<typeof makeDB>[1]) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'zotseek-migration-')));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "zotseek-l'été-")));
   const core = join(dir, 'zotseek-core.sqlite');
   const source = join(dir, 'zotseek.sqlite');
   const db = new sqlite.DatabaseSync(':memory:');
@@ -24,9 +24,12 @@ function fixture(t: TestContext, after?: Parameters<typeof makeDB>[1]) {
   globals.IOUtils = {
     exists: existsSync, stat: statSync,
     remove(file: string) { removed.push(file); rmSync(file, { force: true }); },
-    move(from: string, to: string, opts: { noOverwrite: boolean }) {
-      assert.equal(opts.noOverwrite, true);
-      assert.equal(existsSync(to), false);
+    move(from: string, to: string, opts?: { noOverwrite: boolean }) {
+      assert.equal(to, core);
+      if (!from.endsWith('.compact')) {
+        assert.equal(opts?.noOverwrite, true);
+        assert.equal(existsSync(to), false);
+      }
       renameSync(from, to);
     },
   };
@@ -101,6 +104,21 @@ test('one v10 snapshot becomes v33 without modifying or reopening the source', a
   await (await open()).close();
   await removeOwnedIndex();
   assert.equal(readFileSync(source, 'utf8'), 'unrelated');
+});
+
+test('import and compaction bind paths containing an apostrophe and accented letters', async t => {
+  const copies: string[] = [];
+  const { open, source } = fixture(t, sql => {
+    if (sql.startsWith('VACUUM')) copies.push(sql);
+  });
+  legacy(source, 10);
+  const bytes = readFileSync(source);
+  const store = await open();
+  await store.compactDatabase();
+  assert.equal(await store.getCount(), 2);
+  await store.close();
+  assert.deepEqual(copies, ['VACUUM zs_source INTO ?', 'VACUUM zotseek INTO ?']);
+  assert.deepEqual(readFileSync(source), bytes);
 });
 
 for (const version of Array.from({length: 35}, (_, i) => i).filter(n => n !== 10)) {
