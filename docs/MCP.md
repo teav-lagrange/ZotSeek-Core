@@ -58,11 +58,11 @@ Methods include `initialize`, `ping`, `tools/list`, `tools/call`.
 Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. Read source to see which engines found the item. A keyword hit can receive a semanticScore later.
 
 - `query` · string · required · Natural-language search query
-- `max_results` · integer · optional · 1–100 · default `10`
+- `max_results` · integer · optional · 1–100 · default `10` · Maximum number of results to return, counted as papers or passages according to granularity.
 - `mode` · string · optional · `hybrid`, `semantic`, `keyword` · default `hybrid` · hybrid combines semantic and keyword ranks using ZotSeek preferences. semantic uses embeddings only. keyword uses Zotero keyword search only.
 - `min_similarity` · number · optional · 0–1 · Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. Keyword hits can still appear below this threshold.
 - `granularity` · string · optional · `papers`, `passages` · default `papers` · papers ranks items. passages can return multiple passages per item up to the requested limit.
-- `library_key` · string · optional · 'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. By default semantic search uses the active model. Keyword search covers My Library and accessible groups with index data under any model.
+- `library_key` · string · optional · Use `user` for the personal library or `group:<groupID>` to limit the search to one group library. By default semantic search uses the active model. Keyword search covers My Library and accessible groups with index data under any model.
 
 ```json
 {
@@ -127,8 +127,8 @@ Decoded tool result
 Find papers similar to a known library item, using its stored embeddings. Returns one row per paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.
 
 - `item_key` · string · required · 8-character Zotero item key of the source paper (must be indexed)
-- `library_key` · string · optional · default `user` · Source library ('user' or 'group:<groupID>'). Results can come from other libraries.
-- `max_results` · integer · optional · 1–100 · default `10`
+- `library_key` · string · optional · default `user` · Source library (`user` or `group:<groupID>`). Results can come from other libraries.
+- `max_results` · integer · optional · 1–100 · default `10` · Maximum number of similar papers to return, excluding the source paper.
 
 ```json
 {
