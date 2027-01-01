@@ -1,4 +1,4 @@
-# ZotSeek-Core
+# ZotSeek-Core (DO NOT USE, for dev only)
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
