@@ -8,7 +8,7 @@ Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.
 | --- | --- |
 | Plugin lifecycle | [bootstrap.js](../bootstrap.js) loads [src/index.ts](../src/index.ts). |
 | Search and indexing | [src/core/](../src/core/) owns the [shared search and indexing services](SEARCH_ARCHITECTURE.md#shared-search-and-indexing). See [current query weights](SEARCH_ARCHITECTURE.md#query-analysis). [src/worker/](../src/worker/) runs local model inference. |
-| SQLite index | [Schema, diagrams and data dictionary](DATABASE.md) for the [vector store](../src/core/vector-store-sqlite.ts). |
+| SQLite index | [Annotated v33 SQL](schema/v33.sql) · [Schema, diagrams and data dictionary](DATABASE.md) · [Vector store](../src/core/vector-store-sqlite.ts) |
 | Interface | [src/ui/](../src/ui/) handles menus, dialogs and preferences. [content/](../content/) contains the window layouts. |
 | Languages | [English](../locale/en-US/), [French](../locale/fr-FR/) and [Simplified Chinese](../locale/zh-CN/) each provide menu and interface messages. |
 | Local API | [src/server/](../src/server/) handles REST and MCP requests. |

@@ -10,6 +10,10 @@ Keep one search service and one indexing writer. Preserve the JavaScript fallbac
 
 Run `npm test`, `npm run typecheck`, `npm run check:versions`, `npm run build` and `npm run build:dev` after architectural changes. Use disposable profiles and synthetic data for runtime checks.
 
+## SQLite schema
+
+Use the [annotated SQL](docs/schema/v33.sql) as the source of truth for the documentation of a fresh v33 index. Core creates the index in the [SQLite store](src/core/vector-store-sqlite.ts). Follow the [SQLite review steps](CONTRIBUTING.md#sqlite-schema) when the schema or a field’s meaning changes.
+
 ## Local API changes
 
 Edit [the OpenAPI contract](api/openapi.yaml) for REST operations and MCP tool definitions. Edit [the MCP guide template](api/mcp-guide.md) for client instructions. Follow the [generation and review steps](CONTRIBUTING.md#rest-and-mcp). Keep manual edits in the source files.

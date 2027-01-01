@@ -1,6 +1,6 @@
 # SQLite diagrams
 
-[Database reference](../DATABASE.md) · [Relationships](#relationships) · [Logical data model](#logical-data-model)
+[Database reference](../DATABASE.md) · [Annotated v33 SQL](../schema/v33.sql) · [Relationships](#relationships) · [Logical data model](#logical-data-model)
 
 ## Relationships
 
