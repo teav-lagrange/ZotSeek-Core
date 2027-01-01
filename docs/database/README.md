@@ -60,17 +60,21 @@ erDiagram
 
 [Mermaid source](v33-mld.mmd) · [SVG](v33-mld.svg) · [PNG](v33-mld.png)
 
+<!-- GitHub strips <u> from block labels. Restore the key underline in its renderer. -->
 ```mermaid
 ---
 config:
   block:
     padding: 2
   theme: base
+  themeCSS: |
+    .node.primary .nodeLabel b:first-child { text-decoration: underline; }
+    .flowchart-link { stroke-width: 2px; }
   themeVariables:
     fontFamily: monospace
     fontSize: 15px
-    lineColor: "#006f66"
-    arrowheadColor: "#006f66"
+    lineColor: "#168a83"
+    arrowheadColor: "#168a83"
 ---
 block-beta
   columns 17
