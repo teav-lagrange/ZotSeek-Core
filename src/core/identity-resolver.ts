@@ -1,19 +1,9 @@
 import { nativeLog } from '../utils/logger';
-// src/core/identity-resolver.ts
+
 /**
- * Identity Resolver
- *
- * Bidirectional mapping between Zotero's local (mutable) IDs and ZotSeek's
- * stable identity (library_key + item_key).
- *
- * - library_key: 'user' for the user library, or 'group:<groupID>' where
- *   <groupID> is the server-assigned Zotero group ID. Stable across all
- *   machines syncing the same library.
- * - item_key: Zotero.Item.key (8-char string), stable for the lifetime of
- *   the item and identical on every machine that syncs.
- *
- * Local Zotero IDs (Item.id, Library.libraryID) are auto-increment integers
- * regenerated per installation. Never store them; resolve on demand.
+ * Resolve local Zotero IDs from the stable (library_key, item_key) pair
+ * stored in items. A group scope uses the server group ID. Both Zotero
+ * local IDs and the index's item_pk can change across rebuilds.
  */
 
 import { Logger } from '../utils/logger';
@@ -90,11 +80,7 @@ export function identityFromItem(item: any): StableIdentity | null {
   return { libraryKey, itemKey: item.key };
 }
 
-/**
- * Look up the current local Zotero itemID for a stable identity.
- * Returns null if the item does not exist locally (orphan, not synced yet,
- * or in a library no longer joined).
- */
+/** A missing local item can be temporary. It does not imply the reserved orphan scope. */
 export function localItemIDFromIdentity(identity: StableIdentity): number | null {
   const libraryID = localLibraryIDFromKey(identity.libraryKey);
   if (libraryID === null) return null;
@@ -122,12 +108,8 @@ export function bulkResolve(identities: StableIdentity[]): Map<string, number> {
   return result;
 }
 
-/**
- * Search across all known libraries for an item by its key alone.
- * Used by the v8 migration when the row's stored library_id is unreliable
- * (cross-machine copy). The first match wins; if you have a hint about which
- * library is more likely, pass it as `preferLibraryID`.
- */
+/** Return the first match, trying the preferred library first.
+ * An item key alone can match different items in different libraries. */
 export function findIdentityByItemKey(
   itemKey: string,
   preferLibraryID?: number

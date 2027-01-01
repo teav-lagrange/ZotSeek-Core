@@ -18,8 +18,10 @@ export interface IndexedInput {
 
 export interface BatchOptions {
   replaceItems?: boolean;
-  /** Stable item keys whose existing document slots were reserved. */
+  // Both sets use libraryKey|itemKey.
+  /** Keep existing document passages when replacing summaries and notes. */
   preserveDocumentFor?: ReadonlySet<string>;
+  /** Leave any existing item_models row unchanged. */
   skipItemModelsFor?: ReadonlySet<string>;
 }
 
@@ -34,60 +36,44 @@ export interface StoredDocument {
 }
 
 export interface PaperEmbedding {
-  // Internal surrogate PK (assigned by SQLite on insert). Optional on input,
-  // present on output. Callers should not depend on its specific value.
-  itemPk?: number;
-
-  // STABLE identity (use these for any cross-session reference)
-  libraryKey: string;       // 'user' | 'group:<groupID>'
-  itemKey: string;          // Zotero 8-char key, stable across machines
-
-  // LOCAL convenience (resolved at runtime, not stored as identity)
-  itemId?: number;          // Current Zotero.Item.id for this row in this session
-
-  chunkIndex: number;       // Position within the item. Use textSource to distinguish body and note passages.
-  /** @deprecated Use libraryKey for identity. This field is populated at read
-   *  time from libraryKey but is not stored in v8. Will be removed in v2.1. */
+  itemPk?: number;          // SQLite row ID within this index
+  libraryKey: string;       // Together with itemKey, identifies the item across rebuilds
+  itemKey: string;
+  itemId?: number;          // Local Zotero ID resolved at read time
+  chunkIndex: number;       // Zero-based position within an item and model. Gaps are possible.
+  /** @deprecated Use libraryKey. This local ID is resolved at read time. */
   libraryId?: number;
   title: string;
   abstract?: string;
-  chunkText?: string;       // Stored passage before model-specific prefixes. The worker rejects oversized document input.
+  chunkText?: string;       // Stored passage before model-specific prefixes
   textSource: TextSourceType;
   embedding: number[];      // Width depends on the embedding model
   modelId: string;
+  // Reads take these two fields from the shared items snapshot.
   indexedAt: string;
   contentHash: string;
 
-  // Passage-level location (Phase 1: passage-level evidence linking)
-  pageNumber?: number;       // 1-based page number (null for legacy/abstract-only)
-  paragraphIndex?: number;   // 0-based paragraph index within page
-  startChar?: number;        // Character offset in full extracted text
-  endChar?: number;          // End character offset
-  bbox?: string;             // JSON: [l, t, r, b] bounding box coordinates
+  pageNumber?: number;       // One-based, possibly estimated without a PDF key
+  paragraphIndex?: number;   // Zero-based within the page or fallback text
+  startChar?: number;        // Approximate UTF-16 offset in fallback text, inclusive
+  endChar?: number;          // Exclusive end in the same units
+  bbox?: string;             // JSON array [left, top, right, bottom]
 
-  // Which child note this chunk was cut from (v10). Set only on 'note' chunks;
-  // the stable 8-char Zotero key, never a local item ID, so the database stays
-  // copyable between machines.
+  // Child keys are scoped to the parent item's library.
   noteKey?: string;
-  /** Stable PDF key, only for passages read page by page. */
-  attachmentKey?: string;
+  attachmentKey?: string;    // PDF that supplied a physical page
 
-  // Per-item indexing status (v7) — same value across all chunks of an item.
-  // Stored on the items table; populated here so putBatch can write it.
-  wasTruncated?: boolean;    // True if maxChunksPerPaper limit cut off content
-  pagesIndexed?: number;     // Number of distinct PDF pages with at least one chunk
+  // Writes update the shared snapshot and, unless skipped, model coverage.
+  wasTruncated?: boolean;    // Includes document and note truncation
+  pagesIndexed?: number;     // Distinct page numbers after chunking, including estimates
   pagesTotal?: number;       // Total pages in the source PDF (0 if unknown)
 }
 
-/**
- * Per-item indexing status — used by the item-tree column to decide
- * whether to show "Indexed", "Partial", "Outdated", etc.
- */
+/** Coverage and passage count for the active model. */
 export interface ItemIndexStatus {
   libraryKey: string;
   itemKey: string;
-  // Legacy field kept for UI compatibility until item-tree-column is migrated.
-  // Will be resolved at read time.
+  // Only the local-ID lookup adds itemId.
   itemId?: number;
   indexedAt: string;
   wasTruncated: boolean;
@@ -109,7 +95,7 @@ export interface VectorStoreStats {
   lastIndexed: Date | null;
   storageUsedBytes: number;
 
-  // Passage-level location stats
-  chunksWithLocation: number;     // Chunks that have page_number set
-  locationCoveragePercent: number; // Percentage of chunks with location data
+  // Counts across models include estimated pages.
+  chunksWithLocation: number;      // Passages with a non-NULL page_number
+  locationCoveragePercent: number; // Percentage of totalChunks with a page number
 }

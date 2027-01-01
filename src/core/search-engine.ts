@@ -62,25 +62,22 @@ function checkRevision(revision: ReturnType<typeof indexRevision>): void {
 type Candidate = CachedEmbedding & { libraryId?: number };
 
 export interface SearchResult {
-  // Stable identity (always present)
-  itemPk: number;              // Internal surrogate PK; stable within DB lifetime, useful for de-dup
-  libraryKey: string;          // 'user' | 'group:<groupID>' | 'orphan' (only if explicitly requested)
-  itemKey: string;             // Zotero 8-char key, stable across machines
-
-  // Resolved local convenience (may be undefined for orphans)
-  itemId?: number;             // Current Zotero.Item.id resolved at read time
-  libraryId?: number;          // Current local library ID resolved at read time
+  itemPk: number;              // Group passages within this index
+  libraryKey: string;          // Stable identity together with itemKey
+  itemKey: string;
+  itemId?: number;             // Local Zotero ID, possibly absent or -1 when unresolved
+  libraryId?: number;          // Local ID for a scoped search
 
   title: string;
   similarity: number;          // 0-1 cosine similarity (max across chunks, or per-chunk if returnAllChunks)
-  textSource: TextSourceType;  // Section type: summary, methods, findings, content
+  textSource: TextSourceType;  // Stored passage type, including notes
   matchedChunkIndex?: number;  // Which chunk had the highest similarity
   chunkIndex?: number;         // Chunk index (when returnAllChunks=true)
   chunkText?: string;          // Text of the matched chunk (populated for top results only, for snippet display)
   authors?: string[];          // Optional: author names for display
   year?: number;               // Optional: publication year for display
-  pageNumber?: number;         // 1-based page number of matched chunk
-  paragraphIndex?: number;     // 0-based paragraph index within page
+  pageNumber?: number;         // One-based, possibly estimated without a PDF key
+  paragraphIndex?: number;     // Zero-based within the page or fallback text
   noteKey?: string;            // Key of the child note the matched chunk came from
   attachmentKey?: string;
 }
@@ -232,7 +229,7 @@ export class SearchEngine {
     let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
     checkRevision(revision);
 
-    // Filter out excluded items (by resolved local itemId; orphans are never excluded here)
+    // Local ID exclusions apply only to resolved items.
     if (excludeSet.size) {
       embeddings = embeddings.filter(
         e => e.itemId === undefined || e.itemId < 0 || !excludeSet.has(e.itemId)
@@ -346,8 +343,7 @@ export class SearchEngine {
 
     this.logger.debug(`Source paper has ${validSourceChunks.length} valid chunks`);
 
-    // Resolve source itemId (may be undefined for orphans — in which case we
-    // can't exclude self by itemId, but the identity match below covers it).
+    // The stable identity below also excludes an unresolved source.
     const sourceItemId = sourceChunks[0].itemId;
     const excludeItemIds =
       sourceItemId !== undefined && sourceItemId >= 0
@@ -359,8 +355,6 @@ export class SearchEngine {
     checkRevision(revision);
     this.logger.info(`Retrieved ${embeddings.length} embedding chunks from store`);
 
-    // Filter out the source paper by identity (covers both orphan and live cases)
-    // and any excluded itemIds.
     const excludeSet = await excludedItems(opts.libraryId, excludeItemIds);
     embeddings = embeddings.filter(e => {
       if (e.libraryKey === libraryKey && e.itemKey === itemKey) return false;
@@ -387,9 +381,7 @@ export class SearchEngine {
       return float32;
     });
 
-    // For multi-chunk source, use the maximum similarity from any source chunk
-    // to any target chunk (MaxSim on both sides). Key by itemPk so orphans
-    // (which have no itemId) participate correctly.
+    // MaxSim across both sets of passages. Group by itemPk even without a local ID.
     const itemResults = new Map<number, ItemSimilarity>();
 
     const keep = await this.shortlist(sourceFloat32Chunks, validEmbeddings,
