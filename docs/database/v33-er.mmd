@@ -1,0 +1,52 @@
+---
+config:
+  er:
+    titleTopMargin: 205
+  themeVariables:
+    fontSize: 16px
+    textColor: "#102d41"
+    lineColor: "#102d41"
+title: |-
+  ZotSeek-Core 2.1.0-alpha-8.2     ·     SQLite schema v33
+  Generated 2027-01-01 UTC     ·     Document revision 5c361995
+  ──────────────────     LEGEND     ──────────────────
+  PK  ·  Primary key          FK  ·  Foreign key
+  NOT NULL = required value          NULL = null value allowed
+  ¹ SQLite assigns an integer when NULL is inserted.
+  ² metadata.key is required in the model. SQLite allows NULL.
+  ━━━  Declared SQLite FK          ┄┄┄  Link managed by Core
+  ||  Exactly one     ○|  Zero or one     ○<  Zero or more
+  ──────────────────────────────────────────────
+---
+erDiagram
+    accTitle: Relationships and cardinalities · ZotSeek-Core 2.1.0-alpha-8.2     ·     SQLite schema v33
+    accDescr: Solid lines show declared foreign keys. Dashed lines show links managed by Core.
+    items ||--o{ chunks : "item_pk FK"
+    items ||--o{ item_models : "item_pk FK"
+    item_models |o..o{ chunks : "item_pk + model_id"
+    items |o..o| orphan_items : "item_pk"
+    metadata {
+        TEXT key PK "NULL²"
+        TEXT value "NULL"
+    }
+    items {
+        INTEGER item_pk PK "NOT NULL¹"
+        TEXT library_key "NOT NULL"
+        TEXT item_key "NOT NULL"
+    }
+    chunks {
+        INTEGER item_pk PK, FK "NOT NULL"
+        INTEGER chunk_index PK "NOT NULL"
+        TEXT model_id PK "NOT NULL"
+        TEXT note_key "NULL"
+        TEXT attachment_key "NULL"
+    }
+    item_models {
+        INTEGER item_pk PK, FK "NOT NULL"
+        TEXT model_id PK "NOT NULL"
+    }
+    orphan_items {
+        INTEGER item_pk PK "NOT NULL¹"
+        TEXT library_key "NOT NULL"
+        TEXT item_key "NOT NULL"
+    }

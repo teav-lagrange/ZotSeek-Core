@@ -8,6 +8,7 @@ Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.
 | --- | --- |
 | Plugin lifecycle | [bootstrap.js](../bootstrap.js) loads [src/index.ts](../src/index.ts). |
 | Search and indexing | [src/core/](../src/core/) owns the [shared search and indexing services](SEARCH_ARCHITECTURE.md#shared-search-and-indexing). See [current query weights](SEARCH_ARCHITECTURE.md#query-analysis). [src/worker/](../src/worker/) runs local model inference. |
+| SQLite index | [Schema, diagrams and data dictionary](DATABASE.md) for the [vector store](../src/core/vector-store-sqlite.ts). |
 | Interface | [src/ui/](../src/ui/) handles menus, dialogs and preferences. [content/](../content/) contains the window layouts. |
 | Languages | [English](../locale/en-US/), [French](../locale/fr-FR/) and [Simplified Chinese](../locale/zh-CN/) each provide menu and interface messages. |
 | Local API | [src/server/](../src/server/) handles REST and MCP requests. |
@@ -523,11 +524,9 @@ records from `storage-types.ts` and source labels from `text-source-type.ts`
 with `import type`. This keeps extraction, cache and search modules independent
 of the SQLite implementation.
 
-The store attaches `zotseek-core.sqlite` to Zotero's database connection. Resolve
-local item IDs to stable library and item keys before persisting a reference.
-A single item can have passages and coverage for several models. Maintenance
-must keep `items`, `item_models` and `chunks` consistent. Use the indexing
-engine for disruptive operations and the store for transactions. See
+Resolve local Zotero IDs to stable library and item keys before writing
+to the [SQLite index](DATABASE.md). Use the indexing engine for disruptive
+operations and the store for transactions. See
 [Shared search and indexing](SEARCH_ARCHITECTURE.md#shared-search-and-indexing)
 for the write and cache rules.
 
@@ -2370,43 +2369,11 @@ Zotero.Prefs.set('zotseek.setting', 'new value', true);
 
 🔗 See [Preferences docs](https://windingwind.github.io/doc-for-zotero-plugin-dev/main/preferences.html) for more details.
 
-### ~~Using IndexedDB~~ → Use SQLite
+### Persistent storage
 
-> ⚠️ **IndexedDB is NOT available** in Zotero's privileged context. Use SQLite via `Zotero.DB` instead.
-
-```typescript
-// ❌ WRONG - IndexedDB throws "indexedDB is not defined"
-import { openDB } from 'idb';
-const db = await openDB('my-database', 1);  // FAILS!
-
-// ✅ CORRECT - Use SQLite via Zotero.DB
-// Create tables in Zotero's main database with a unique prefix
-await Zotero.DB.queryAsync(`
-  CREATE TABLE IF NOT EXISTS myplugin_data (
-    id INTEGER PRIMARY KEY,
-    key TEXT NOT NULL,
-    value TEXT NOT NULL
-  )
-`);
-
-// Read data
-const value = await Zotero.DB.valueQueryAsync(
-  'SELECT value FROM myplugin_data WHERE key = ?',
-  ['mykey']
-);
-
-// Write data
-await Zotero.DB.queryAsync(
-  'INSERT OR REPLACE INTO myplugin_data (key, value) VALUES (?, ?)',
-  ['mykey', JSON.stringify(data)]
-);
-```
-
-**Why SQLite over file-based storage:**
-- **O(1) lookups** - Indexed queries are instant
-- **Atomic updates** - No need to rewrite entire files
-- **Lower memory** - Load on demand, not all at once
-- **Built-in** - No external dependencies
+The original plugin used `Zotero.DB` because IndexedDB was unavailable
+in its privileged context. See the [Core index](DATABASE.md) for the
+current file layout.
 
 ---
 
@@ -3089,37 +3056,11 @@ const confirmed = Services.prompt.confirm(
 );
 ```
 
-### 13. SQLite in Zotero - Use Tables in Main DB, Not ATTACH
+### 13. SQLite in Zotero
 
-SQLite is the storage backend for this plugin. Avoid `ATTACH DATABASE` for separate files - it causes issues with transactions and can crash Zotero.
-
-```javascript
-// ❌ WRONG - ATTACH DATABASE causes issues
-await Zotero.DB.queryAsync('ATTACH DATABASE ? AS mydb', ['/path/to/file.sqlite']);
-await Zotero.DB.queryAsync('CREATE TABLE mydb.embeddings (...)');
-
-// ✅ CORRECT - Create tables directly in Zotero's main DB with a prefix
-await Zotero.DB.queryAsync(`
-  CREATE TABLE IF NOT EXISTS ss_embeddings (
-    item_id INTEGER NOT NULL,
-    chunk_index INTEGER NOT NULL DEFAULT 0,
-    embedding TEXT NOT NULL,
-    ...
-    PRIMARY KEY (item_id, chunk_index)
-  )
-`);
-
-// Access via normal queries
-await Zotero.DB.queryAsync('SELECT * FROM ss_embeddings WHERE item_id = ?', [itemId]);
-```
-
-Key learnings:
-- **Use table prefix** (e.g., `ss_`) to avoid conflicts with Zotero's tables
-- **Store embeddings as JSON strings** - SQLite bindings don't handle Float32Array well
-- **Use transactions** for batch inserts to improve performance
-- **Lazy initialization** - Don't initialize SQLite on plugin startup, only when needed
-- **Tables persist** in Zotero's main database file (`zotero.sqlite`)
-- **In-memory caching** - Cache embeddings as pre-normalized Float32Arrays for fast search
+Early builds used prefixed tables in `zotero.sqlite` and stored vectors
+as JSON. Core attaches [its own database](DATABASE.md) to Zotero’s
+connection and writes Float32 vectors as Base64 text.
 
 ### 14. Zotero 8 DB wrapper quirk: `queryAsync()` may return empty results even when rows exist
 
@@ -3212,14 +3153,9 @@ function splitAcademicText(text: string, maxChars: number): string[] {
 
 #### Schema for Multi-Chunk Storage
 
-```sql
-CREATE TABLE ss_embeddings (
-    item_id INTEGER NOT NULL,
-    chunk_index INTEGER NOT NULL DEFAULT 0,  -- 0 = summary, 1+ = content
-    -- ... other fields
-    PRIMARY KEY (item_id, chunk_index)
-);
-```
+The original `ss_embeddings` key paired a local item ID with a chunk
+position. The [current passage key](DATABASE.md#logical-data-model)
+includes the model and uses the index’s own item identifier.
 
 #### Search with MaxSim Aggregation
 
@@ -3254,7 +3190,7 @@ pref("extensions.zotero.zotseek.maxChunksPerPaper", 10);     // Fewer chunks nee
 
 #### Migration from V1 Schema
 
-The plugin automatically migrates existing embeddings (v1 schema with single embedding per item) to the new v2 schema (with `chunk_index` column). Existing embeddings are assigned `chunk_index = 0`.
+The v1 to v2 migration assigned `chunk_index = 0` to existing embeddings.
 
 ### 17. Context Menus: XUL vs MenuManager API
 
