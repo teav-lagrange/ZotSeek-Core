@@ -24,15 +24,16 @@ paths:
       parameters:
         - name: q
           in: query
+          description: Natural-language search query
           required: true
           example: wetlands
           schema:
             type: string
             pattern: '\S'
-            description: Natural-language search query
           x-mcp-name: query
         - name: topK
           in: query
+          description: Maximum number of results to return, counted as papers or passages according to granularity.
           required: false
           example: 10
           schema:
@@ -43,6 +44,8 @@ paths:
           x-mcp-name: max_results
         - name: mode
           in: query
+          description: hybrid combines semantic and keyword ranks using ZotSeek preferences. semantic uses embeddings
+            only. keyword uses Zotero keyword search only.
           required: false
           example: semantic
           schema:
@@ -52,22 +55,21 @@ paths:
               - semantic
               - keyword
             default: hybrid
-            description: hybrid combines semantic and keyword ranks using ZotSeek preferences. semantic uses embeddings
-              only. keyword uses Zotero keyword search only.
           x-mcp-name: mode
         - name: minSimilarity
           in: query
+          description: Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. Keyword hits
+            can still appear below this threshold.
           required: false
           example: 0.3
           schema:
             type: number
             minimum: 0
             maximum: 1
-            description: Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. Keyword hits
-              can still appear below this threshold.
           x-mcp-name: min_similarity
         - name: granularity
           in: query
+          description: papers ranks items. passages can return multiple passages per item up to the requested limit.
           required: false
           example: papers
           schema:
@@ -76,17 +78,16 @@ paths:
               - papers
               - passages
             default: papers
-            description: papers ranks items. passages can return multiple passages per item up to the requested limit.
           x-mcp-name: granularity
         - name: libraryKey
           in: query
+          description: Use `user` for the personal library or `group:<groupID>` to limit the search to one group
+            library. By default semantic search uses the active model. Keyword search covers My Library
+            and accessible groups with index data under any model.
           required: false
           example: user
           schema:
             type: string
-            description: "'user' for the personal library, or 'group:<groupID>' to limit the search to one group
-              library. By default semantic search uses the active model. Keyword search covers My Library
-              and accessible groups with index data under any model."
           x-mcp-name: library_key
       responses:
         "200":
@@ -95,8 +96,10 @@ paths:
             application/json:
               schema:
                 type: object
+                description: Ranked matches for the search query.
                 properties:
                   results:
+                    description: Matching papers or passages in rank order. Empty if nothing matches.
                     type: array
                     items:
                       $ref: "#/components/schemas/SearchResult"
@@ -159,24 +162,25 @@ paths:
       parameters:
         - name: itemKey
           in: query
+          description: 8-character Zotero item key of the source paper (must be indexed)
           required: true
           example: BOOK1234
           schema:
             type: string
             pattern: ^[A-Za-z0-9]{8}$
-            description: 8-character Zotero item key of the source paper (must be indexed)
           x-mcp-name: item_key
         - name: libraryKey
           in: query
+          description: Source library (`user` or `group:<groupID>`). Results can come from other libraries.
           required: false
           example: user
           schema:
             type: string
             default: user
-            description: Source library ('user' or 'group:<groupID>'). Results can come from other libraries.
           x-mcp-name: library_key
         - name: topK
           in: query
+          description: Maximum number of similar papers to return, excluding the source paper.
           required: false
           example: 10
           schema:
@@ -192,8 +196,10 @@ paths:
             application/json:
               schema:
                 type: object
+                description: Papers similar to the indexed source item.
                 properties:
                   results:
+                    description: One entry per paper in descending order of similarity. Empty if no paper meets the threshold.
                     type: array
                     items:
                       $ref: "#/components/schemas/SimilarPaper"
@@ -276,6 +282,7 @@ paths:
       parameters:
         - name: target
           in: query
+          description: Use `select` to highlight an item or `pdf` to open an attachment in the Zotero reader.
           required: true
           example: select
           schema:
@@ -285,6 +292,7 @@ paths:
               - pdf
         - name: key
           in: query
+          description: Eight-character Zotero key of the item for `select` or the attachment for `pdf`.
           required: true
           example: TEST1234
           schema:
@@ -292,6 +300,7 @@ paths:
             pattern: ^[a-zA-Z0-9]{8}$
         - name: library
           in: query
+          description: Library containing the key. Use `user` for the personal library or `group:<groupID>` for a group.
           required: false
           example: user
           schema:
@@ -300,6 +309,7 @@ paths:
             pattern: ^(user|group:[0-9]+)$
         - name: page
           in: query
+          description: One-based PDF page. Used as a fallback for an annotation and ignored for `select`.
           required: false
           example: 3
           schema:
@@ -307,6 +317,7 @@ paths:
             minimum: 1
         - name: annotation
           in: query
+          description: Eight-character key of an annotation on the target attachment. Only valid for `pdf`.
           required: false
           example: NOTE1234
           schema:
@@ -403,68 +414,92 @@ paths:
 components:
   schemas:
     MatchedChunk:
+      description: Text or a location associated with a search hit.
       type: object
       properties:
         snippet:
+          description: Matching text, which can include a full passage or annotation comment. Omitted for a location alone.
           type: string
         page:
+          description: One-based page number, omitted when unknown. Use the returned links to open the correct attachment.
           type: integer
         pageIsEstimate:
+          description: True when a page number is approximate because the passage lacks an attachment key. Omitted for annotation hits and when no estimate is needed.
           type: boolean
         textSource:
+          description: Origin of the text, such as a summary, document section, note or annotation. Omitted when unknown.
           type: string
         noteKey:
+          description: Zotero key of the child note that supplied the text. Omitted for other sources and older passages without a stored key.
           type: string
         annotationKey:
+          description: Zotero key of the matching annotation. Omitted when no annotation key is available.
           type: string
     Links:
+      description: Links that open the result in Zotero on the local computer.
       type: object
       properties:
         select:
+          description: Zotero URI that selects the parent item in its library.
           type: string
         selectHttp:
+          description: Local HTTP link that selects the same item for clients that cannot open Zotero URIs.
           type: string
         openPdf:
+          description: Zotero URI that opens a page or annotation. Omitted unless the reader target can be verified.
           type: string
         openPdfHttp:
+          description: Local HTTP equivalent of `openPdf`. Omitted when `openPdf` is absent.
           type: string
       required:
         - select
         - selectHttp
     SearchResult:
+      description: One search hit. Passage searches can return several hits for the same item.
       type: object
       properties:
         itemKey:
+          description: Zotero key of the matching item within its library.
           type: string
         libraryKey:
+          description: Library of the hit (`user` or `group:<groupID>`), or `null` if the item cannot be resolved locally.
           type:
             - string
             - "null"
         title:
+          description: Title of the matching item.
           type: string
         year:
+          description: Publication year, omitted when unavailable.
           type: integer
         score:
+          description: Cosine similarity in semantic mode, keyword relevance in keyword mode or a weighted reciprocal rank score in hybrid mode. Compare hybrid scores only within this response.
           type: number
         links:
+          description: Links to the item and, when verified, the matching reader location. Omitted if the item or library key is unavailable.
           $ref: "#/components/schemas/Links"
         authors:
+          description: Author names formatted as a single string. Omitted when unavailable.
           type: string
         source:
+          description: Which engines retrieved the item. Scoring a passage after retrieval does not change this value.
           type: string
           enum:
             - both
             - semantic
             - keyword
         semanticScore:
+          description: Cosine similarity, or `null` if unavailable. A keyword hit can receive this score after retrieval.
           type:
             - number
             - "null"
         keywordScore:
+          description: Normalized keyword relevance, or `null` if no keyword score is available.
           type:
             - number
             - "null"
         matchedChunk:
+          description: Text or location of the match, or `null` when neither text nor a page is available.
           anyOf:
             - $ref: "#/components/schemas/MatchedChunk"
             - type: "null"
@@ -476,27 +511,36 @@ components:
         - matchedChunk
         - source
     SimilarPaper:
+      description: One paper similar to the source item. The source itself is excluded.
       type: object
       properties:
         itemKey:
+          description: Zotero key of the returned paper within its library.
           type: string
         libraryKey:
+          description: Library of the returned paper (`user` or `group:<groupID>`), or `null` if unknown. It may differ from the source library.
           type:
             - string
             - "null"
         title:
+          description: Title of the returned paper.
           type: string
         year:
+          description: Publication year, omitted when unavailable.
           type: integer
         score:
+          description: Highest cosine similarity between a passage of the source paper and a passage of this paper, rounded to three decimal places.
           type: number
         links:
+          description: Links to select this paper in Zotero. Omitted when no stable link can be built.
           $ref: "#/components/schemas/Links"
         authors:
+          description: List of author names, omitted when unavailable.
           type: array
           items:
             type: string
         matchedChunk:
+          description: Always `null`. Similarity is computed from passages, but this operation returns only paper-level results.
           type: "null"
       required:
         - itemKey
@@ -505,35 +549,47 @@ components:
         - score
         - matchedChunk
     IndexStatus:
+      description: Local index counts and active model status. Item and passage counts exclude orphan records.
       type: object
       properties:
         ready:
+          description: True when at least one item has coverage for the active model. Other items may still need indexing.
           type: boolean
         modelLoaded:
+          description: True when the embedding pipeline is ready for the active model, independent of index coverage.
           type: boolean
         indexedPapers:
+          description: Distinct items with at least one stored passage across all models, including partially indexed items.
           type: integer
         totalChunks:
+          description: Number of stored passages across all models, including passages from partially indexed items.
           type: integer
         modelId:
+          description: Identifier of the active embedding model. Same value as `activeModel`.
           type: string
         activeModel:
+          description: Identifier of the embedding model used to measure coverage.
           type: string
         coverage:
+          description: Item coverage for the active model. A covered item may still have missing source text.
           type: object
           properties:
             covered:
+              description: Number of items with a committed indexing record for the active model.
               type: integer
             total:
+              description: Total items known to the index across all models, including pending items. This can differ from the Zotero library size.
               type: integer
           required:
             - covered
             - total
         lastIndexed:
+          description: Most recent indexing timestamp among items with stored passages, in ISO 8601 format, or `null` if unavailable.
           type:
             - string
             - "null"
         storageUsedBytes:
+          description: Size of the local SQLite index in bytes, estimated from the passage count if the file size cannot be read.
           type: integer
       required:
         - ready
@@ -546,61 +602,79 @@ components:
         - lastIndexed
         - storageUsedBytes
     Error:
+      description: JSON error returned by a REST search, similarity or status request.
       type: object
       properties:
         error:
+          description: Message explaining why the request failed.
           type: string
       required:
         - error
     RpcRequest:
+      description: One JSON-RPC request or notification sent to the local MCP server.
       type: object
       properties:
         jsonrpc:
+          description: JSON-RPC protocol version, always `2.0`.
           const: "2.0"
         id:
+          description: Request identifier echoed in the response. Omit for notifications.
           type:
             - integer
             - string
             - "null"
         method:
+          description: MCP method to call, such as `initialize`, `tools/list` or `tools/call`.
           type: string
         params:
+          description: Method parameters. For `tools/call`, supply the tool name in `name` and its inputs in `arguments`. Omit for methods without parameters.
           type: object
       required:
         - jsonrpc
         - method
     RpcResponse:
+      description: JSON-RPC reply containing either a method result or a protocol error. Notifications receive no response body.
       oneOf:
         - type: object
+          description: Method result, including tool execution failures reported by the tool.
           properties:
             jsonrpc:
+              description: JSON-RPC protocol version, always `2.0`.
               const: "2.0"
             id:
+              description: Request identifier, or `null` if no identifier was supplied.
               type:
                 - integer
                 - string
                 - "null"
             result:
+              description: Method output. For `tools/call`, decode the JSON in `content[0].text` and check `isError` for a tool failure.
               type: object
           required:
             - jsonrpc
             - id
             - result
         - type: object
+          description: Protocol error, such as an invalid request or an unknown method or tool.
           properties:
             jsonrpc:
+              description: JSON-RPC protocol version, always `2.0`.
               const: "2.0"
             id:
+              description: Request identifier, or `null` if the server could not associate the error with an identifier.
               type:
                 - integer
                 - string
                 - "null"
             error:
+              description: Details of the JSON-RPC failure. Check this field even when HTTP returns 200.
               type: object
               properties:
                 code:
+                  description: Numeric JSON-RPC error code.
                   type: integer
                 message:
+                  description: Message explaining the protocol error.
                   type: string
               required:
                 - code

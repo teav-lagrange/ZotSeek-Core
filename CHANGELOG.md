@@ -2,6 +2,15 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-8.2] - 2027-01-01
+
+The local API reference now explains every schema, field and query parameter in OpenAPI viewers (#248). It covers how to interpret scores, approximate pages, missing values and index coverage.
+
+- The REST guide and MCP tools explain the result limits and show the full group library key.
+- Documentation checks report the path of any missing or blank description.
+
+Request formats, response data and the v33 index are unchanged. Upgrading from alpha-8.1 requires no reindexing.
+
 ## [2.1.0-alpha-8.1] - 2027-01-01
 
 This documentation update covers alpha-8 on Zotero 11. Search, indexing, the local API and the v33 index are unchanged. Upgrading from alpha-8 requires no reindexing.

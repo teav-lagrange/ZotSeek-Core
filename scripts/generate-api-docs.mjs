@@ -3,11 +3,14 @@ import { strict as assert } from 'node:assert';
 import { Validator } from '@seriousme/openapi-schema-validator';
 import Ajv from 'ajv/dist/2020.js';
 import { parse } from 'yaml';
+import { missingDescriptions } from './api-descriptions.js';
 
 const source = 'api/openapi.yaml';
 const api = parse(readFileSync(source, 'utf8'));
 const validation = await new Validator().validate(api);
 assert.ok(validation.valid, JSON.stringify(validation.errors, null, 2));
+const missing = missingDescriptions(api);
+assert.ok(!missing.length, 'Missing OpenAPI descriptions in ' + source + ':\n' + missing.join('\n'));
 const checkOnly = process.argv.includes('--check');
 const ajv = new Ajv({ strict: false });
 const json = value => JSON.stringify(value, null, 2);
@@ -27,7 +30,7 @@ function describe(p) {
   const s = p.schema;
   return [s.type, p.required ? 'required' : 'optional', s.enum?.map(code).join(', '),
     s.minimum == null ? '' : s.minimum + (s.maximum == null ? ' or more' : '–' + s.maximum),
-    s.default == null ? '' : 'default ' + code(s.default), s.description].filter(Boolean).join(' · ');
+    s.default == null ? '' : 'default ' + code(s.default), p.description].filter(Boolean).join(' · ');
 }
 
 const tools = [];
@@ -55,7 +58,7 @@ for (const [path, route] of Object.entries(api.paths)) {
     if (p.required) query.set(p.name, p.example);
     if (!name) continue;
     assert.ok(alias && !properties[alias], 'Invalid MCP alias for ' + p.name);
-    properties[alias] = p.schema;
+    properties[alias] = { ...p.schema, description: p.description };
     if (p.required) { required.push(alias); args[alias] = p.example; }
     params.push('- ' + code(alias) + ' · ' + description);
   }
