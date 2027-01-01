@@ -971,14 +971,16 @@ export class VectorStoreSQLite {
 
     let removed = false;
     await this.invalidatingTransaction(async () => {
-      // Check the committed host state only after the queued write has entered
-      // Zotero's transaction. The cached item can reflect an unsaved edit.
+      // Read the persisted state inside the transaction. A cached item can
+      // retain the wrong trash flag after a rollback.
       if (condition === 'if-trashed') {
         const libraryID = localLibraryIDFromKey(libraryKey);
-        if (libraryID == null || !await Zotero.DB.valueQueryAsync(
-          `SELECT 1 FROM main.items i JOIN main.deletedItems d USING (itemID)
-           WHERE i.libraryID = ? AND i.key = ?`, [libraryID, itemKey]
-        )) return;
+        if (libraryID == null) return;
+        const probe = new Zotero.Item();
+        probe.libraryID = libraryID;
+        probe.key = itemKey;
+        await probe.loadPrimaryData(true);
+        if (!probe.id || !probe.deleted) return;
       }
       await Zotero.DB.queryAsync(
         `DELETE FROM ${DB_NAME}.chunks WHERE item_pk = ?`,
