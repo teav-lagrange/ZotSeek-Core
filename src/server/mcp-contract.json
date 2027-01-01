@@ -20,7 +20,8 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100,
-            "default": 10
+            "default": 10,
+            "description": "Maximum number of results to return, counted as papers or passages according to granularity."
           },
           "mode": {
             "type": "string",
@@ -49,7 +50,7 @@
           },
           "library_key": {
             "type": "string",
-            "description": "'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. By default semantic search uses the active model. Keyword search covers My Library and accessible groups with index data under any model."
+            "description": "Use `user` for the personal library or `group:<groupID>` to limit the search to one group library. By default semantic search uses the active model. Keyword search covers My Library and accessible groups with index data under any model."
           }
         },
         "required": [
@@ -71,13 +72,14 @@
           "library_key": {
             "type": "string",
             "default": "user",
-            "description": "Source library ('user' or 'group:<groupID>'). Results can come from other libraries."
+            "description": "Source library (`user` or `group:<groupID>`). Results can come from other libraries."
           },
           "max_results": {
             "type": "integer",
             "minimum": 1,
             "maximum": 100,
-            "default": 10
+            "default": 10,
+            "description": "Maximum number of similar papers to return, excluding the source paper."
           }
         },
         "required": [

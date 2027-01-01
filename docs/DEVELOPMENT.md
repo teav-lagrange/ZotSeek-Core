@@ -16,12 +16,14 @@ Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.
 ## Local API reference
 
 Edit [openapi.yaml](../api/openapi.yaml) for wire formats, examples and tools.
-Each GET operation with `x-mcp` defines a tool. Its query parameters map to
-`x-mcp-name` in the generated MCP input schema. The POST operation describes
+Describe each component schema and property, including nested fields and response alternatives.
+Put each query parameter's `description` beside `in: query` so API viewers can display it.
+Each GET operation with `x-mcp` defines a tool. The generator copies each parameter's
+description to its `x-mcp-name` argument in the MCP input schema. The POST operation describes
 JSON-RPC and declares the supported protocol versions. Edit
 [the guide template](../api/mcp-guide.md) for setup and usage guidance.
 Run `npm run docs:generate` and commit the resulting references and tool definitions.
-`npm run docs:check` validates the specification, checks examples and compares
+`npm run docs:check` validates the specification, reports missing descriptions, checks examples and compares
 generated files without writing. The in-process JavaScript API has its own guide.
 
 ## Build and test

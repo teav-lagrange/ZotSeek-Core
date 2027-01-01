@@ -13,11 +13,11 @@ Local HTTP and MCP interface. Enable AI Agent Access in Zotero settings before c
 Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. Read source to see which engines found the item. A keyword hit can receive a semanticScore later.
 
 - `q` · string · required · Natural-language search query
-- `topK` · integer · optional · 1–100 · default `10`
+- `topK` · integer · optional · 1–100 · default `10` · Maximum number of results to return, counted as papers or passages according to granularity.
 - `mode` · string · optional · `hybrid`, `semantic`, `keyword` · default `hybrid` · hybrid combines semantic and keyword ranks using ZotSeek preferences. semantic uses embeddings only. keyword uses Zotero keyword search only.
 - `minSimilarity` · number · optional · 0–1 · Minimum cosine for semantic retrieval only. Defaults to the ZotSeek preference. Keyword hits can still appear below this threshold.
 - `granularity` · string · optional · `papers`, `passages` · default `papers` · papers ranks items. passages can return multiple passages per item up to the requested limit.
-- `libraryKey` · string · optional · 'user' for the personal library, or 'group:<groupID>' to limit the search to one group library. By default semantic search uses the active model. Keyword search covers My Library and accessible groups with index data under any model.
+- `libraryKey` · string · optional · Use `user` for the personal library or `group:<groupID>` to limit the search to one group library. By default semantic search uses the active model. Keyword search covers My Library and accessible groups with index data under any model.
 
 ```sh
 curl 'http://localhost:23119/zotseek/search?q=wetlands'
@@ -76,8 +76,8 @@ curl 'http://localhost:23119/zotseek/search?q=wetlands'
 Find papers similar to a known library item, using its stored embeddings. Returns one row per paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.
 
 - `itemKey` · string · required · 8-character Zotero item key of the source paper (must be indexed)
-- `libraryKey` · string · optional · default `user` · Source library ('user' or 'group:<groupID>'). Results can come from other libraries.
-- `topK` · integer · optional · 1–100 · default `10`
+- `libraryKey` · string · optional · default `user` · Source library (`user` or `group:<groupID>`). Results can come from other libraries.
+- `topK` · integer · optional · 1–100 · default `10` · Maximum number of similar papers to return, excluding the source paper.
 
 ```sh
 curl 'http://localhost:23119/zotseek/similar?itemKey=BOOK1234'
@@ -138,11 +138,11 @@ curl 'http://localhost:23119/zotseek/stats'
 
 Use returned links. This browser action can select an item or open a PDF. Page and annotation apply only to PDF targets.
 
-- `target` · string · required · `select`, `pdf`
-- `key` · string · required
-- `library` · string · optional · default `user`
-- `page` · integer · optional · 1 or more
-- `annotation` · string · optional
+- `target` · string · required · `select`, `pdf` · Use `select` to highlight an item or `pdf` to open an attachment in the Zotero reader.
+- `key` · string · required · Eight-character Zotero key of the item for `select` or the attachment for `pdf`.
+- `library` · string · optional · default `user` · Library containing the key. Use `user` for the personal library or `group:<groupID>` for a group.
+- `page` · integer · optional · 1 or more · One-based PDF page. Used as a fallback for an annotation and ignored for `select`.
+- `annotation` · string · optional · Eight-character key of an annotation on the target attachment. Only valid for `pdf`.
 
 ```sh
 curl 'http://localhost:23119/zotseek/open?target=select&key=TEST1234'
