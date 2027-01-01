@@ -1,5 +1,6 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
+import { SearchConditions } from './helpers/host-reads';
 import assert from 'node:assert/strict';
 import { ZoteroAPI } from '../src/utils/zotero-api';
 import { IndexingEngine } from '../src/core/indexing-engine';
@@ -9,9 +10,7 @@ import { getActiveModelId } from '../src/core/model-registry';
 import { waitForLibraryItems } from '../src/utils/library-items';
 
 async function fixture() {
-  const { store, db, zotero: z } = await openTestStore({ 'zotseek.excludeTag': 'omit', 'zotseek.indexNotes': true });
-  db.exec('CREATE TABLE main.items(itemID INTEGER PRIMARY KEY, libraryID INTEGER, itemTypeID INTEGER)');
-  z.ItemTypes = { getID: (type: string) => type === 'book' ? 2 : 1 };
+  const { store, zotero: z } = await openTestStore({ 'zotseek.excludeTag': 'omit', 'zotseek.indexNotes': true });
   const calls: number[] = [];
   const ready = new Set<number>();
   const libraries = [1, 4, 8].map(libraryID => ({
@@ -43,10 +42,9 @@ async function fixture() {
   });
   z.Items.get = (id: number) => id === 9 ? {key: 'NOTE0009', getNote: () => 'A group note.'} : items[id-1];
   z.Items.getAsync = async (id: number | number[]) => Array.isArray(id) ? id.map(z.Items.get) : z.Items.get(id);
-  z.Search = class {
-    libraryID?: number;
-    addCondition() {}
+  z.Search = class extends SearchConditions {
     async search() {
+      if (this.books) return [];
       if (!this.libraryID) return [2];
       if (!ready.has(this.libraryID)) throw Error('Cold enumeration');
       return this.libraryID === 1 ? [1] : [2, 3];

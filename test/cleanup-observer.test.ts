@@ -5,6 +5,7 @@
 
 import { openTestStore } from './helpers/sqlite-db'; // must come first
 import { test } from 'node:test';
+import { installItemProbe } from './helpers/host-reads';
 import assert from 'node:assert/strict';
 import type { PaperEmbedding } from '../src/core/vector-store-sqlite';
 
@@ -99,10 +100,8 @@ test('deletion captures its stable identity and waits for an active writer, incl
 test('restoring an item before deferred trash cleanup preserves its vectors', async t => {
   const { store, zotero, db } = await openTestStore();
   t.after(() => db.close());
-  db.exec(`CREATE TABLE items(itemID INTEGER PRIMARY KEY, libraryID, key);
-    INSERT INTO items VALUES (21,1,'RETURN01');
-    CREATE TABLE deletedItems(itemID INTEGER PRIMARY KEY);
-    INSERT INTO deletedItems VALUES (21)`);
+  const reads = installItemProbe(zotero, db);
+  db.exec("INSERT INTO hostItems VALUES (21,1,'RETURN01',1)");
   const engine = new IndexingEngine();
   const invalidated: number[] = [];
   const item = { id: 21, libraryID: 1, key: 'RETURN01', deleted: true };
@@ -115,9 +114,32 @@ test('restoring an item before deferred trash cleanup preserves its vectors', as
   });
   await engine.run(async () => {
     await observer.notify('trash', 'item', [item.id], {});
-    db.exec('DELETE FROM deletedItems WHERE itemID = 21');
+    db.exec('UPDATE hostItems SET deleted = 0 WHERE id = 21');
     item.deleted = false;
   });
+  assert.deepEqual(reads, [[1, item.key]]);
   assert.deepEqual(invalidated, []);
   assert.equal((await store.getAllCached()).length, 1);
+});
+
+test('a missing ID or failed trash read preserves passages without blocking permanent deletion', async t => {
+  const { store, zotero, db } = await openTestStore();
+  t.after(() => db.close());
+  const key = 'PENDING1';
+  await store.put(paper('user', key));
+  let reads = 0;
+  zotero.Item = class {
+    deleted = true;
+    async loadPrimaryData() {
+      if (++reads > 1) throw Error('Primary data unavailable');
+    }
+  };
+  assert.equal(await store.deleteItem('user', key, 'if-trashed'), false);
+  await assert.rejects(store.deleteItem('user', key, 'if-trashed'), /Primary data unavailable/);
+  for (const table of ['items', 'item_models', 'chunks']) {
+    assert.equal(db.prepare(`SELECT item_pk FROM zotseek.${table}`).all().length, 1, table);
+  }
+  assert.equal(await store.deleteItem('user', key), true);
+  assert.equal(reads, 2);
+  assert.equal((await store.getAllCached()).length, 0);
 });
