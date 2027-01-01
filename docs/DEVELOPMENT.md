@@ -177,7 +177,7 @@ Zotero plugins are **bootstrapped extensions** that run inside Zotero's JavaScri
 - Access Zotero's internal APIs (items, collections, full-text search)
 - Modify the UI (add panels, menus, buttons)
 - React to events (item added, selection changed)
-- Store data (preferences, IndexedDB)
+- Store data in preferences or in SQLite through `Zotero.DB`
 
 ### Key Concepts
 

@@ -17,7 +17,12 @@ below belong to that file. For an existing index, see
 | `chunks` | A passage and its embedding at one position for one item and model. |
 | `item_models` | Recorded indexing coverage for one item and model. |
 | `metadata` | An index setting, the schema version or the owner. |
-| `orphan_items` | A diagnostic for an unresolved identity, keyed by `item_pk`. Core counts purgeable items using `items.library_key = 'orphan'`. |
+| `orphan_items` | A legacy diagnostic for an unresolved identity, keyed by `item_pk`. |
+
+Normal indexing leaves `orphan_items` empty in a fresh v33 index. Importing
+a compatible v10 index can preserve diagnostics from the v8 migration.
+The purge counter reports the number of rows in `items` where
+`library_key = 'orphan'`.
 
 ## Relationships
 
@@ -74,11 +79,15 @@ a default.
 `declared_not_null` records the SQL declaration. `nullable` tells you
 whether SQLite can store NULL in the column.
 
-| Diagram label | Columns | What happens when Core supplies NULL |
+| Diagram label | Columns | Result of a plain `INSERT` with an explicit NULL |
 | --- | ---: | --- |
-| `NOT NULL` | 25 | The explicit constraint rejects NULL on a plain insert. |
+| `NOT NULL` | 25 | SQLite rejects the insert. |
 | `NOT NULL¹` | 2 | SQLite assigns an integer to `items.item_pk` or `orphan_items.item_pk`. Both alias the rowid. |
 | `NULL` or `NULL²` | 11 | SQLite accepts NULL. The logical model requires `metadata.key`, but this ordinary rowid table permits NULL in its text primary key. |
+
+For the seven columns declared `NOT NULL DEFAULT 0`, `INSERT OR REPLACE`
+stores 0 when given an explicit NULL. The other 18 columns with an explicit
+`NOT NULL` constraint have no default, so SQLite still rejects the insert.
 
 ## Checking the reference
 

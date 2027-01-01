@@ -1050,7 +1050,8 @@ Core attaches `zotseek-core.sqlite` to Zotero’s connection. A fresh v33
 index has five tables. `items` holds shared identities, `chunks` stores
 passages and vectors, and `item_models` records coverage by model.
 `metadata` holds index settings and ownership markers. `orphan_items`
-holds diagnostics for unresolved identities.
+can retain diagnostics for unresolved identities from an imported v10
+index. Core adds no rows to this table when indexing into a v33 database.
 
 See the [SQLite reference](DATABASE.md) for the annotated SQL, table and
 column catalogs, ER diagram and Merise logical data model.
