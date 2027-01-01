@@ -37,6 +37,19 @@ can differ from the active model.
 
 ## Logical data model
 
+> [!NOTE]
+> **Merise** is an information systems analysis and design methodology that
+> separates data modeling from process modeling. Its approach to data modeling
+> progresses through three levels (conceptual, logical, and physical).
+>
+> The **logical data model** (MLD in French, or LDM in English) translates the
+> conceptual model into a structured representation—such as tables, columns,
+> and keys in a relational database—while remaining independent of a particular
+> database management system.
+>
+> See Wikipedia’s articles on [Merise](https://en.wikipedia.org/wiki/Merise)
+> and the [logical data model](https://en.wikipedia.org/wiki/Logical_schema).
+
 The Merise model shows all 38 columns. Underlined fields form each primary
 key in the order shown. `U1` marks the two fields that are unique together.
 Core resolves [note](SEARCH_ARCHITECTURE.md#note-identity) and
