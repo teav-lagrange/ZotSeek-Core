@@ -4,6 +4,8 @@ import { runInNewContext } from 'node:vm';
 import { version } from '../manifest.json';
 import { buildSync } from 'esbuild';
 import type { QueryOptions, SearchAPI } from '../src/core/search-service';
+import { installAccessibleItems } from './helpers/accessible-items';
+import type { ZoteroStub } from './helpers/zotero-stub';
 
 // Exercise the actual bundles with a private host, clock and table.
 // Holding responses lets each test choose the order without sleeping.
@@ -16,6 +18,7 @@ function bundle(entry: string) {
 const dialog = bundle('search-dialog-vtable');
 const opener = bundle('search-dialog-with-vtable');
 const similar = bundle('similar-documents-dialog');
+const similarOpener = bundle('similar-documents-wrapper');
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const busy = () => Object.assign(new Error('index busy'), { name: 'SearchBusyError' });
 
@@ -27,8 +30,9 @@ class Control extends EventTarget {
   focus() {}
   setAttribute(key: string, value: string) {
     if (key === 'value') this.value = value;
+    if (key === 'disabled') this.disabled = true;
   }
-  removeAttribute() {}
+  removeAttribute(key: string) { if (key === 'disabled') this.disabled = false; }
   send(type: string, key?: string) {
     this.dispatchEvent(Object.assign(new Event(type), {key}));
   }
@@ -52,7 +56,7 @@ function fixture() {
     },
     clearTimeout(id: number) { timers.delete(id); },
   });
-  const calls: {queries: string[]; options: QueryOptions; finish(title?: string): void; fail(error?: Error): void}[] = [];
+  const calls: {queries: string[]; options: QueryOptions; finish(title?: string, itemId?: number): void; fail(error?: Error): void}[] = [];
   type SimilarOptions = NonNullable<Parameters<SearchAPI['findSimilar']>[1]>;
   const similarCalls: {itemId: number; options: SimilarOptions; finish(title?: string): void; fail(error: Error): void}[] = [];
   const prefs = new Map<string, unknown>();
@@ -61,8 +65,8 @@ function fixture() {
     searchQueries: (queries: string[], options: QueryOptions) => new Promise((resolve, reject) => {
       calls.push({
         queries: Array.from(queries), options,
-        finish(title) {
-          const rows = title ? [{itemId: 1, title, source: 'semantic'}] : [];
+        finish(title, itemId = 1) {
+          const rows = title ? [{itemId, itemKey: 'ITEM0001', title, source: 'semantic'}] : [];
           resolve({raw: rows, results: rows});
         },
         fail(error = new Error('offline')) { reject(error); },
@@ -72,7 +76,7 @@ function fixture() {
     findSimilar: (itemId: number, options: SimilarOptions) => new Promise((resolve, reject) => {
       similarCalls.push({
         itemId, options, fail: reject,
-        finish(title) { resolve(title ? [{itemId: 8, title}] : []); },
+        finish(title) { resolve(title ? [{itemId: 8, libraryKey: 'user', itemKey: 'TARGET08', title}] : []); },
       });
     }),
   };
@@ -94,15 +98,32 @@ function fixture() {
     setGranularity() {}
     destroy() {}
   }
+  const ids = new Map([['2/ITEM0001', 1], ['2/SOURCE07', 7], ['1/TARGET08', 8]]);
+  const local: ZoteroStub = { prefs, debugLog: [], Libraries: {}, Items: {} };
+  installAccessibleItems(local, ids);
+  let hasGroup = true;
+  type Observer = {notify(event: string, type: string): void};
+  const observers = new Set<Observer>();
   const scope = {
     AbortController,
     window: win, document: win.document, Components: {utils: {isDeadWrapper: () => false}},
     Zotero: {
+      ...local,
+      Groups: {get: (id: number) => hasGroup && local.Groups.get(id)},
+      Libraries: {
+        ...local.Libraries,
+        getAll: () => hasGroup ? local.Libraries.getAll() : [local.Libraries.get(1)],
+      },
+      Notifier: {
+        registerObserver(observer: Observer) { observers.add(observer); return observer; },
+        unregisterObserver(observer: Observer) { observers.delete(observer); },
+      },
       ZotSeek: {api},
       Prefs: {get: (k: string) => prefs.get(k), set: (k: string, value: unknown) => prefs.set(k, value)},
       getMainWindow: () => ({
         openDialog(url: string, _name: string, _spec: string, args: unknown) {
-          assert.equal(url, `chrome://zotseek/content/dialogs/${version}/searchDialogVTable.xhtml`);
+          const dialogName = _name === '' ? 'similarDocumentsDialog' : 'searchDialogVTable';
+          assert.equal(url, `chrome://zotseek/content/dialogs/${version}/${dialogName}.xhtml`);
           win.arguments = [args];
           return win;
         },
@@ -121,10 +142,16 @@ function fixture() {
     await flush();
   };
   return {
-    calls, similarCalls, rendered, element, input, timers, fire, win, owner, view,
+    calls, similarCalls, rendered, element, input, timers, fire, win, owner, view, ids, observers,
+    leaveGroup(notify = false) {
+      hasGroup = false;
+      if (notify) for (const o of observers) o.notify('delete', 'group');
+    },
     init: async () => { await view.init(win); await flush(); },
     startSimilar() {
-      win.arguments = [{sourceItemId: 7, sourceTitle: 'Example article'}];
+      load(similarOpener).similarDocumentsWrapper.open({
+        ...local.Items.get(7), getDisplayTitle: () => 'Example article',
+      });
       return load(similar).similarDocumentsDialog.init(win);
     },
     unload() { win.dispatchEvent(new Event('unload')); },
@@ -285,21 +312,106 @@ test('history records completed empty searches and skips failures and short prim
   assert.deepEqual(d.history(), ['Alpha']);
 });
 
-test('repeating a displayed query reuses its rows only while the search revision matches', async () => {
+test('repeating a displayed query rechecks scope even if a library loaded without a new revision', async () => {
   const d = fixture();
   await d.init();
   d.type('Alpha'); await d.fire();
   d.calls[0].finish('first');
   await flush();
   d.enter();
-  assert.equal(d.calls.length, 1);
+  assert.equal(d.visible(), '');
+  d.calls[1].finish('more libraries ready');
+  await flush();
+  assert.equal(d.visible(), 'more libraries ready');
   d.revise();
   d.enter();
   assert.equal(d.visible(), '');
-  d.calls[1].finish('updated');
+  d.calls[2].finish('updated');
   await flush();
   assert.equal(d.visible(), 'updated');
   assert.deepEqual(d.history(), ['Alpha']);
+});
+
+test('a rejoined group with a new item ID invalidates the displayed ranking before reactivation', async () => {
+  const d = fixture();
+  await d.init();
+  d.type('Alpha'); await d.fire();
+  d.calls[0].finish('Old ID');
+  await flush();
+  d.ids.set('2/ITEM0001', 91);
+  d.win.dispatchEvent(new Event('activate'));
+  assert.equal(d.visible(), '');
+  d.enter();
+  d.calls[1].finish('Current ID', 91);
+  await flush();
+  assert.equal(d.visible(), 'Current ID');
+  assert.deepEqual(d.history(), ['Alpha']);
+});
+
+test('a group lost during rendering cannot restore the status, history or actions', async () => {
+  const d = fixture();
+  await d.init();
+  let release!: () => void;
+  d.gate(new Promise<void>(resolve => { release = resolve; }));
+  d.type('Alpha'); await d.fire();
+  d.calls[0].finish('Group article');
+  await flush();
+  d.leaveGroup(true);
+  release();
+  await flush();
+  assert.equal(d.visible(), '');
+  assert.equal(d.status(), 'zotseek-search-notLocal');
+  assert.deepEqual(d.history(), []);
+  assert.equal(d.element('zotseek-save-collection-btn').disabled, true);
+});
+
+test('open result windows discard lost group rows even without an index revision', async () => {
+  for (const action of ['notify', 'raise', 'activate', 'export'] as const) {
+    const d = fixture();
+    d.owner.open();
+    await d.init();
+    d.type('Alpha'); await d.fire();
+    d.calls[0].finish('Group article');
+    await flush();
+    assert.equal(d.visible(), 'Group article');
+    d.leaveGroup(action === 'notify');
+    if (action === 'raise') d.owner.open();
+    if (action === 'activate') d.win.dispatchEvent(new Event('activate'));
+    if (action === 'export') d.element('zotseek-save-collection-btn').send('command');
+    assert.equal(d.visible(), '', action);
+    assert.equal(d.element('zotseek-save-collection-btn').disabled, true);
+    assert.equal(d.calls.length, 1);
+    d.unload();
+    assert.equal(d.observers.size, 0);
+  }
+});
+
+test('Find Similar checks the source before showing its title and drops a stale ranking', async () => {
+  for (const phase of ['launch', 'request', 'source', 'candidate'] as const) {
+    const d = fixture();
+    if (phase === 'launch') d.leaveGroup();
+    const done = d.startSimilar();
+    await flush();
+    if (phase === 'launch') {
+      assert.equal(d.similarCalls.length, 0);
+    } else {
+      assert.match(d.element('similar-documents-source-text').value, /Example article/);
+      if (phase === 'request') d.leaveGroup(true);
+      d.similarCalls[0].finish('Related article');
+    }
+    await done;
+    if (phase === 'source' || phase === 'candidate') {
+      assert.equal(d.visible(), 'Related article');
+      if (phase === 'source') d.leaveGroup();
+      else d.ids.delete('1/TARGET08');
+      d.win.dispatchEvent(new Event('activate'));
+    }
+    if (phase !== 'candidate') assert.equal(d.element('similar-documents-source-text').value, '');
+    assert.equal(d.visible(), '', phase);
+    assert.equal(d.element('similar-documents-save-collection-btn').disabled, true);
+    d.unload();
+    assert.equal(d.observers.size, 0);
+  }
 });
 
 test('empty or too-short input invalidates running and queued work, including errors', async () => {

@@ -1,6 +1,7 @@
 import { installZoteroStub } from './helpers/zotero-stub';
 import { buildSync } from 'esbuild';
 import { runInNewContext } from 'node:vm';
+import { installAccessibleItems } from './helpers/accessible-items';
 import { test } from 'node:test';
 import { SearchConditions } from './helpers/host-reads';
 import assert from 'node:assert/strict';
@@ -30,6 +31,7 @@ function fixture(dim: number, fault?: 'read' | 'write') {
     ...Array.from({ length: 1020 }, (_, i) => row(4 + i, -0.75)),
     row(1024, 0.7999999),
   ];
+  installAccessibleItems(z, new Map(rows.map(r => ['1/' + r.itemKey, r.itemId])));
   const engine = new SearchEngine({
     isReady: () => true, init: async () => {},
     embedQuery: async () => ({ embedding: Array.from(vector(1)), modelId: getActiveModelId() }),

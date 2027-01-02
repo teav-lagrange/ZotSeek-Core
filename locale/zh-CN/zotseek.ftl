@@ -15,6 +15,7 @@ zotseek-toolbar-findSimilar = 查找相似文献
 
 zotseek-pref-title = ZotSeek
 zotseek-pref-indexStatistics = 索引统计
+zotseek-pref-incompleteScope = 计数不完整。部分文库或文献暂时不可用。请刷新后重试。
 zotseek-pref-papersIndexed = 已索引文献
 zotseek-pref-totalChunks = 总分块数
 zotseek-pref-storageUsed = 存储占用
@@ -309,6 +310,7 @@ zotseek-notesBackfill-confirmMsg = 有 { $count } 个已索引的条目，其笔
 
 # “检查并修复索引”：按每个条目原来的索引方式重新读取，只重写索引不完整或已过时的条目（#52、#53、#68）。
 zotseek-repair-title = ZotSeek - 检查并修复索引
+zotseek-repair-incompleteScope = 只能检查当前可访问的文献。其他文献可用后，请再次运行修复。
 zotseek-repair-confirmMsg = ZotSeek 将重新读取当前模型下已索引的 { $count } 个条目，只重写索引不完整或已过时的条目。
 
     每个条目保留其原来的索引模式，仅在已有笔记时保留笔记。未变化的条目不会被改动，未变化的段落也不会重新嵌入。

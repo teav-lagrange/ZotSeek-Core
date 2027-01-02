@@ -1,5 +1,5 @@
 import { getActiveModelId } from './model-registry';
-import { collectionLibrary, eligibleCandidates, excludeBooks, keywordMatches } from './search-scope';
+import { checkResultAccess, collectionLibrary, eligibleCandidates, excludeBooks, keywordMatches } from './search-scope';
 import { nativeLog } from '../utils/logger';
 /**
  * Hybrid Search - Combines semantic search with Zotero keyword search
@@ -17,6 +17,9 @@ import { nativeLog } from '../utils/logger';
 
 import { Logger } from '../utils/logger';
 import { SearchEngine, SearchResult } from './search-engine';
+import { resolveItemAccess } from './item-access';
+import { identityFromItem, type StableIdentity } from './identity-resolver';
+import { IndexChangedError } from './index-revision';
 import { SearchIndexError } from './embedding-cache';
 import type { QueryVectorProvider } from './search-recovery';
 import type { TextSourceType } from './text-source-type';
@@ -36,6 +39,8 @@ import { itemDate, itemTitle } from '../utils/item-metadata';
 declare const Zotero: any;
 
 export interface HybridSearchResult {
+  /** Internal ranking identity. The public service removes this before returning results. */
+  libraryKey?: string;
   itemId: number;
   itemKey: string;
   title: string;
@@ -79,7 +84,7 @@ export interface HybridSearchResult {
 
 type SemanticHit = Pick<HybridSearchResult,
   'itemId' | 'textSource' | 'chunkIndex' | 'chunkText' | 'pageNumber' | 'paragraphIndex' | 'noteKey' | 'attachmentKey'
-> & { score: number; itemPk: number };
+> & StableIdentity & { score: number; itemPk: number };
 
 /** A combined search selects rows before fetching excerpts or metadata. */
 export type SearchDetails = (rows: HybridSearchResult[]) => Promise<void>;
@@ -135,7 +140,7 @@ export interface QueryAnalysis {
 }
 
 /** One item the keyword leg found, with the annotation that matched, if one did. */
-interface KeywordHit {
+interface KeywordHit extends StableIdentity {
   itemId: number;
   score: number;
   annotation?: AnnotationChoice;
@@ -161,7 +166,9 @@ const MAX_KEYWORD_CANDIDATES = 5000;
  * methods added to the plugin's classes have been unreliable under the esbuild
  * IIFE bundle in SpiderMonkey.
  */
-async function describeKeywordMatches(matchedIds: number[]): Promise<KeywordMatchFacts[]> {
+async function describeKeywordMatches(
+  matchedIds: number[], libraryId: number, parents: Map<number, StableIdentity>,
+): Promise<KeywordMatchFacts[]> {
   const facts: KeywordMatchFacts[] = [];
   if (!matchedIds || matchedIds.length === 0) return facts;
 
@@ -183,6 +190,15 @@ async function describeKeywordMatches(matchedIds: number[]): Promise<KeywordMatc
       // topLevelItem, not parentItem: an annotation hangs off an attachment,
       // and what matters is the paper at the top of that chain.
       const owner = isRegularItem ? null : item.topLevelItem;
+      const parent = owner || item;
+      if (parent.libraryID !== libraryId || item.libraryID !== libraryId) continue;
+      if (!parents.has(parent.id)) {
+        const identity = identityFromItem(parent);
+        if (!identity) continue;
+        const access = resolveItemAccess(identity);
+        if (access.state !== 'ready' || access.itemId !== parent.id) continue;
+        parents.set(parent.id, identity);
+      }
       facts.push({
         itemId: id,
         itemType: item.itemType,
@@ -282,6 +298,8 @@ export class HybridSearchEngine {
 
     this.logger.info(`Got ${semanticResults.length} semantic, ${keywordResults.length} keyword results`);
 
+    checkResultAccess(semanticResults);
+    checkResultAccess(keywordResults);
     // Fuse results using RRF
     const fusedResults = this.reciprocalRankFusion(
       semanticResults,
@@ -437,7 +455,8 @@ export class HybridSearchEngine {
 
     const hybridResults: HybridSearchResult[] = results.map((r, index) => ({
       itemId: r.itemId,
-      itemKey: '',
+      itemKey: r.itemKey,
+      libraryKey: r.libraryKey,
       title: '',
       creators: '',
       year: 0,
@@ -476,7 +495,8 @@ export class HybridSearchEngine {
 
     const hybridResults: HybridSearchResult[] = results.map((r, index) => ({
       itemId: r.itemId,
-      itemKey: '',
+      itemKey: r.itemKey,
+      libraryKey: r.libraryKey,
       title: '',
       creators: '',
       year: 0,
@@ -524,6 +544,8 @@ export class HybridSearchEngine {
       .filter((r): r is SearchResult & { itemId: number } => r.itemId !== undefined && r.itemId > 0)
       .map(r => ({
         itemId: r.itemId,
+        libraryKey: r.libraryKey,
+        itemKey: r.itemKey,
         itemPk: r.itemPk,
         score: r.similarity,
         textSource: r.textSource,
@@ -554,8 +576,9 @@ export class HybridSearchEngine {
       limit: opts.keywordTopK === Infinity ? Infinity : MAX_KEYWORD_CANDIDATES };
     // Bound broad matches per library so a large personal library cannot
     // displace every group hit before they are scored together.
-    for await (const ids of keywordMatches(this.semanticSearch, query, opts)) {
-      const facts = await describeKeywordMatches(ids);
+    const parents = new Map<number, StableIdentity>();
+    for await (const { libraryId, ids } of keywordMatches(this.semanticSearch, query, opts)) {
+      const facts = await describeKeywordMatches(ids, libraryId, parents);
       for (const id of resolveKeywordMatches(facts, resolution)) {
         if (id !== opts.excludeItemId) itemIds.add(id);
       }
@@ -581,6 +604,9 @@ export class HybridSearchEngine {
     const scoredResults: KeywordHit[] = [];
 
     for (const itemId of itemIds) {
+      const identity = parents.get(itemId)!;
+      const access = resolveItemAccess(identity);
+      if (access.state !== 'ready' || access.itemId !== itemId) continue;
       try {
         const item = await Zotero.Items.getAsync(itemId);
         if (!item) continue;
@@ -628,13 +654,14 @@ export class HybridSearchEngine {
         // Cap score at 1.0 (100%)
         score = Math.min(score, 1.0);
 
-        scoredResults.push({ itemId, score, annotation: annotations.get(itemId) });
+        scoredResults.push({ ...identity, itemId, score, annotation: annotations.get(itemId) });
       } catch (e) {
         // If we can't get item metadata, use base score
-        scoredResults.push({ itemId, score: 0.5, annotation: annotations.get(itemId) });
+        scoredResults.push({ ...identity, itemId, score: 0.5, annotation: annotations.get(itemId) });
       }
     }
 
+    checkResultAccess(scoredResults);
     // Sort by score descending
     scoredResults.sort((a, b) => b.score - a.score);
 
@@ -661,7 +688,7 @@ export class HybridSearchEngine {
    */
   private reciprocalRankFusion(
     semanticResults: SemanticHit[],
-    keywordResults: Array<{ itemId: number; score: number }>,
+    keywordResults: KeywordHit[],
     opts: typeof DEFAULT_OPTIONS
   ): HybridSearchResult[] {
     const k = opts.rrfK;
@@ -683,11 +710,11 @@ export class HybridSearchEngine {
       }
     });
 
-    const keywordMap = new Map<string, { itemId: number; rank: number; score: number }>();
+    const keywordMap = new Map<string, KeywordHit & { rank: number }>();
     keywordResults.forEach((r, index) => {
       const key = String(r.itemId);
       if (!keywordMap.has(key)) {
-        keywordMap.set(key, { itemId: r.itemId, rank: index + 1, score: r.score });
+        keywordMap.set(key, { ...r, rank: index + 1 });
       }
     });
 
@@ -732,7 +759,8 @@ export class HybridSearchEngine {
 
       fusedResults.push({
         itemId,
-        itemKey: '',  // Will be populated later
+        itemKey: (semantic ?? keyword!).itemKey,
+        libraryKey: (semantic ?? keyword!).libraryKey,
         title: '',
         creators: '',
         year: 0,
@@ -766,7 +794,7 @@ export class HybridSearchEngine {
       try {
         const item = await Zotero.Items.getAsync(result.itemId);
         if (item) {
-          result.itemKey = item.key;
+          if (item.key !== result.itemKey) throw new IndexChangedError();
           result.title = itemTitle(item) || 'Untitled';
 
           // Get year from date field
@@ -793,6 +821,7 @@ export class HybridSearchEngine {
           }
         }
       } catch (error) {
+        if (error instanceof IndexChangedError) throw error;
         this.logger.warn(`Failed to get metadata for item ${result.itemId}:`, error);
       }
     }

@@ -6,6 +6,7 @@
 import { DB_FILE, importIfNeeded, isCoreIndexPath, inspectIndex, stampCore } from './index-schema';
 import { Logger } from '../utils/logger';
 import { getActiveModelId } from './model-registry';
+import { resolveItemAccess } from './item-access';
 import {
   identityFromItem,
   localItemIDFromIdentity,
@@ -19,7 +20,7 @@ import { changeAttachment, checkGeneration, indexGeneration, useAttachment, with
 import { escapeLikePattern } from './keyword-backfill';
 import { DOCUMENT_TEXT_SOURCES, type StoredItemProfile } from './index-integrity';
 import type { TextSourceType } from './text-source-type';
-import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, ItemIndexStatus, VectorStoreStats } from './storage-types';
+import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, ItemIndexStatus, VectorStoreStats, ReadScope } from './storage-types';
 
 // Preserve imports used by older consumers and the in-Zotero test suites.
 export type { TextSourceType } from './text-source-type';
@@ -967,6 +968,19 @@ export class VectorStoreSQLite {
     }), revision);
   }
 
+  /** Stream one row per parent (or parent and model). The first two columns
+   * are always the stable keys. Recheck access on every read, without caching
+   * decisions or modifying rows that may become available again. */
+  private async readAccessibleRows(
+    sql: string, params: string[], visit: (column: (index: number) => any) => void, scope?: ReadScope,
+  ): Promise<void> {
+    await this.readRows(sql, params, col => {
+      const { state } = resolveItemAccess({ libraryKey: col(0), itemKey: col(1) });
+      if (state === 'ready') visit(col);
+      else if (state === 'wait' && scope) scope.complete = false;
+    });
+  }
+
   /**
    * What the store holds for one item under one model: the hash it was
    * indexed at and its chunks counted by text_source. A partial write has
@@ -1006,24 +1020,24 @@ export class VectorStoreSQLite {
   }
 
   /** Completed items by default, plus pending first passes for repair. */
-  async listIndexedIdentities(modelId: string, includePartial = false): Promise<Array<{ libraryKey: string; itemKey: string }>> {
-    if (!includePartial) return this.identitiesByCoverage(modelId, true);
+  async listIndexedIdentities(modelId: string, includePartial = false, scope?: ReadScope): Promise<Array<{ libraryKey: string; itemKey: string }>> {
+    if (!includePartial) return this.identitiesByCoverage(modelId, true, scope);
     await this.ensureInit();
     const rows: Array<{ libraryKey: string; itemKey: string }> = [];
-    await this.readRows(`SELECT i.library_key, i.item_key ${REPAIR_ITEMS} ORDER BY i.item_pk`,
-      [modelId, modelId], col => rows.push({ libraryKey: col(0), itemKey: col(1) }));
+    await this.readAccessibleRows(`SELECT i.library_key, i.item_key ${REPAIR_ITEMS} ORDER BY i.item_pk`,
+      [modelId, modelId], col => rows.push({ libraryKey: col(0), itemKey: col(1) }), scope);
     return rows;
   }
 
-  private async identitiesByCoverage(modelId: string, covered: boolean) {
+  private async identitiesByCoverage(modelId: string, covered: boolean, scope?: ReadScope) {
     await this.ensureInit();
     const rows: Array<{ libraryKey: string; itemKey: string }> = [];
-    await this.readRows(
+    await this.readAccessibleRows(
       `SELECT i.library_key, i.item_key FROM ${DB_NAME}.items i
        WHERE i.library_key != 'orphan' AND ${covered ? '' : 'NOT'} EXISTS (
          SELECT 1 FROM ${DB_NAME}.item_models im WHERE im.item_pk = i.item_pk AND im.model_id = ?
        ) ORDER BY i.item_pk`,
-      [modelId], column => rows.push({ libraryKey: column(0), itemKey: column(1) }));
+      [modelId], column => rows.push({ libraryKey: column(0), itemKey: column(1) }), scope);
     return rows;
   }
 
@@ -1034,8 +1048,10 @@ export class VectorStoreSQLite {
    */
   async countIndexedItemsWithDocumentText(modelId: string): Promise<number> {
     await this.ensureInit();
-    const n = await this.readValue(
-      `SELECT COUNT(DISTINCT im.item_pk)
+    let count = 0;
+    // The v33 item_models primary key guarantees one row per item for this model.
+    await this.readAccessibleRows(
+      `SELECT i.library_key, i.item_key
        FROM ${DB_NAME}.item_models im
        JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
        WHERE im.model_id = ? AND i.library_key != 'orphan'
@@ -1044,27 +1060,27 @@ export class VectorStoreSQLite {
            WHERE c.item_pk = im.item_pk AND c.model_id = im.model_id
              AND c.text_source IN (${DOCUMENT_PARAMS})
          )`,
-      [modelId, ...DOCUMENT_SOURCES]
+      [modelId, ...DOCUMENT_SOURCES], () => { count++; },
     );
-    return Number(n) || 0;
+    return count;
   }
 
   /** Count the same identities that the corresponding listing will return. */
-  async countIndexedItems(modelId: string, includePartial = false): Promise<number> {
+  async countIndexedItems(modelId: string, includePartial = false, scope?: ReadScope): Promise<number> {
     await this.ensureInit();
-    if (includePartial) {
-      return Number(await this.readValue(`SELECT COUNT(*) ${REPAIR_ITEMS}`, [modelId, modelId]));
-    }
-    const n = await this.readValue(
-      `SELECT COUNT(*) FROM ${DB_NAME}.item_models im JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
-        WHERE im.model_id = ? AND i.library_key != 'orphan'`,
-      [modelId]
+    let count = 0;
+    const from = includePartial ? REPAIR_ITEMS :
+      `FROM ${DB_NAME}.item_models im JOIN ${DB_NAME}.items i ON i.item_pk = im.item_pk
+       WHERE im.model_id = ? AND i.library_key != 'orphan'`;
+    await this.readAccessibleRows(
+      `SELECT i.library_key, i.item_key ${from}`,
+      includePartial ? [modelId, modelId] : [modelId], () => { count++; }, scope,
     );
-    return Number(n) || 0;
+    return count;
   }
 
-  async getItemsMissingModel(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>> {
-    return this.identitiesByCoverage(modelId, false);
+  async getItemsMissingModel(modelId: string, scope?: ReadScope): Promise<Array<{ libraryKey: string; itemKey: string }>> {
+    return this.identitiesByCoverage(modelId, false, scope);
   }
 
   /**
@@ -1700,33 +1716,45 @@ export class VectorStoreSQLite {
     }
   }
 
-  /** Read coverage and total at the same revision, excluding orphan items. */
+  /** Count resolved parents and active markers in the same SQLite snapshot. */
   async getCoverage(modelId: string): Promise<{ covered: number; total: number }> {
     await this.ensureInit();
     const counts = { covered: 0, total: 0 };
-    await this.readRows(
-      `SELECT COUNT(im.item_pk), COUNT(*) FROM ${DB_NAME}.items i
+    await this.readAccessibleRows(
+      `SELECT i.library_key, i.item_key, im.item_pk FROM ${DB_NAME}.items i
        LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
        WHERE i.library_key != 'orphan'`, [modelId], col => {
-        counts.covered = Number(col(0));
-        counts.total = Number(col(1));
+        if (col(2) != null) counts.covered++;
+        counts.total++;
       });
     return counts;
   }
 
-  /** Aggregate all chunks per model, including partial writes. Storage counts
+  /** Aggregate visible chunks per model, including partial writes. Storage counts
    * encoded vector bytes only. */
   async getPerModelStats(): Promise<Array<{ modelId: string; items: number; chunks: number; storageBytes: number }>> {
     await this.ensureInit();
     const out: Array<{ modelId: string; items: number; chunks: number; storageBytes: number }> = [];
     // Compute lengths before grouping so the sorter only holds keys and sizes.
     // The subquery LIMIT prevents SQLite from flattening it into the aggregate.
-    await this.readRows(
-      `SELECT model_id, COUNT(DISTINCT item_pk), COUNT(*), SUM(bytes)
-       FROM (SELECT model_id, item_pk, LENGTH(CAST(embedding AS BLOB)) AS bytes
-             FROM ${DB_NAME}.chunks LIMIT -1)
-       GROUP BY model_id ORDER BY model_id`, [], col => {
-        out.push({ modelId: col(0), items: Number(col(1)), chunks: Number(col(2)), storageBytes: Number(col(3)) });
+    await this.readAccessibleRows(
+      `SELECT i.library_key, i.item_key, c.model_id, c.passages, c.bytes
+       FROM (
+         SELECT model_id, item_pk, COUNT(*) AS passages, SUM(bytes) AS bytes
+         FROM (SELECT model_id, item_pk, LENGTH(CAST(embedding AS BLOB)) AS bytes
+               FROM ${DB_NAME}.chunks LIMIT -1)
+         GROUP BY model_id, item_pk
+       ) c JOIN ${DB_NAME}.items i ON i.item_pk = c.item_pk
+       WHERE i.library_key != 'orphan' ORDER BY c.model_id`, [], col => {
+        const modelId = col(2);
+        let current = out[out.length - 1];
+        if (current?.modelId !== modelId) {
+          current = { modelId, items: 0, chunks: 0, storageBytes: 0 };
+          out.push(current);
+        }
+        current.items++;
+        current.chunks += Number(col(3));
+        current.storageBytes += Number(col(4));
       });
     return out;
   }
@@ -1749,37 +1777,33 @@ export class VectorStoreSQLite {
 
   /** Read counts and active-model coverage from one SQLite snapshot. Each
    * identity contributes at most one paper, regardless of models or passages.
-   * Incomplete passages remain in the physical counts but only a committed
+   * Incomplete passages remain in the visible counts but only a committed
    * item_models row counts towards coverage, as in getCoverage(). */
-  async getStats(): Promise<VectorStoreStats> {
+  async getStats(scope?: ReadScope): Promise<VectorStoreStats> {
     await this.ensureInit();
     const modelId = getActiveModelId();
     let totalPapers = 0, indexedPapers = 0, totalChunks = 0, chunksWithLocation = 0, covered = 0;
-    let lastIndexed: Date | null = null;
-    await this.readRows(
-      `SELECT COUNT(*), COUNT(NULLIF(passages, 0)), COALESCE(SUM(passages), 0),
-              COALESCE(SUM(located), 0), COUNT(active_pk),
-              MAX(CASE WHEN passages > 0 THEN indexed_at END)
-         FROM (
-           SELECT i.indexed_at, im.item_pk AS active_pk,
-                  COUNT(c.item_pk) AS passages, COUNT(c.page_number) AS located
-             FROM ${DB_NAME}.items i
-             LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
-             LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
-            WHERE i.library_key != 'orphan'
-            GROUP BY i.item_pk
-         )`,
+    let latest = '';
+    await this.readAccessibleRows(
+      `SELECT i.library_key, i.item_key, i.indexed_at, im.item_pk, COUNT(c.item_pk), COUNT(c.page_number)
+         FROM ${DB_NAME}.items i
+         LEFT JOIN ${DB_NAME}.item_models im ON im.item_pk = i.item_pk AND im.model_id = ?
+         LEFT JOIN ${DB_NAME}.chunks c ON c.item_pk = i.item_pk
+        WHERE i.library_key != 'orphan'
+        GROUP BY i.item_pk`,
       [modelId], col => {
-        totalPapers = Number(col(0));
-        indexedPapers = Number(col(1));
-        totalChunks = Number(col(2));
-        chunksWithLocation = Number(col(3));
-        covered = Number(col(4));
-        if (col(5)) lastIndexed = new Date(String(col(5)));
-      },
+        totalPapers++;
+        if (col(3) != null) covered++;
+        const passages = Number(col(4));
+        if (!passages) return;
+        indexedPapers++;
+        totalChunks += passages;
+        chunksWithLocation += Number(col(5));
+        if (col(2) > latest) latest = col(2);
+      }, scope,
     );
 
-    // Get actual storage size from file
+    // The database size always describes the retained file on disk.
     let storageUsedBytes = 0;
     try {
       const dbPath = this.getDbPath();
@@ -1795,7 +1819,7 @@ export class VectorStoreSQLite {
       avgChunksPerPaper: indexedPapers ? Math.round(totalChunks * 10 / indexedPapers) / 10 : 0,
       modelId, activeModel: modelId,
       coverage: { covered, total: totalPapers },
-      lastIndexed, storageUsedBytes, chunksWithLocation,
+      lastIndexed: latest ? new Date(latest) : null, storageUsedBytes, chunksWithLocation,
       locationCoveragePercent: totalChunks ? Math.round(chunksWithLocation * 100 / totalChunks) : 0,
     };
   }

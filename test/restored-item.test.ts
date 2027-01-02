@@ -64,6 +64,12 @@ for (const writer of ['manual', 'silent']) {
       const restored = outcome === 'commit';
       const expected = restored ? ['RETURN01', 'STAY0002'] : ['STAY0002'];
       assert.deepEqual(invalidated, restored ? [] : [1]);
+      // Cleanup uses committed primary data. Search must also wait for Zotero's
+      // live object to reflect the restore before publishing the retained rows.
+      if (restored) {
+        assert.deepEqual(await matches(), ['STAY0002']);
+        items[0].deleted = false;
+      }
       assert.deepEqual(await matches(), expected);
       for (const table of ['chunks', 'item_models']) {
         assert.deepEqual(db.prepare(`SELECT item_key FROM zotseek.items

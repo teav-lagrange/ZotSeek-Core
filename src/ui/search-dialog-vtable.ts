@@ -8,6 +8,7 @@ import { nativeLog } from '../utils/logger';
 
 import { getIndexingMode } from '../core/index-settings';
 import { SearchResultsTable } from './results-table';
+import { captureResultAccess, watchResultAccess } from './result-access';
 import type { SearchResult } from '../core/search-engine';
 import type { QueryOptions, SearchAPI } from '../core/search-service';
 import type { HybridSearchResult, SearchMode } from '../core/hybrid-search';
@@ -121,6 +122,8 @@ export class ZotSeekDialogVTable {
   private rawResults: HybridSearchResult[] = [];
   // Currently displayed results (may be aggregated in section mode)
   private displayedResults: HybridSearchResult[] = [];
+  private canReuseResults?: () => boolean;
+  private stopWatching?: () => void;
 
   // One running search and at most one replacement. A new edit invalidates
   // the old request immediately, even during the replacement's typing delay.
@@ -200,6 +203,7 @@ export class ZotSeekDialogVTable {
 
       await this.resultsTable.init(win);
       if (this.window !== win || win.closed) return;
+      this.stopWatching = watchResultAccess(win, () => this.checkAccess());
 
       // Bind event handlers
       const searchBtn = doc.getElementById('zotseek-btn');
@@ -358,6 +362,7 @@ export class ZotSeekDialogVTable {
         setGranularity: (g: 'section' | 'location') => this.setGranularity(g),
         getGranularity: () => this.granularity,
         performSearch: () => this.performSearch(),
+        checkAccess: () => this.checkAccess(),
         searchSelection: (text: string, id?: number) => this.searchSelection(text, id),
         addQueryField: () => this.addQueryField(),  // For adding another query
         removeQueryField: (index?: number) => this.removeQueryField(index),  // For removing a query
@@ -410,6 +415,7 @@ export class ZotSeekDialogVTable {
 
   private clearResults(): void {
     const hadRows = this.displayedResults.length > 0;
+    this.canReuseResults = undefined;
     this.rawResults = [];
     this.displayedResults = [];
     this.setOpenButtonEnabled(false);
@@ -418,6 +424,16 @@ export class ZotSeekDialogVTable {
       this.resultsTable?.setQueryTerms([]);
       void this.resultsTable?.clear().catch(error => this.logger.error('Failed to clear results', error));
     }
+  }
+
+  /** Discard the whole stale ranking. The next search refills the top K. */
+  private checkAccess(): boolean {
+    if (!this.canReuseResults || this.canReuseResults()) return true;
+    this.latest = undefined;
+    this.clearResults();
+    this.setSearching(false);
+    this.setStatus(getString('search-notLocal'));
+    return false;
   }
 
   /** All entry points take the same snapshot. Only typing waits for a pause. */
@@ -436,8 +452,10 @@ export class ZotSeekDialogVTable {
     };
     const revision = getZotero()?.ZotSeek?.api?.searchRevision();
     const key = JSON.stringify([queries, mainQuery, options, revision]);
+    // A group can finish loading without an index revision. Coalesce only
+    // in-flight work so an explicit repeat always searches the live scope.
     if (this.latest?.key === key && this.searchTimeout === null &&
-        (this.running || this.rawResults.length)) return this.running;
+        this.running && this.checkAccess()) return this.running;
 
     this.cancelDelay();
     this.pending = undefined;
@@ -504,10 +522,12 @@ export class ZotSeekDialogVTable {
       if (!this.isCurrent(request)) return;
       this.rawResults = raw;
       this.displayedResults = results;
+      this.canReuseResults = captureResultAccess(raw);
+      if (!this.checkAccess()) return;
       this.resultsTable?.setQueryTerms(options.mode === 'semantic'
         ? [] : queries.flatMap(q => q.split(/\s+/)).filter(Boolean));
       await this.resultsTable?.setHybridResults(results);
-      if (!this.isCurrent(request)) return;
+      if (!this.isCurrent(request) || !this.checkAccess()) return;
 
       if (mainQuery) recordSearchQuery(mainQuery);
       this.setSaveCollectionButtonEnabled(results.length > 0);
@@ -808,6 +828,7 @@ export class ZotSeekDialogVTable {
    * Handle double-click / Enter on row
    */
   private onActivate(index: number): void {
+    if (!this.checkAccess()) return;
     const result = this.resultsTable?.getResultAt(index);
     if (result) {
       const localId = result.itemId;
@@ -828,6 +849,7 @@ export class ZotSeekDialogVTable {
    * If single item, opens/navigates to it (with page if available)
    */
   private openSelected(): void {
+    if (!this.checkAccess()) return;
     const results = this.resultsTable?.getSelectedResults() || [];
 
     if (results.length === 0) return;
@@ -883,7 +905,9 @@ export class ZotSeekDialogVTable {
   private showContextMenu(event: MouseEvent, indices: number[]): void {
     this.logger.info(`Context menu triggered with ${indices.length} indices: ${indices.join(', ')}`);
 
-    if (!this.window || indices.length === 0) return;
+    if (!this.window || indices.length === 0 || !this.checkAccess()) return;
+    const snapshot = this.canReuseResults;
+    const stillCurrent = () => snapshot === this.canReuseResults && this.checkAccess();
 
     const doc = this.window.document;
     const results = indices.map(i => this.resultsTable?.getResultAt(i)).filter(Boolean);
@@ -912,6 +936,7 @@ export class ZotSeekDialogVTable {
     const showInLibrary = doc.createElementNS('http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul', 'menuitem');
     showInLibrary.setAttribute('label', itemCount === 1 ? getString('search-showInLibrary') : getString('search-showItemsInLibrary', { count: itemCount }));
     showInLibrary.addEventListener('command', () => {
+      if (!stillCurrent()) return;
       if (itemCount === 1) {
         this.zoteroAPI.selectItem(itemIds[0]);
       } else {
@@ -934,6 +959,7 @@ export class ZotSeekDialogVTable {
     const newCollectionItem = doc.createElementNS('http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul', 'menuitem');
     newCollectionItem.setAttribute('data-l10n-id', 'zotseek-export-addToCollectionNew');
     newCollectionItem.addEventListener('command', async () => {
+      if (!stillCurrent()) return;
       await this.saveItemsAsNewCollection(itemIds, this.suggestedNameForQuery());
     });
     collectionPopup.appendChild(newCollectionItem);
@@ -943,7 +969,7 @@ export class ZotSeekDialogVTable {
     collectionPopup.appendChild(sep);
 
     // Existing collections (fills the rest of the submenu)
-    this.populateCollectionMenu(collectionPopup, itemIds);
+    this.populateCollectionMenu(collectionPopup, itemIds, stillCurrent);
     addToCollection.appendChild(collectionPopup);
     popup.appendChild(addToCollection);
 
@@ -960,7 +986,7 @@ export class ZotSeekDialogVTable {
   /**
    * Populate collection submenu with available collections
    */
-  private populateCollectionMenu(popup: Element, itemIds: number[]): void {
+  private populateCollectionMenu(popup: Element, itemIds: number[], stillCurrent: () => boolean): void {
     const doc = this.window?.document;
     if (!doc) return;
     sharedPopulateCollectionMenu({
@@ -968,7 +994,9 @@ export class ZotSeekDialogVTable {
       items: itemIds,
       doc,
       logger: this.logger,
-      onPickCollection: (collectionID) => this.addItemsToCollection(itemIds, collectionID),
+      onPickCollection: async (collectionID) => {
+        if (stillCurrent()) await this.addItemsToCollection(itemIds, collectionID);
+      },
     });
   }
 
@@ -1042,7 +1070,7 @@ export class ZotSeekDialogVTable {
    * to a new collection.
    */
   private async saveAllResultsAsCollection(): Promise<void> {
-    if (!this.resultsTable) return;
+    if (!this.resultsTable || !this.checkAccess()) return;
     // resultsTable.getResultItemIds() does NOT dedupe; in location-granularity
     // mode each row is a separate chunk with the same itemId. Dedupe here.
     const itemIds = [...new Set(this.resultsTable.getResultItemIds())];
@@ -1109,6 +1137,9 @@ export class ZotSeekDialogVTable {
    * Cleanup (called from XHTML onunload)
    */
   cleanup(): void {
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+    this.canReuseResults = undefined;
     this.cancelDelay();
     this.latest = undefined;
     this.pending = undefined;

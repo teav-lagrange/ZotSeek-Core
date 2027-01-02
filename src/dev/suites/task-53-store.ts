@@ -9,6 +9,7 @@
 import { selfTest, scenario, assertEq, assertTrue } from '../self-test';
 import { vectorStoreSQLite, VectorStoreSQLite, PaperEmbedding } from '../../core/vector-store-sqlite';
 import { getActiveModelId } from '../../core/model-registry';
+import { resolveItemAccess } from '../../core/item-access';
 
 declare const Zotero: any;
 
@@ -71,19 +72,25 @@ selfTest.register('task-53-store', async () => {
         assertEq(other, null, 'unknown model');
       }
     }),
-    await scenario('countIndexedItems and listIndexedIdentities agree with item_models', async () => {
-      const direct = Number(await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB}.item_models im JOIN ${DB}.items i ON i.item_pk = im.item_pk
-          WHERE im.model_id = ? AND i.library_key != 'orphan'`, [modelId]));
+    await scenario('repair counts and lists agree with accessible item_models rows', async () => {
+      let direct = 0, withDocs = 0;
+      await Zotero.DB.queryAsync(
+        `SELECT i.library_key, i.item_key,
+                EXISTS (SELECT 1 FROM ${DB}.chunks c WHERE c.item_pk = im.item_pk AND c.model_id = im.model_id
+                        AND c.text_source IN ('content', 'methods', 'findings', 'fulltext'))
+           FROM ${DB}.item_models im JOIN ${DB}.items i ON i.item_pk = im.item_pk
+          WHERE im.model_id = ? AND i.library_key != 'orphan'`, [modelId], {
+          onRow(row: any) {
+            const libraryKey = row.getResultByIndex(0), itemKey = row.getResultByIndex(1);
+            if (resolveItemAccess({ libraryKey, itemKey }).state !== 'ready') return;
+            direct++;
+            if (row.getResultByIndex(2)) withDocs++;
+          },
+        });
       assertEq(await vectorStoreSQLite.countIndexedItems(modelId), direct, 'countIndexedItems');
       const list = await vectorStoreSQLite.listIndexedIdentities(modelId);
       assertEq(list.length, direct, 'listIndexedIdentities length');
       assertTrue(list.every((x) => !!x.libraryKey && !!x.itemKey), 'every identity has both keys');
-      const withDocs = Number(await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(*) FROM ${DB}.item_models im JOIN ${DB}.items i ON i.item_pk = im.item_pk
-          WHERE im.model_id = ? AND i.library_key != 'orphan'
-            AND EXISTS (SELECT 1 FROM ${DB}.chunks c WHERE c.item_pk = im.item_pk AND c.model_id = im.model_id
-                        AND c.text_source IN ('content', 'methods', 'findings', 'fulltext'))`, [modelId]));
       assertEq(await vectorStoreSQLite.countIndexedItemsWithDocumentText(modelId), withDocs, 'countIndexedItemsWithDocumentText');
     }),
   ];

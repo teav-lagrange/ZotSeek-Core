@@ -15,6 +15,7 @@ zotseek-toolbar-findSimilar = Rechercher des documents similaires
 
 zotseek-pref-title = ZotSeek
 zotseek-pref-indexStatistics = Statistiques de l’index
+zotseek-pref-incompleteScope = Décomptes incomplets. Certaines bibliothèques ou notices sont temporairement indisponibles. Actualisez pour vérifier à nouveau.
 zotseek-pref-papersIndexed = Documents indexés
 zotseek-pref-totalChunks = Nombre de passages
 zotseek-pref-storageUsed = Espace utilisé
@@ -305,6 +306,7 @@ zotseek-notesBackfill-confirmMsg = Documents indexés dont certaines notes ne fi
     Continuer ?
 
 zotseek-repair-title = ZotSeek – Vérifier et réparer l’index
+zotseek-repair-incompleteScope = Seules les notices accessibles peuvent être vérifiées. Relancez la réparation lorsque les autres notices seront disponibles.
 zotseek-repair-confirmMsg = ZotSeek relira les documents indexés avec le modèle actif ({ $count }) et corrigera uniquement les entrées incomplètes ou obsolètes.
 
     Chaque document conserve son mode d’indexation et ses notes déjà indexées. Les documents inchangés sont conservés et les vecteurs des passages inchangés sont réutilisés.

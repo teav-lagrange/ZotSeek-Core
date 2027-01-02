@@ -18,7 +18,8 @@ paths:
         not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same
         action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within
         this response using RRF. Semantic scores are cosine similarities. Read source to see which engines
-        found the item. A keyword hit can receive a semanticScore later.
+        found the item. A keyword hit can receive a semanticScore later. Only items currently accessible
+        in Zotero compete for result slots.
       x-mcp:
         name: search
       parameters:
@@ -154,7 +155,8 @@ paths:
     get:
       operationId: similar
       summary: Find similar papers
-      description: Find papers similar to a known library item, using its stored embeddings. Returns one row per
+      description: Find papers similar to an indexed item. Zotero must be able to resolve both the source and
+        each candidate in their respective libraries. Returns one row per
         paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp
         for clients that only linkify HTTP URLs.
       x-mcp:
@@ -232,9 +234,9 @@ paths:
     get:
       operationId: stats
       summary: Read index status
-      description: Report paper and passage counts, active-model coverage and last indexing time. Ready means at
-        least one paper is covered by the active model. Check coverage for completeness and modelLoaded for
-        pipeline state.
+      description: Report paper and passage counts, active-model coverage and last indexing time for items
+        currently accessible in Zotero. Counts can change as libraries load. Ready means at least one paper
+        is covered by the active model. Check modelLoaded for pipeline state.
       x-mcp:
         name: index_status
       parameters: []
@@ -549,7 +551,7 @@ components:
         - score
         - matchedChunk
     IndexStatus:
-      description: Local index counts and active model status. Item and passage counts exclude orphan records.
+      description: Local index counts and active model status. Counts exclude inaccessible and unresolved items. The file size includes retained data.
       type: object
       properties:
         ready:
@@ -578,7 +580,7 @@ components:
               description: Number of items with a committed indexing record for the active model.
               type: integer
             total:
-              description: Total items known to the index across all models, including pending items. This can differ from the Zotero library size.
+              description: Total accessible items known to the index across all models, including pending items. This can differ from the Zotero library size.
               type: integer
           required:
             - covered

@@ -12,10 +12,11 @@ import type { TextSourceType } from './text-source-type';
 import { EmbeddingPipeline, embeddingPipeline } from './embedding-pipeline';
 import { identityFromItem, localLibraryIDFromKey } from './identity-resolver';
 import { itemDate, itemTitle } from '../utils/item-metadata';
-import { waitForLibraryItems } from '../utils/library-items';
+import { prepareSearchLibrary } from '../utils/library-items';
+import { resolveItemAccess, type ItemAccess } from './item-access';
 import { getActiveModelId } from './model-registry';
 import { bestChunkPerItem, ChunkMatch, countMatchingTerms } from './keyword-backfill';
-import { excludedItems } from './search-scope';
+import { checkResultAccess, excludedItems } from './search-scope';
 import { trackSearch } from './search-activity';
 import { simdShortlist } from './similarity-simd';
 import { checkGeneration, IndexChangedError, indexGeneration } from './index-revision';
@@ -24,13 +25,9 @@ import { SearchIndexError, type CachedEmbedding } from './embedding-cache';
 
 declare const Zotero: any;
 
-/** Load only the libraries represented in the top results. Read live metadata
- * in the shared service so Similar Documents and API callers agree. */
-async function loadResultMetadata(rows: SearchResult[]): Promise<void> {
-  const keys = new Set(rows.filter(r => (r.itemId ?? -1) > 0).map(r => r.libraryKey));
-  await waitForLibraryItems([...keys].map(localLibraryIDFromKey));
+function loadResultMetadata(rows: SearchResult[]): void {
+  checkResultAccess(rows);
   for (const row of rows) {
-    if (!row.itemId || row.itemId < 0) continue;
     try {
       const item = Zotero.Items.get?.(row.itemId);
       if (!item || item.key !== row.itemKey) continue;
@@ -264,8 +261,10 @@ export class SearchEngine {
     checkRevision(revision);
     if (includeDetails) {
       await this.populateChunkText(topResults, revision.model);
-      await loadResultMetadata(topResults);
+      loadResultMetadata(topResults);
       checkRevision(revision);
+    } else {
+      checkResultAccess(topResults);
     }
 
     const searchTime = Date.now() - startTime;
@@ -278,8 +277,7 @@ export class SearchEngine {
    * Find papers similar to a given paper, by local Zotero item ID.
    *
    * Resolves the local item to its stable identity (libraryKey + itemKey) and
-   * delegates to {@link findSimilarByIdentity}. Prefer the identity-keyed
-   * method for any code path that already has stable identity in hand.
+   * checks that it still maps to the requested local ID on each lookup.
    */
   async findSimilar(itemId: number, options: SearchOptions = {}): Promise<SearchResult[]> {
     const item = Zotero.Items.get(itemId);
@@ -290,7 +288,7 @@ export class SearchEngine {
     if (!identity) {
       throw new Error(`findSimilar: unable to resolve identity for item ${itemId}`);
     }
-    return this.findSimilarByIdentity(identity.libraryKey, identity.itemKey, options);
+    return trackSearch(() => this.findSimilarByIdentityInternal(identity.libraryKey, identity.itemKey, options, itemId));
   }
 
   /**
@@ -298,8 +296,7 @@ export class SearchEngine {
    * Uses MaxSim aggregation: returns max similarity across all chunks per document.
    *
    * This is the identity-keyed entry point for "similar documents". Source paper
-   * lookups go through the identity-keyed store API; callers don't need a live
-   * Zotero item.
+   * lookups require a live parent before reading any indexed passage.
    */
   async findSimilarByIdentity(
     libraryKey: string,
@@ -312,9 +309,20 @@ export class SearchEngine {
   private async findSimilarByIdentityInternal(
     libraryKey: string,
     itemKey: string,
-    options: SearchOptions = {}
+    options: SearchOptions,
+    requestedId?: number,
   ): Promise<SearchResult[]> {
-    this.logger.info(`Finding papers similar to (${libraryKey}, ${itemKey})`);
+    const source = { libraryKey, itemKey };
+    const requireSource = () => {
+      const access = resolveItemAccess(source);
+      if (access.state !== 'ready' || (requestedId !== undefined && requestedId !== access.itemId)) {
+        throw new Error(`Paper (${libraryKey}, ${itemKey}) not indexed`);
+      }
+      return access.itemId;
+    };
+    const sourceLibrary = localLibraryIDFromKey(libraryKey);
+    if (sourceLibrary !== null) await prepareSearchLibrary(sourceLibrary);
+    const sourceItemId = requireSource();
 
     const store = this.getStore();
 
@@ -322,10 +330,10 @@ export class SearchEngine {
     if (!store.isReady()) {
       this.logger.info('Store not ready, initializing...');
       await store.init();
+      if (requireSource() !== sourceItemId) throw new IndexChangedError();
     }
 
     const revision = indexRevision();
-    // Get all chunks for the source paper via identity
     const sourceChunks = await store.getItemChunksByIdentity(libraryKey, itemKey);
     checkRevision(revision);
     // The active-model SELECT includes single-chunk papers. A second lookup
@@ -343,19 +351,13 @@ export class SearchEngine {
 
     this.logger.debug(`Source paper has ${validSourceChunks.length} valid chunks`);
 
-    // The stable identity below also excludes an unresolved source.
-    const sourceItemId = sourceChunks[0].itemId;
-    const excludeItemIds =
-      sourceItemId !== undefined && sourceItemId >= 0
-        ? [...(options.excludeItemIds || []), sourceItemId]
-        : [...(options.excludeItemIds || [])];
+    const excludeItemIds = [...(options.excludeItemIds || []), sourceItemId];
     const opts = { ...DEFAULT_OPTIONS, ...options, excludeItemIds };
 
+    const excludeSet = await excludedItems(opts.libraryId, excludeItemIds);
     let embeddings = await this.loadCandidateEmbeddings(opts.libraryId);
     checkRevision(revision);
-    this.logger.info(`Retrieved ${embeddings.length} embedding chunks from store`);
-
-    const excludeSet = await excludedItems(opts.libraryId, excludeItemIds);
+    if (requireSource() !== sourceItemId) throw new IndexChangedError();
     embeddings = embeddings.filter(e => {
       if (e.libraryKey === libraryKey && e.itemKey === itemKey) return false;
       if (e.itemId !== undefined && e.itemId >= 0 && excludeSet.has(e.itemId)) return false;
@@ -381,7 +383,7 @@ export class SearchEngine {
       return float32;
     });
 
-    // MaxSim across both sets of passages. Group by itemPk even without a local ID.
+    // MaxSim across both sets of passages, grouped by the index parent.
     const itemResults = new Map<number, ItemSimilarity>();
 
     const keep = await this.shortlist(sourceFloat32Chunks, validEmbeddings,
@@ -433,7 +435,8 @@ export class SearchEngine {
     results.sort((a, b) => b.similarity - a.similarity);
     const topResults = results.slice(0, opts.topK);
 
-    await loadResultMetadata(topResults);
+    if (requireSource() !== sourceItemId) throw new IndexChangedError();
+    loadResultMetadata(topResults);
     checkRevision(revision);
     this.logger.info(`Found ${topResults.length} similar papers`);
 
@@ -557,10 +560,26 @@ export class SearchEngine {
       const rows = await this.getStore().getAllCached(libraryId, model, generation);
       checkGeneration(indexGeneration(), generation);
       if (model !== getActiveModelId()) throw new SearchIndexError('Model changed during search. Please retry.');
-      // Preserve the library-specific API's local ID without mutating shared rows.
-      return libraryId === undefined ? rows : rows.map(row => ({
-        ...row, libraryId, itemId: row.itemId === -1 ? undefined : row.itemId,
+      // Scope the shared cache before any exclusion, SIMD shortlist or top K.
+      // Resolve each parent once per read, even for long documents.
+      const keys = new Set(rows.map(row => row.libraryKey));
+      await Promise.all([...keys].map(key => {
+        const id = localLibraryIDFromKey(key);
+        return id === null ? false : prepareSearchLibrary(id);
       }));
+      const parents = new Map<number, ItemAccess>();
+      const visible: Candidate[] = [];
+      for (const row of rows) {
+        let access = parents.get(row.itemPk);
+        if (!access) {
+          access = resolveItemAccess(row);
+          parents.set(row.itemPk, access);
+        }
+        if (access.state !== 'ready' || (libraryId !== undefined && access.libraryId !== libraryId)) continue;
+        if (libraryId === undefined && row.itemId === access.itemId) visible.push(row);
+        else visible.push({ ...row, itemId: access.itemId, libraryId });
+      }
+      return visible;
     } catch (error) {
       if (error instanceof SearchIndexError) throw error;
       throw new SearchIndexError(`Could not read the search index: ${error}`);
@@ -635,6 +654,7 @@ export class SearchEngine {
     const termHits = await this.countTermHits(candidates, revision.model, options.terms);
 
     checkRevision(revision);
+    checkResultAccess(candidates);
     return bestChunkPerItem(queryEmbedding, candidates, wanted, { termHits });
   }
 

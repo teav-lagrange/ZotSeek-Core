@@ -16,6 +16,7 @@ function fakeEmbedding(modelId: string, dims: number) {
 
 selfTest.register('task-37c-model-aware-store', async () => {
   await vectorStoreSQLite.deleteItem(LK, IK).catch(() => {});
+  const before = await vectorStoreSQLite.getCoverage('bge-m3');
   await vectorStoreSQLite.put(fakeEmbedding('nomic-embed-text-v1.5', 768));
   await vectorStoreSQLite.put(fakeEmbedding('bge-m3', 1024));
   return [
@@ -41,10 +42,10 @@ selfTest.register('task-37c-model-aware-store', async () => {
       assertTrue(models.has('nomic-embed-text-v1.5') && models.has('bge-m3'),
         'getAllCached exposes per-chunk modelId');
     }),
-    await scenario('coverage counts items per model', async () => {
+    await scenario('an unresolved synthetic key contributes no model coverage', async () => {
       const cov = await vectorStoreSQLite.getCoverage('bge-m3');
-      assertTrue(cov.covered >= 1, 'bge-m3 coverage should include the test item');
-      assertTrue(cov.total >= cov.covered, 'total >= covered');
+      assertEq(cov.covered, before.covered, 'covered');
+      assertEq(cov.total, before.total, 'total');
     }),
     await scenario('deleteChunksForItem scopes to one model', async () => {
       await vectorStoreSQLite.deleteChunksForItem(LK, IK, 'bge-m3');

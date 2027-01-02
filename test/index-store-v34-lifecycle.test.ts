@@ -1,4 +1,6 @@
 import { database } from './helpers/index-v34';
+import { installAccessibleItems } from './helpers/accessible-items';
+import { installZoteroStub } from './helpers/zotero-stub';
 import { barrier } from './helpers/store-shutdown';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -7,6 +9,8 @@ import { IndexStoreV34 } from '../src/core/index-store-v34';
 
 const scope = { modelId: 'a', dimensions: 2, mode: 'full' as const, includeChildNotes: true };
 const id = { libraryKey: 'user', itemKey: 'PAPER001' };
+
+installAccessibleItems(installZoteroStub(), new Map([['1/' + id.itemKey, 1]]));
 
 function save(store: IndexStoreV34, title: string, pass = store.begin(scope)) {
   return store.write(pass, [{

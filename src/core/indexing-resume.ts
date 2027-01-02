@@ -122,8 +122,10 @@ async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string): P
   }
   const store = await ctx.ready();
   if (!store) return;
-  const count = await store.countIndexedItems(modelId, true);
-  if (indexingEngine.stopped || !ownsMarker(raw)) return;
+  const scope = { complete: true };
+  const count = await store.countIndexedItems(modelId, true, scope);
+  // An incomplete scope cannot establish that the saved repair has no work.
+  if (indexingEngine.stopped || !ownsMarker(raw) || !scope.complete) return;
   if (!count || !ctx.confirm(getString('repair-title'), getString('repair-resumeMessage', { count }))) {
     return clearPendingScope(raw);
   }

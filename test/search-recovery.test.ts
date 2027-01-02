@@ -1,4 +1,5 @@
 import { installZoteroStub } from './helpers/zotero-stub';
+import { installAccessibleItems } from './helpers/accessible-items';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
@@ -17,6 +18,7 @@ function fixture(invalidations: number, beforeEmbedding?: () => Promise<void>) {
     id: 1, libraryID: 1, key: 'TARGET01', isRegularItem: () => true,
     getDisplayTitle: () => 'atlas', getCreators: () => [], getField: () => '',
   };
+  installAccessibleItems(z, new Map([['1/' + item.key, item.id]]));
   z.Items.get = () => item;
   z.Items.getAsync = async (id: number | number[]) => Array.isArray(id) ? [item] : item;
   z.Search = class { addCondition() {} async search() { return [1]; } };

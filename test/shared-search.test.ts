@@ -1,13 +1,18 @@
 import { installZoteroStub } from './helpers/zotero-stub';
-import { test } from 'node:test';
+import { installAccessibleItems } from './helpers/accessible-items';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSync } from 'esbuild';
 import { createSearchService } from '../src/core/search-service';
 import type { HybridSearchResult } from '../src/core/hybrid-search';
 import { isSearchInProgress, withSearchPaused } from '../src/core/search-activity';
 
+beforeEach(() => {
+  installAccessibleItems(installZoteroStub(), new Map(Array.from({ length: 151 }, (_, i) => ['1/' + (i + 1), i + 1])));
+});
+
 function hit(itemId: number, score: number): HybridSearchResult {
-  return { itemId, semanticScore: score, rrfScore: score } as HybridSearchResult;
+  return { libraryKey: 'user', itemKey: String(itemId), itemId, semanticScore: score, rrfScore: score } as HybridSearchResult;
 }
 
 test('standalone dialogs cannot instantiate an engine, worker, store or cache', () => {
@@ -31,7 +36,7 @@ test('one engine owns smart weighting, exclusion and the best passage of each it
   const opts = { mode: 'hybrid', autoAdjustWeights: true, excludeItemId: 3 } as const;
   const { raw, results } = await searchService.searchQueries(['q'], opts);
   assert.deepEqual(raw.map(r => r.itemId), [1,2,1]);
-  assert.deepEqual(results, [hit(1,.9), hit(2,.8)]);
+  assert.deepEqual(results, [hit(1,.9), hit(2,.8)].map(({ libraryKey, ...row }) => row));
   const passages = await searchService.searchQueries(['q'], { ...opts, returnAllChunks: true });
   assert.deepEqual(passages.results, raw);
 });

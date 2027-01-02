@@ -10,7 +10,8 @@ import type { SearchAPI } from '../core/search-service';
 import type { SearchResult } from '../core/search-engine';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
-import { itemTitle } from '../utils/item-metadata';
+import type { StableIdentity } from '../core/identity-resolver';
+import { canReuseItem, watchResultAccess } from './result-access';
 import { getString } from '../utils/locale';
 import { exportItemsToNewCollection } from './collection-export';
 
@@ -18,9 +19,10 @@ class SimilarDocumentsDialog {
   private logger: Logger;
   private resultsTable: SearchResultsTable | null = null;
   private results: SearchResult[] = [];
-  private sourceItemId: number | null = null;
+  private source: (StableIdentity & { itemId: number }) | null = null;
   private sourceTitle: string | null = null;
   private activeSearch?: AbortController;
+  private stopWatching?: () => void;
 
   constructor() {
     this.logger = new Logger('SimilarDocumentsDialog');
@@ -42,12 +44,13 @@ class SimilarDocumentsDialog {
       if (windowArgs && !windowArgs.sourceItemId && windowArgs.wrappedJSObject) {
         windowArgs = windowArgs.wrappedJSObject;
       }
-      if (windowArgs?.sourceItemId) {
-        this.sourceItemId = typeof windowArgs.sourceItemId === 'number'
-          ? windowArgs.sourceItemId
-          : parseInt(windowArgs.sourceItemId, 10);
+      if (windowArgs?.sourceItemId && windowArgs.libraryKey && windowArgs.itemKey) {
+        this.source = {
+          itemId: Number(windowArgs.sourceItemId),
+          libraryKey: windowArgs.libraryKey,
+          itemKey: windowArgs.itemKey,
+        };
         this.sourceTitle = windowArgs.sourceTitle || null;
-        this.logger.debug('Source item ID:', this.sourceItemId);
       }
 
       // Initialize the results table
@@ -63,11 +66,10 @@ class SimilarDocumentsDialog {
 
       // Set up event handlers
       this.setupEventHandlers(win);
+      this.stopWatching = watchResultAccess(win, () => this.checkAccess());
 
       // Automatically search for similar documents
-      if (this.sourceItemId) {
-        await this.findSimilarDocuments();
-      }
+      await this.findSimilarDocuments();
 
     } catch (error) {
       this.logger.error('Failed to initialize dialog:', error);
@@ -78,6 +80,20 @@ class SimilarDocumentsDialog {
         this.logger.error('Error stack:', error.stack);
       }
     }
+  }
+
+  /** Source and candidates belong to one ranking. Discard a stale snapshot. */
+  private checkAccess(): boolean {
+    const sourceAvailable = this.source && canReuseItem(this.source);
+    if (sourceAvailable && this.results.every(canReuseItem)) return true;
+    this.activeSearch?.abort();
+    if (!sourceAvailable) this.setSourceInfo('');
+    this.results = [];
+    void this.resultsTable?.clear().catch(error => this.logger.error('Failed to clear results', error));
+    this.setOpenButtonEnabled(false);
+    this.setSaveCollectionButtonEnabled(false);
+    this.setStatus(getString('search-notLocal'), 'info');
+    return false;
   }
 
   /**
@@ -111,10 +127,11 @@ class SimilarDocumentsDialog {
    * Find similar documents to the source item
    */
   private async findSimilarDocuments(): Promise<void> {
-    if (!this.sourceItemId) {
+    if (!this.source) {
       this.setStatus(getString('similar-noSource'), 'error');
       return;
     }
+    if (!this.checkAccess()) return;
 
     this.activeSearch?.abort();
     const controller = new AbortController();
@@ -131,31 +148,14 @@ class SimilarDocumentsDialog {
 
       const api: SearchAPI = Z.ZotSeek.api;
 
-      // Set source document title (passed as primitive, no cross-window access needed)
-      if (this.sourceTitle) {
-        this.setSourceInfo(this.sourceTitle);
-      } else {
-        // Fallback: fetch title from Zotero if not passed
-        try {
-          const sourceItem = await Z.Items.getAsync(this.sourceItemId);
-          if (!isCurrent()) return;
-          if (sourceItem) {
-            const fetchedTitle: string = itemTitle(sourceItem);
-            this.sourceTitle = fetchedTitle;
-            this.setSourceInfo(fetchedTitle);
-          }
-        } catch (e) {
-          if (!isCurrent()) return;
-          this.logger.warn('Could not fetch source item title:', e);
-        }
-      }
+      if (this.sourceTitle) this.setSourceInfo(this.sourceTitle);
 
       // Find similar documents
       this.setStatus(getString('similar-searching'), 'loading');
-      this.logger.debug('Source item ID:', this.sourceItemId);
+      this.logger.debug('Source item ID:', this.source.itemId);
 
       const { topK, minSimilarity } = api.searchPreferences();
-      const results = await api.findSimilar(this.sourceItemId, {
+      const results = await api.findSimilar(this.source.itemId, {
         topK, minSimilarity,
         signal: controller.signal,
         onRetry: () => {
@@ -163,18 +163,14 @@ class SimilarDocumentsDialog {
         },
       });
       if (!isCurrent()) return;
+      this.results = results;
+      if (!this.checkAccess()) return;
+      await this.resultsTable?.setResults(this.results);
+      if (!isCurrent() || !this.checkAccess()) return;
       if (results.length === 0) {
         this.setStatus(getString('similar-noResults'), 'info');
-        this.results = [];
-        await this.resultsTable?.setResults([]);
         return;
       }
-
-      // Store results
-      this.results = results;
-
-      await this.resultsTable?.setResults(this.results);
-      if (!isCurrent()) return;
 
       // Update status
       this.setStatus(getString('similar-found', { count: results.length }), 'success');
@@ -187,7 +183,7 @@ class SimilarDocumentsDialog {
       this.resultsTable?.selectIndex(0);
 
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || !this.checkAccess()) return;
       if ((error as Error)?.name === 'SearchBusyError') {
         this.setStatus(getString('search-indexBusy'), 'error');
         return;
@@ -208,7 +204,7 @@ class SimilarDocumentsDialog {
    * Handle selection change
    */
   private onSelectionChange(indices: number[]): void {
-    this.setOpenButtonEnabled(indices.length > 0);
+    this.setOpenButtonEnabled(indices.length > 0 && this.results.length > 0);
   }
 
   /**
@@ -237,7 +233,7 @@ class SimilarDocumentsDialog {
    * Footer button: export the full results set (deduped) to a new collection.
    */
   private async saveResultsAsCollection(): Promise<void> {
-    if (!this.resultsTable || this.results.length === 0) return;
+    if (!this.resultsTable || this.results.length === 0 || !this.checkAccess()) return;
     // Dedupe: getResultItemIds() returns one entry per row, not per item.
     const itemIds = [...new Set(this.resultsTable.getResultItemIds())];
     if (itemIds.length === 0) return;
@@ -277,7 +273,7 @@ class SimilarDocumentsDialog {
    * Open a specific item
    */
   private openItem(index: number): void {
-    if (index < 0 || index >= this.results.length) return;
+    if (index < 0 || index >= this.results.length || !this.checkAccess()) return;
 
     const result = this.results[index];
     const localId = result.itemId;
@@ -311,7 +307,7 @@ class SimilarDocumentsDialog {
     const statusText = window.document.getElementById('similar-documents-source-text');
     if (statusText) {
       const truncatedTitle = title.length > 80 ? title.substring(0, 77) + '...' : title;
-      statusText.setAttribute('value', getString('similar-similarTo') + truncatedTitle);
+      statusText.setAttribute('value', title ? getString('similar-similarTo') + truncatedTitle : '');
     }
   }
 
@@ -372,11 +368,13 @@ class SimilarDocumentsDialog {
    * Clean up resources
    */
   cleanup(): void {
+    this.stopWatching?.();
+    this.stopWatching = undefined;
     this.activeSearch?.abort();
     this.resultsTable?.destroy();
     this.resultsTable = null;
     this.results = [];
-    this.sourceItemId = null;
+    this.source = null;
     this.sourceTitle = null;
     this.logger.debug('Dialog cleaned up');
   }

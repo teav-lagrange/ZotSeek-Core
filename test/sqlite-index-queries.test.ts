@@ -13,7 +13,8 @@ function passage(itemKey: string, textSource: PaperEmbedding['textSource'],
 }
 
 test('repair counts each covered document once, by passage source even with NULL text', async t => {
-  const { db, store } = await openTestStore();
+  const { db, store, zotero } = await openTestStore();
+  for (let i = 1; i <= 4; i++) zotero.itemIds.set('1/BODY000' + i, i);
   t.after(() => db.close());
   await store.putBatch([
     passage('BODY0001', 'content'),
@@ -26,7 +27,9 @@ test('repair counts each covered document once, by passage source even with NULL
 });
 
 test('repair requires coverage and a document passage for the same item and model', async t => {
-  const { db, store } = await openTestStore();
+  const { db, store, zotero } = await openTestStore();
+  ['SUMMARY1', 'NOTE0001', 'PARTIAL1', 'EMPTY001', 'SWITCH01'].forEach((key, i) =>
+    zotero.itemIds.set('1/' + key, i + 1));
   t.after(() => db.close());
   await store.putBatch([
     passage('SUMMARY1', 'summary'), passage('NOTE0001', 'note'),
@@ -56,7 +59,8 @@ test('repeated input identities preserve the original multiplicity of summaries 
 });
 
 test('reads, updates and deletes target the attached index when main has matching rows', async t => {
-  const { db, store } = await openTestStore();
+  const { db, store, zotero } = await openTestStore();
+  zotero.itemIds.set('1/SHARED01', 1);
   t.after(() => db.close());
   const item = passage('SHARED01', 'summary');
   await store.put(item);
