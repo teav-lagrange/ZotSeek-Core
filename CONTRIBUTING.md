@@ -10,6 +10,12 @@ Open a pull request to `develop`. Follow the [short PR guidelines](AGENTS.md#git
 
 Both `develop` and `main` require a pull request and a merge commit. After merging, delete a temporary branch only when its tip is included in the target and no open PR still needs it. Keep all `release/*` branches and published tags.
 
+## SQLite schema
+
+1. Compare the [annotated v33 SQL](docs/schema/v33.sql) with `createTables` and `createIndexes` in the [store](src/core/vector-store-sqlite.ts). Check column meanings against the read and write paths.
+2. Keep the SQL annotations, source comments, catalogs and diagrams consistent. Follow [Checking the reference](docs/DATABASE.md#checking-the-reference) to inspect the schema in memory and verify the document revision.
+3. Review the [Mermaid diagrams](docs/database/README.md) and their SVG and PNG exports. The `docs:check` command covers the API only.
+
 ## REST and MCP
 
 1. Edit [the local API contract](api/openapi.yaml) using [OpenAPI 3.1.2](https://spec.openapis.org/oas/v3.1.2.html). For setup or usage changes, edit [the MCP guide template](api/mcp-guide.md).

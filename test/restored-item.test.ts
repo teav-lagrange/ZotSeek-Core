@@ -1,5 +1,6 @@
 import { barrier, fixture } from './helpers/store-shutdown';
 import { test } from 'node:test';
+import { installItemProbe } from './helpers/host-reads';
 import assert from 'node:assert/strict';
 import { cleanupObserver } from '../src/core/index-cleanup-observer';
 import { IndexingEngine } from '../src/core/indexing-engine';
@@ -10,6 +11,7 @@ for (const writer of ['manual', 'silent']) {
   for (const outcome of ['commit', 'rollback', 'still trashed']) {
     test('#197 ' + writer + ' cleanup queued behind a restore: ' + outcome, async t => {
       const { store, z, db, hooks } = fixture(t);
+      const reads = installItemProbe(z, db);
       const engine = new IndexingEngine();
       const modelId = getActiveModelId();
       const items = ['RETURN01', 'STAY0002'].map((key, i) => ({
@@ -20,10 +22,8 @@ for (const writer of ['manual', 'silent']) {
       z.Items.get = (id: number) => items[id - 1];
       z.Items.getIDFromLibraryAndKey = (_: number, key: string) => items.find(i => i.key === key)?.id;
       z.prefs.set('zotseek.excludeBooks', false);
-      db.exec(`CREATE TABLE items(itemID INTEGER PRIMARY KEY, libraryID, key);
-        INSERT INTO items VALUES (1,1,'RETURN01'), (2,1,'STAY0002'), (3,2,'RETURN01');
-        CREATE TABLE deletedItems(itemID INTEGER PRIMARY KEY);
-        INSERT INTO deletedItems VALUES (3);`);
+      db.exec(`INSERT INTO hostItems VALUES
+        (1,1,'RETURN01',0), (2,1,'STAY0002',0), (3,2,'RETURN01',1)`);
       const invalidated: number[] = [];
       const errors: string[] = [];
       const observer = cleanupObserver({
@@ -43,7 +43,7 @@ for (const writer of ['manual', 'silent']) {
           textSource: 'summary' as const, embedding: [1, 0], modelId, indexedAt: '2026-01-01', contentHash: 'first',
         })));
         assert.deepEqual(await matches(), ['RETURN01', 'STAY0002']);
-        db.exec('INSERT INTO deletedItems VALUES (1)');
+        db.exec('UPDATE hostItems SET deleted = 1 WHERE id = 1');
         items[0].deleted = true;
         await observer.notify('trash', 'item', [1], {});
         hooks.queued = gate.wait;
@@ -52,7 +52,7 @@ for (const writer of ['manual', 'silent']) {
       // The writer drained the notifier. Its delete is queued, but has no transaction yet.
       await Promise.race([gate.entered, job.then(() => assert.fail('cleanup did not queue'))]);
       if (outcome !== 'still trashed') {
-        db.exec('BEGIN; DELETE FROM deletedItems WHERE itemID = 1');
+        db.exec('BEGIN; UPDATE hostItems SET deleted = 0 WHERE id = 1');
         db.exec(outcome === 'commit' ? 'COMMIT' : 'ROLLBACK');
         // Leave the in-memory flag stale in both directions.
         items[0].deleted = outcome === 'commit';
@@ -60,6 +60,7 @@ for (const writer of ['manual', 'silent']) {
       gate.release();
       await job;
       assert.deepEqual(errors, []);
+      assert.deepEqual(reads, [[1, items[0].key]]);
       const restored = outcome === 'commit';
       const expected = restored ? ['RETURN01', 'STAY0002'] : ['STAY0002'];
       assert.deepEqual(invalidated, restored ? [] : [1]);

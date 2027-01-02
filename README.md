@@ -1,8 +1,8 @@
-# ZotSeek-Core
+# ZotSeek-Core (DO NOT USE, for dev only)
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). Alpha-8.1 updates the documentation for alpha-8. It keeps the same search and indexing behavior. No reindexing is needed when upgrading from alpha-8.
+**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). Alpha-9 improves index cleanup and repair estimates. It keeps the v33 index. Upgrading from alpha-8.2 requires no reindexing.
 
 **Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
 
@@ -32,7 +32,8 @@ Search your Zotero library by meaning, by keyword or both. Find related papers f
 | Search, change settings or repair an index | [User guide](docs/USER_GUIDE.md) |
 | Connect an AI client | [MCP setup](docs/MCP.md#setup) · [Available tools](docs/MCP.md#mcp-tools) · [Data access](docs/MCP.md#security) |
 | Write a script or integrate another plugin | [REST](docs/REST.md) · [OpenAPI 3.1.2 contract](api/openapi.yaml) · [JavaScript API](docs/API.md) |
-| Understand ranking, storage and performance | [Search architecture](docs/SEARCH_ARCHITECTURE.md) |
+| Understand ranking and performance | [Search architecture](docs/SEARCH_ARCHITECTURE.md) |
+| Inspect the SQLite index | [Schema and diagrams](docs/DATABASE.md) · [Annotated v33 SQL](docs/schema/v33.sql) |
 | Build or contribute | [Local build](docs/DEVELOPMENT.md#build-and-test) · [API generation](docs/DEVELOPMENT.md#local-api-reference) · [Contributing](CONTRIBUTING.md) |
 | Review changes | [Changelog](CHANGELOG.md) |
 

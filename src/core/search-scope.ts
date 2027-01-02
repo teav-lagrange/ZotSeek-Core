@@ -23,13 +23,12 @@ export async function collectionLibrary(collectionId: number, libraryId?: number
 export async function excludedItems(libraryId?: number, ids: number[] = []): Promise<Set<number>> {
   const excluded = new Set(ids);
   if (!excludeBooks()) return excluded;
-  const params = [Zotero.ItemTypes.getID('book')];
-  let sql = 'SELECT itemID FROM main.items WHERE itemTypeID = ?';
-  if (libraryId !== undefined) {
-    sql += ' AND libraryID = ?';
-    params.push(libraryId);
-  }
-  for (const id of await Zotero.DB.columnQueryAsync(sql, params)) excluded.add(id);
+  const search = new Zotero.Search();
+  if (libraryId !== undefined) search.libraryID = libraryId;
+  search.addCondition('itemType', 'is', 'book');
+  // Keep the exclusion set complete even while trash cleanup is queued.
+  search.addCondition('includeDeleted', 'true');
+  for (const id of await search.search()) excluded.add(id);
   return excluded;
 }
 

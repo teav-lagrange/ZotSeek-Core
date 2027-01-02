@@ -1,8 +1,10 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
+import { SearchConditions } from './helpers/host-reads';
 import assert from 'node:assert/strict';
 import { getActiveModelId } from '../src/core/model-registry';
 import { SearchEngine } from '../src/core/search-engine';
+import { excludedItems } from '../src/core/search-scope';
 import { HybridSearchEngine } from '../src/core/hybrid-search';
 import { createSearchService } from '../src/core/search-service';
 import { runSearchTool } from '../src/server/http-tools';
@@ -11,7 +13,7 @@ import type { PaperEmbedding } from '../src/core/storage-types';
 type Doc = { title: string; scores: number[]; group?: boolean; book?: boolean; collection?: number };
 
 async function fixture(docs: Doc[]) {
-  const { store, db, zotero: z } = await openTestStore({
+  const { store, zotero: z } = await openTestStore({
     'zotseek.minSimilarityPercent': 5, 'zotseek.topK': 100, 'zotseek.excludeBooks': true,
   });
   const libraries = [
@@ -23,13 +25,10 @@ async function fixture(docs: Doc[]) {
   z.Libraries.get = (id: number) => libraries.find(l => l.libraryID === id);
   z.Groups = { get: (id: number) => id === 34 && libraries[1], getLibraryIDFromGroupID: () => 4 };
   z.Collections = { getAsync: async (id: number) => id === 12 && { libraryID: 4 } };
-  z.ItemTypes = { getID: (type: string) => type === 'book' ? 2 : 1 };
-  db.exec('CREATE TABLE main.items(itemID INTEGER PRIMARY KEY, libraryID INTEGER, itemTypeID INTEGER)');
   const chunks: PaperEmbedding[] = [];
   const items = docs.map(({ title, group, book, scores, collection }, i) => {
     const id = i + 1, key = 'DOC' + String(id).padStart(5,'0'), libraryID = group ? 4 : 1;
     z.itemIds.set(libraryID + '/' + key, id);
-    db.prepare('INSERT INTO main.items VALUES (?, ?, ?)').all(id, libraryID, book ? 2 : 1);
     scores.forEach((value, chunkIndex) => chunks.push({
       libraryKey: group ? 'group:34' : 'user', itemKey: key, title, chunkIndex, textSource: 'content',
       modelId: getActiveModelId(), contentHash: 'seed', indexedAt: '2026-01-01T00:00:00Z',
@@ -44,13 +43,13 @@ async function fixture(docs: Doc[]) {
   z.Items.get = (id: number) => items[id-1];
   z.Items.getAsync = async (id: number | number[]) => Array.isArray(id) ? id.map(z.Items.get) : z.Items.get(id);
   const scopes: number[] = [];
-  z.Search = class {
-    libraryID!: number;
-    conditions = new Map<string,string>();
-    addCondition(field: string, operation: string, value: string) {
-      this.conditions.set(field, value ?? operation);
-    }
+  z.Search = class extends SearchConditions {
     async search() {
+      if (this.books) {
+        return items.filter(item => item.itemType === 'book'
+          && (this.libraryID === undefined || item.libraryID === this.libraryID)).map(item => item.id);
+      }
+      assert.ok(this.libraryID !== undefined);
       scopes.push(this.libraryID);
       const query = this.conditions.get('quicksearch-everything') ?? '';
       const collection = this.conditions.get('collectionID');
@@ -108,6 +107,22 @@ test('both similar-document methods rank papers by stored vectors and omit excer
   assert.equal(rows[0].pageNumber, undefined);
   assert.deepEqual(await api.findSimilar(1, { libraryId: 4, minSimilarity: .9 }), []);
   assert.deepEqual(queries, []);
+});
+
+test('book exclusions follow the live type and library and keep caller exclusions', async () => {
+  const { z } = await fixture([
+    { title: 'personal', scores: [1], book: true },
+    { title: 'group', scores: [1], book: true, group: true },
+    { title: 'article', scores: [1] },
+  ]);
+  assert.deepEqual(await excludedItems(1), new Set([1]));
+  assert.deepEqual(await excludedItems(4, [3]), new Set([2, 3]));
+  assert.deepEqual(await excludedItems(), new Set([1, 2]));
+  z.Items.get(1).itemType = 'journalArticle';
+  assert.deepEqual(await excludedItems(), new Set([2]));
+  z.Prefs.set('zotseek.excludeBooks', false);
+  z.Search = class { constructor() { assert.fail('Unexpected book search'); } };
+  assert.deepEqual(await excludedItems(4, [3]), new Set([3]));
 });
 
 test('the requested window fits 60 eligible records ranked behind 50 books', async () => {

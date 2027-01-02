@@ -1,0 +1,700 @@
+{
+  "core_version": "2.1.0-alpha-8.2",
+  "schema_version": 33,
+  "document_revision": "5c361995",
+  "generated_on_utc": "2027-01-01",
+  "source": "schema/v33.sql",
+  "source_sha256_lf": "5c361995e0a82b8e9efcd305966e46419bd4dd27154356240693edd6ac401b14",
+  "database": "zotseek-core.sqlite",
+  "attached_as": "zotseek",
+  "scope": "Fresh index",
+  "column_catalog": "v33-columns.csv",
+  "tables": [
+    {
+      "name": "metadata",
+      "description": "One index setting, version or ownership marker per key.",
+      "notes": [
+        "The bulk writer also records indexingMode (abstract or full) and lastIndexDurationMs (milliseconds as decimal text). Clearing the index removes these two values and retains the version and ownership markers."
+      ],
+      "column_count": 2,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "key"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_metadata_1",
+          "origin": "pk",
+          "unique": true,
+          "columns": [
+            "key"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "key",
+          "ordinal": 1,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Core uses text names. SQL permits NULL here because this is a rowid table with a non-integer primary key. Core assigns no meaning to a NULL key."
+        },
+        {
+          "name": "value",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Plain text or serialized JSON. Core parses JSON when possible and reads SQL NULL as absent. An initialized index requires both schema_version and schema_owner."
+        }
+      ]
+    },
+    {
+      "name": "items",
+      "description": "One shared identity and metadata snapshot per library and item key, across all models.",
+      "notes": [
+        "The pair (library_key, item_key) is unique. Use item_models for model-specific decisions. A shared item can remain after its passages have been removed."
+      ],
+      "column_count": 11,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk"
+      ],
+      "unique_constraints": [
+        [
+          "library_key",
+          "item_key"
+        ]
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_items_1",
+          "origin": "u",
+          "unique": true,
+          "columns": [
+            "library_key",
+            "item_key"
+          ],
+          "description": null
+        },
+        {
+          "name": "idx_items_identity",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "library_key",
+            "item_key"
+          ],
+          "description": "Lookup by stable identity. This repeats the column order of the unique constraint."
+        },
+        {
+          "name": "idx_items_library_key",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "library_key"
+          ],
+          "description": "Lookup by library scope."
+        },
+        {
+          "name": "idx_items_content_hash",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "content_hash"
+          ],
+          "description": "Lookup by the shared change token."
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": true,
+          "autoincrement": true,
+          "description": "Internal integer row identifier. SQLite allocates it on insertion. Zotero resolves its own local IDs separately."
+        },
+        {
+          "name": "library_key",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Stable library scope. Core uses user for a personal library and group:<groupID> for a server group ID. The reserved orphan value marks the purgeable bucket."
+        },
+        {
+          "name": "item_key",
+          "ordinal": 3,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Stable Zotero item key, normally eight characters. Its scope is the library."
+        },
+        {
+          "name": "title",
+          "ordinal": 4,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Display title captured on write. The extraction path can use Untitled as a fallback."
+        },
+        {
+          "name": "abstract",
+          "ordinal": 5,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Abstract text. NULL means no abstract was stored."
+        },
+        {
+          "name": "model_id",
+          "ordinal": 6,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Model identifier from the last update of this shared snapshot. It may differ from the current search model."
+        },
+        {
+          "name": "indexed_at",
+          "ordinal": 7,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Time assigned to that write, normally an ISO 8601 UTC timestamp."
+        },
+        {
+          "name": "content_hash",
+          "ordinal": 8,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Change token for the shared snapshot. Current writes use a signed 32-bit value in hexadecimal. An empty string can request a retry."
+        },
+        {
+          "name": "was_truncated",
+          "ordinal": 9,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Integer flag. 1 records truncation, including a note or chunk limit. 0 alone does not establish completeness."
+        },
+        {
+          "name": "pages_indexed",
+          "ordinal": 10,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Count of distinct page numbers represented after chunking. May include estimates. Zero when no pages were counted."
+        },
+        {
+          "name": "pages_total",
+          "ordinal": 11,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Source page count when available. Zero can mean unknown or inapplicable."
+        }
+      ]
+    },
+    {
+      "name": "chunks",
+      "description": "One stored passage and vector per item, chunk position and model.",
+      "notes": [
+        "Core resolves child keys and checks ownership in Zotero. Neither key is a foreign key into Zotero. Preserve an excerpt even if its source cannot be opened."
+      ],
+      "column_count": 13,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk",
+        "chunk_index",
+        "model_id"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [
+        {
+          "columns": [
+            "item_pk"
+          ],
+          "referenced_table": "items",
+          "referenced_columns": [
+            "item_pk"
+          ],
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_chunks_1",
+          "origin": "pk",
+          "unique": true,
+          "columns": [
+            "item_pk",
+            "chunk_index",
+            "model_id"
+          ],
+          "description": null
+        },
+        {
+          "name": "idx_chunks_item_pk",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "item_pk"
+          ],
+          "description": "Lookup of passages across models for one item."
+        },
+        {
+          "name": "idx_chunks_page_number",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "page_number"
+          ],
+          "description": "Lookup by stored page number."
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Internal parent identifier, shared across models."
+        },
+        {
+          "name": "chunk_index",
+          "ordinal": 2,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 2,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zero-based passage position within this item and model. Gaps can occur."
+        },
+        {
+          "name": "model_id",
+          "ordinal": 3,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 3,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Embedding model identifier. Interpret each vector in its own model space."
+        },
+        {
+          "name": "chunk_text",
+          "ordinal": 4,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Passage before model-specific prefixes. It can include the title. NULL means no text was stored, including an empty input on the normal write path."
+        },
+        {
+          "name": "text_source",
+          "ordinal": 5,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "The chunker emits summary, content, methods, findings or note. Core also recognizes abstract, title_only and legacy fulltext. Annotation hits are never stored. SQL imposes no list of values."
+        },
+        {
+          "name": "embedding",
+          "ordinal": 6,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Base64 of native Float32Array bytes, four bytes per component. A 768-component vector has 3,072 raw bytes and 4,096 Base64 characters. The reader also supports legacy JSON."
+        },
+        {
+          "name": "page_number",
+          "ordinal": 7,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "One-based page when known. A page without a verified PDF key may be estimated. NULL means no page. Ignore page values on summaries and notes."
+        },
+        {
+          "name": "paragraph_index",
+          "ordinal": 8,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zero-based paragraph position, page-local for page extraction or cumulative in the fallback text. NULL means unavailable."
+        },
+        {
+          "name": "start_char",
+          "ordinal": 9,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Approximate inclusive start in fallback text, in UTF-16 code units. Split passages can share offsets. NULL when unavailable, including page-by-page extraction."
+        },
+        {
+          "name": "end_char",
+          "ordinal": 10,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Approximate exclusive end in fallback text, in UTF-16 code units. NULL when unavailable."
+        },
+        {
+          "name": "bbox",
+          "ordinal": 11,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Optional JSON array [left, top, right, bottom]. Units are unspecified. NULL means no box, as in ordinary batch writes."
+        },
+        {
+          "name": "note_key",
+          "ordinal": 12,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Child note key in the parent library, normally eight characters. NULL for unrelated passages or an unknown note. A recorded key may become stale."
+        },
+        {
+          "name": "attachment_key",
+          "ordinal": 13,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Child PDF key in the parent library, normally eight characters. NULL when no PDF source is established, including cached text without a verified source."
+        }
+      ]
+    },
+    {
+      "name": "item_models",
+      "description": "One stored coverage marker per item and model.",
+      "notes": [
+        "A partial first pass can leave searchable chunks without a marker. A failed refresh can preserve an older marker. Matching on (item_pk, model_id) is an application convention."
+      ],
+      "column_count": 7,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk",
+        "model_id"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [
+        {
+          "columns": [
+            "item_pk"
+          ],
+          "referenced_table": "items",
+          "referenced_columns": [
+            "item_pk"
+          ],
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_item_models_1",
+          "origin": "pk",
+          "unique": true,
+          "columns": [
+            "item_pk",
+            "model_id"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Internal parent identifier."
+        },
+        {
+          "name": "model_id",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 2,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Model to which this coverage marker applies."
+        },
+        {
+          "name": "indexed_at",
+          "ordinal": 3,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "ISO 8601 UTC time supplied for this model's recorded write. An unsuccessful refresh can leave the previous time in place."
+        },
+        {
+          "name": "content_hash",
+          "ordinal": 4,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Change token stored per model. The hexadecimal hash covers passage text, PDF keys with their pages, and note truncation. It omits page numbers for passages without a PDF key, note keys and the model ID. An empty value can request a retry."
+        },
+        {
+          "name": "was_truncated",
+          "ordinal": 5,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Integer flag for this model. 1 records truncation. 0 is not a guarantee of success."
+        },
+        {
+          "name": "pages_indexed",
+          "ordinal": 6,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Distinct pages represented after chunking for this model. Zero if none were counted. This is not a recount of stored passages."
+        },
+        {
+          "name": "pages_total",
+          "ordinal": 7,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Source page count for this model. Zero can mean unknown or inapplicable."
+        }
+      ]
+    },
+    {
+      "name": "orphan_items",
+      "description": "At most one diagnostic record per item_pk for unresolved legacy identities.",
+      "notes": [
+        "Core counts purgeable items by items.library_key = 'orphan'. The purge separately removes diagnostics with orphan_items.library_key = 'orphan'."
+      ],
+      "column_count": 5,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "idx_orphan_items_identity",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "library_key",
+            "item_key"
+          ],
+          "description": "Lookup of diagnostics by recorded identity. This index permits duplicates."
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": true,
+          "autoincrement": false,
+          "description": "Integer row identifier used to correlate with items by convention. SQL does not require the parent to exist."
+        },
+        {
+          "name": "library_key",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Recorded scope. The orphan bucket is distinct from a temporarily unavailable group."
+        },
+        {
+          "name": "item_key",
+          "ordinal": 3,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Recorded item key, interpreted within that scope."
+        },
+        {
+          "name": "detected_at",
+          "ordinal": 4,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Detection time as text. No specific timestamp format is enforced."
+        },
+        {
+          "name": "reason",
+          "ordinal": 5,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Diagnostic text. No fixed list of values is enforced."
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "tables": 5,
+    "columns": 38,
+    "foreign_keys": 2,
+    "explicit_indexes": 6,
+    "automatic_indexes": 4
+  }
+}

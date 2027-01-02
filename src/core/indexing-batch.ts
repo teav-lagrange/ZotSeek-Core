@@ -194,18 +194,18 @@ async function embedChunksWithReuse(
 
 export interface BatchWrite {
   embeddings: PaperEmbedding[];
-  /** `${libraryKey}|${itemKey}` of items written without an item_models row. */
+  /** Skip the item_models write for these `libraryKey|itemKey` pairs. */
   skipItemModelsFor: Set<string>;
   preserveDocumentFor: Set<string>;
-  /** Already-indexed items with a failed chunk: nothing written, old chunks kept. */
+  /** Failed retries that keep the previous passages and any coverage marker. */
   keptOldItemIds: Set<number>;
-  /** Items written with their item_models row, i.e. now counted as indexed. */
+  /** Items scheduled for an item_models write. */
   recordedItemIds: number[];
 }
 
 /**
- * Turn an embedded batch into the rows to write, applying the #53 rule from
- * planBatchWrites: an item with a failed chunk is never recorded as indexed.
+ * Plan passage writes and coverage separately. Failed embeddings, incomplete
+ * PDFs and preserved partial documents cannot advance coverage.
  *
  * @param options.knownUnindexed The caller knows none of these items has
  *   coverage or passages for this model, so failed items need no lookup.

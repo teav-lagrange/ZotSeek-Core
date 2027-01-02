@@ -1,0 +1,34 @@
+table_name,ordinal,column_name,sqlite_type,description,declared_not_null,nullable,default_sql,pk_position,rowid_alias,autoincrement,unique_group,unique_position,referenced_table,referenced_column,on_delete,on_update,schema_version,core_version,document_revision,generated_on_utc
+metadata,1,key,TEXT,Name of the setting. The initializer records schema_version and schema_owner. A bulk run may set lastIndexDurationMs.,true,false,,1,false,false,,,,,,,34,,97165b92,2027-01-02
+metadata,2,value,TEXT,Required text or serialized JSON. Omit the row for an absent setting. Store the last duration in milliseconds as decimal text.,true,false,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+models,1,model_pk,INTEGER,Local integer key allocated by SQLite. Only meaningful in this index.,true,false,,1,true,false,,,,,,,34,,97165b92,2027-01-02
+models,2,model_id,TEXT,Stable identifier supplied by the Core model registry. The application must distinguish incompatible server model revisions.,true,false,,0,false,false,U1,1,,,,,34,,97165b92,2027-01-02
+models,3,dimensions,INTEGER,Positive number of components expected in each vector. Equal dimensions alone do not imply compatible vector spaces.,true,false,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+items,1,item_pk,INTEGER,Internal integer key allocated by SQLite. Resolve the current Zotero item from the stable pair before acting on it.,true,false,,1,true,true,,,,,,,34,,97165b92,2027-01-02
+items,2,library_key,TEXT,"Stable library scope, normally user or group:<groupID>. Use the server group ID for a group library.",true,false,,0,false,false,U1,1,,,,,34,,97165b92,2027-01-02
+items,3,item_key,TEXT,"Zotero parent key, unique within library_key. Local numeric Zotero IDs can change.",true,false,,0,false,false,U1,2,,,,,34,,97165b92,2027-01-02
+items,4,title,TEXT,Display title captured on write. The title and abstract together form the summary source.,true,false,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+items,5,abstract,TEXT,Abstract captured on write. NULL means no abstract was stored.,false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,1,item_pk,INTEGER,Parent bibliographic item. References items.item_pk.,true,false,,1,false,false,,,items,item_pk,CASCADE,NO ACTION,34,,97165b92,2027-01-02
+item_models,2,model_pk,INTEGER,Model used for the requested coverage. References models.model_pk.,true,false,,2,false,false,,,models,model_pk,RESTRICT,NO ACTION,34,,97165b92,2027-01-02
+item_models,3,indexing_mode,TEXT,"Requested scope. abstract covers the summary. intermediate adds every attached HTML snapshot. full also adds all attached PDFs, including supplements.",true,false,,3,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,4,include_child_notes,INTEGER,1 adds every child note to the requested sources in any mode. 0 excludes notes. EPUB is outside all six configurations.,true,false,,4,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,5,indexed_at,TEXT,ISO 8601 UTC timestamp of the last successful coverage for this exact configuration. NULL until first success. A verified empty read (N5) is a success.,false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,6,content_hash,TEXT,Fingerprint of the last successful read for this exact configuration. NULL until first success. Keep it on failure or invalidation.,false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,7,was_truncated,INTEGER,1 records a configured passage limit. A limit alone is not a failure. The writer preserves the relevant result across an unsuccessful refresh.,true,false,0,0,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,8,needs_update,INTEGER,"1 marks pending work, including a change notification or the removal of passages this configuration required. It does not start indexing.",true,false,0,0,false,false,,,,,,,34,,97165b92,2027-01-02
+item_models,9,needs_retry,INTEGER,"1 records an unresolved incident for this configuration, including a failed first attempt. It can coexist with needs_update.",true,false,0,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,1,item_pk,INTEGER,Parent bibliographic item. References items.item_pk.,true,false,,1,false,false,,,items,item_pk,CASCADE,NO ACTION,34,,97165b92,2027-01-02
+chunks,2,chunk_index,INTEGER,Zero-based position within the complete passage set for this item and model. Gaps are allowed. Positions are shared across source types.,true,false,,2,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,3,model_pk,INTEGER,Embedding space for this vector. References models.model_pk.,true,false,,3,false,false,,,models,model_pk,RESTRICT,NO ACTION,34,,97165b92,2027-01-02
+chunks,4,source_type,TEXT,"Origin of the passage. summary is the title and abstract together, html is an attached snapshot, pdf is an attached PDF, and note is a child note.",true,false,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,5,chunk_text,TEXT,Passage before any model-specific prefix. NULL means no passage text was retained.,false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,6,text_source,TEXT,"Required content classification such as summary, content, methods, findings or note. The classifier vocabulary can evolve independently of source_type.",true,false,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,7,embedding,TEXT,"Base64 text encoding of Float32Array bytes. Reject empty and all-space values. The writer validates the encoding, decoded length and model compatibility.",true,false,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,8,page_number,INTEGER,"One-based physical PDF page if verified. NULL for unknown locations, estimated pages and non-PDF sources.",false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,9,paragraph_index,INTEGER,Zero-based integer position in the extraction context. NULL when unavailable.,false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,10,start_char,INTEGER,"Inclusive, zero-based UTF-16 offset in the source text. The position may be approximate. NULL when unavailable.",false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,11,end_char,INTEGER,"Exclusive, zero-based UTF-16 offset in the source text. NULL when unavailable. If both bounds are known, end_char must be at least start_char.",false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,12,bbox,TEXT,"Optional JSON array [left, top, right, bottom] for a passage location. NULL when unavailable.",false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,13,note_key,TEXT,Zotero child note key. Required only for note passages. Resolve it in the parent library and verify ownership.,false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02
+chunks,14,attachment_key,TEXT,"Zotero attachment key. Required for every html or pdf passage, including cached text. Extract and split each attachment separately.",false,true,,0,false,false,,,,,,,34,,97165b92,2027-01-02

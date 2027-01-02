@@ -2,6 +2,7 @@ import { installZoteroStub } from './helpers/zotero-stub';
 import { buildSync } from 'esbuild';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
+import { SearchConditions } from './helpers/host-reads';
 import assert from 'node:assert/strict';
 import { simdShortlist } from '../src/core/similarity-simd';
 import { SearchEngine } from '../src/core/search-engine';
@@ -81,8 +82,12 @@ for (const dim of [768, 1024]) {
 test('book exclusion runs before both SIMD and JavaScript select the top candidate', async () => {
   const { z, engine } = fixture(768);
   z.prefs.set('zotseek.excludeBooks', true);
-  z.ItemTypes = { getID: (type: string) => type === 'book' ? 2 : 1 };
-  z.DB = { columnQueryAsync: async () => [3, 1, 2] };
+  z.Search = class extends SearchConditions {
+    async search() {
+      assert.equal(this.books, true);
+      return [3, 1, 2];
+    }
+  };
   for (const enabled of [true, false]) {
     z.prefs.set('zotseek.simd.enabled', enabled);
     const rows = await engine.search('q', { minSimilarity: .5, topK: 1 });
