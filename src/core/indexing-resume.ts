@@ -1,5 +1,6 @@
 /** Recover the original indexing scope without replaying a destructive rebuild. */
 import { indexingEngine, PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from './indexing-engine';
+import { freezeRequest, describeRequest, type FrozenRequest } from './indexing-v34';
 import { canRunRepair } from './index-integrity';
 import { getActiveModelId } from './model-registry';
 import type { IVectorStore } from './storage-factory';
@@ -32,8 +33,8 @@ interface ResumeContext {
   api: Pick<ZoteroAPI, 'getLibraryItems' | 'getAllLibraryItems' | 'getCollectionItems'>;
   backfill: (store: IVectorStore) => NoteBackfillDeps;
   confirm: (title: string, message: string) => boolean;
-  repair: (modelId: string) => Promise<void>;
-  index: (items: any[], scope: ItemScope) => Promise<void>;
+  repair: (modelId: string, request: FrozenRequest) => Promise<void>;
+  index: (items: any[], scope: ItemScope, request: FrozenRequest) => Promise<void>;
   logger: Pick<Logger, 'info' | 'debug'>;
 }
 
@@ -126,10 +127,12 @@ async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string): P
   const count = await store.countIndexedItems(modelId, true, scope);
   // An incomplete scope cannot establish that the saved repair has no work.
   if (indexingEngine.stopped || !ownsMarker(raw) || !scope.complete) return;
-  if (!count || !ctx.confirm(getString('repair-title'), getString('repair-resumeMessage', { count }))) {
+  const request = freezeRequest(modelId);
+  if (!count || !ctx.confirm(getString('repair-title'),
+    describeRequest(request) + '\n\n' + getString('repair-resumeMessage', { count }))) {
     return clearPendingScope(raw);
   }
-  await ctx.repair(modelId);
+  await ctx.repair(modelId, request);
 }
 
 async function resolveScope(ctx: ResumeContext, scope: ItemScope, store: IVectorStore) {
@@ -162,6 +165,8 @@ async function resolveScope(ctx: ResumeContext, scope: ItemScope, store: IVector
 }
 
 async function resumeItems(ctx: ResumeContext, scope: ItemScope, raw: string): Promise<void> {
+  const backfill = scope.type === 'notes-backfill';
+  if (backfill && !getZotero()?.Prefs.get('zotseek.indexNotes', true)) return;
   const store = await ctx.ready();
   if (!store) return;
   let resolved;
@@ -175,10 +180,14 @@ async function resumeItems(ctx: ResumeContext, scope: ItemScope, raw: string): P
   const { targets } = await indexingEngine.select(store, regular, scope.type === 'notes-backfill' ? 'backfill' : 'bulk');
   if (indexingEngine.stopped || !ownsMarker(raw)) return;
   if (!targets.length) return clearPendingScope(raw);
-  const message = getString('resume-message', { count: targets.length, scope: resolved.label });
+  const request = freezeRequest(getActiveModelId());
+  if (backfill && !request.includeChildNotes) return;
+  const message = describeRequest(request) + '\n\n' +
+    getString('resume-message', { count: targets.length, scope: resolved.label });
   if (!ctx.confirm(getString('resume-title'), message)) return clearPendingScope(raw);
   ctx.logger.info(`Resuming bulk index for ${targets.length} items (${resolved.label})`);
-  await ctx.index(targets, scope);
+  if (backfill && !getZotero()?.Prefs.get('zotseek.indexNotes', true)) return;
+  await ctx.index(targets, scope, request);
 }
 
 export async function checkAndOfferResume(ctx: ResumeContext): Promise<void> {

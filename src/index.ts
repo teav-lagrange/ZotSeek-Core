@@ -17,7 +17,7 @@ import { indexingEngine, PENDING_INDEX_SCOPE } from './core/indexing-engine';
 import { hasExcludeTag } from './core/index-settings';
 import { runIndexRepair } from './core/index-repair';
 import { ZoteroAPI } from './utils/zotero-api';
-import { getIndexingMode } from './utils/chunker';
+import { freezeRequest, describeRequest, ReductionDeclined, type FrozenRequest } from './core/indexing-v34';
 import { getZotero } from './utils/zotero-helper';
 import { itemTitle } from './utils/item-metadata';
 import { autoIndexManager, isNoteIndexingEnabled } from './core/auto-index-manager';
@@ -72,8 +72,8 @@ function invalidateItems(ids?: number[]): void {
   itemTreeIndexColumn.invalidate(ids);
 }
 
-const REPAIR_DONE_PREF = 'zotseek.repair.done';
-const REPAIR_OFFERED_PREF = 'zotseek.repair.offered';
+const REPAIR_DONE_PREF = 'zotseek.v34.repair.done';
+const REPAIR_OFFERED_PREF = 'zotseek.v34.repair.offered';
 
 /** Record a finished repair for the model, so it is neither offered nor needed again. */
 function recordRepairDone(modelId: string, completed: boolean): void {
@@ -123,7 +123,7 @@ async function repairEstimateArgs(
  * Module-level (pitfall #6); the confirm is injectable for the self-test.
  */
 async function maybeOfferRepair(
-  plugin: { isIndexing(): boolean; runRepair(): Promise<void> },
+  plugin: { isIndexing(): boolean; runRepair(request: FrozenRequest): Promise<void> },
   store: Pick<IVectorStore, 'countIndexedItems' | 'countIndexedItemsWithDocumentText'>,
   confirm: (title: string, message: string) => boolean = confirmRepairOffer,
 ): Promise<'offered' | 'marked-done' | 'nothing'> {
@@ -144,11 +144,12 @@ async function maybeOfferRepair(
   const estimate = await repairEstimateArgs(store, modelId, indexedCount);
   if (indexingEngine.stopped) return 'nothing';
   Zotero.Prefs.set(REPAIR_OFFERED_PREF, JSON.stringify({ ...offered, [modelId]: REPAIR_VERSION }), true);
+  const request = freezeRequest(modelId);
   const checkNow = confirm(
     getString('repair-offer-title'),
-    getString('repair-offer-message', { count: indexedCount, ...estimate })
+    describeRequest(request) + '\n\n' + getString('repair-offer-message', { count: indexedCount, ...estimate })
   );
-  if (checkNow && !indexingEngine.stopped) await plugin.runRepair();
+  if (checkNow && !indexingEngine.stopped) await plugin.runRepair(request);
   return 'offered';
 }
 
@@ -248,8 +249,8 @@ class ZotSeekPlugin {
       api: this.zoteroAPI,
       backfill: makeNoteBackfillDeps,
       confirm: (title, message) => Services.prompt.confirm(getZotero().getMainWindow(), title, message),
-      repair: modelId => this.runRepairWithProgress(modelId),
-      index: (items, scope) => this.indexItems(items, scope),
+      repair: (modelId, request) => this.runRepairWithProgress(modelId, undefined, request),
+      index: (items, scope, request) => this.indexItems(items, scope, false, request),
       logger: this.logger,
     });
   }
@@ -260,8 +261,8 @@ class ZotSeekPlugin {
   private initAutoIndexManager(): void {
     // Set callback to index items (silent mode for auto-indexing)
     autoIndexManager.setIndexCallback(async (items: any[]) => {
-      await this.indexItemsSilent(items);
-    });
+      await this.indexItemsSilent(items, true);
+    }, invalidateItems);
 
     // Set vector store reference for checking indexed status
     if (this.vectorStore) {
@@ -302,9 +303,9 @@ class ZotSeekPlugin {
   private async initializeCore(): Promise<void> {
     this.logger.info('Initializing core modules...');
 
-    // Obtain the shared store here. Registering the status column opens
-    // SQLite during startup. The embedding model loads separately on demand.
+    // Validate the separate v34 file before exposing readers to the host.
     this.vectorStore = getVectorStore();
+    await this.vectorStore.init();
 
     this.initialized = true;
   }
@@ -656,11 +657,8 @@ class ZotSeekPlugin {
   /**
    * Backfill note text into items that are already in the index.
    *
-   * Update Library Index decides what to skip by presence, not by content, so
-   * switching note indexing on leaves an already-indexed library exactly as it
-   * was: the items whose notes are missing are precisely the ones that path
-   * refuses to touch. This is the one bulk action that re-indexes items that
-   * are already there, and it is limited to the items that can gain from it.
+   * Restrict the pass to indexed parents with child notes. The same
+   * fingerprint and retry checks apply as for a library update.
    */
   private async onBackfillNotes(): Promise<void> {
     if (this.indexing) {
@@ -732,6 +730,7 @@ class ZotSeekPlugin {
     if (!this.vectorStore) return;
 
     const modelId = getActiveModelId();
+    const request = freezeRequest(modelId);
     const scope = { complete: true };
     const count = await this.vectorStore.countIndexedItems(modelId, true, scope);
     if (count === 0) {
@@ -744,10 +743,11 @@ class ZotSeekPlugin {
       Z.getMainWindow(),
       getString('repair-title'),
       (scope.complete ? '' : getString('repair-incompleteScope') + '\n\n') +
+        describeRequest(request) + '\n\n' +
         getString('repair-confirmMsg', { count, ...estimate })
     );
     if (!confirmed) return;
-    await this.repairItems(modelId);
+    await this.repairItems(modelId, undefined, request);
   }
 
   /**
@@ -772,7 +772,7 @@ class ZotSeekPlugin {
     const outcome = await maybeOfferRepair(
       {
         isIndexing: () => this.indexing,
-        runRepair: () => this.runRepairWithProgress(getActiveModelId()),
+        runRepair: request => this.runRepairWithProgress(request.modelId, undefined, request),
       },
       this.vectorStore,
     );
@@ -788,15 +788,15 @@ class ZotSeekPlugin {
    * @param items Check only these items (diagnostics); a partial run never
    *   marks the model as done.
    */
-  public async runRepairWithProgress(modelId: string, items?: any[]): Promise<void> {
+  public async runRepairWithProgress(modelId: string, items?: any[], request = freezeRequest(modelId)): Promise<void> {
     if (this.indexing) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
-    return indexingEngine.run(() => this.repairItems(modelId, items));
+    return indexingEngine.run(() => this.repairItems(modelId, items, request));
   }
 
-  private async repairItems(modelId: string, items?: any[]): Promise<void> {
+  private async repairItems(modelId: string, items?: any[], request = freezeRequest(modelId)): Promise<void> {
     await this.ensureStoreReady();
     if (!this.vectorStore) return;
     const startedAt = Date.now();
@@ -806,13 +806,13 @@ class ZotSeekPlugin {
     });
     try {
       progress.updateProgress(getString('repair-starting'), null);
-      const { summary, completed, scopeComplete } = await runIndexRepair({
-        store: this.vectorStore, logger: this.logger, modelId, progress, items,
+      const { summary, completed, scopeComplete, cancelled } = await runIndexRepair({
+        store: this.vectorStore, logger: this.logger, modelId, progress, items, request,
       }, invalidateItems);
       if (indexingEngine.stopped) return;
       recordRepairDone(modelId, completed && scopeComplete);
       if (!completed) {
-        if (progress.isCancelled()) {
+        if (cancelled || progress.isCancelled()) {
           showQuickNotification(getString('repair-cancelled'), 'default', 3000);
         } else {
           progress.error(getString('repair-modelChanged'), true);
@@ -883,31 +883,27 @@ class ZotSeekPlugin {
   }
 
   /**
-   * Index items for semantic search. Only an explicit 'abstract' value for
-   * zotseek.indexingMode selects Abstract only. The default is 'full' (Full
-   * paper), including for missing or obsolete values such as 'fulltext'.
-   * zotseek.indexNotes controls child notes independently in both modes.
-   *
-   * Implements checkpoint/incremental saving:
-   * - Checks active-model summaries and child notes before skipping an item
-   * - Saves embeddings in batches of ~10 items (prevents total loss on crash)
-   * - Memory efficient (only one batch in memory at a time)
+   * Recheck the requested sources with one frozen model and configuration.
+   * Each checkpoint commits at most ten parents.
    *
    * @param scope - Optional scope marker used to persist "this bulk run is in
    *                progress" so the next startup can offer to resume it after
    *                a crash or sleep. Pass undefined for one-off runs.
    */
-  private async indexItems(items: any[], scope?: BulkScope, rebuild = false): Promise<void> {
+  private async indexItems(items: any[], scope?: BulkScope, rebuild = false, request?: FrozenRequest): Promise<void> {
     try {
-      const outcome = await runBulkIndex(this.indexingContext, items, scope, rebuild);
+      const outcome = await runBulkIndex(this.indexingContext, items, scope, rebuild, indexingEngine, request);
       if (outcome.status === 'busy') this.showAlert(getString('indexing-alreadyInProgress'));
     } catch (error: any) {
       this.showAlert(getString('indexing-failed', { error: error?.message || String(error) }));
     }
   }
 
-  private async indexItemsSilent(items: any[]): Promise<void> {
-    return indexingEngine.auto(items, current => runAutoIndex(this.indexingContext, current));
+  private async indexItemsSilent(items: any[], fromNotifier = false): Promise<void> {
+    return indexingEngine.auto(items, async current => {
+      if (fromNotifier && !Zotero.Prefs.get('zotseek.autoIndex', true)) return;
+      await runAutoIndex(this.indexingContext, current);
+    });
   }
 
   /**
@@ -1017,6 +1013,7 @@ class ZotSeekPlugin {
     // Capture once — used for getItemsMissingModel and logging; embed() returns
     // the modelId it actually used so chunks carry it rather than this snapshot.
     const activeModelId = getActiveModelId();
+    const request = freezeRequest(activeModelId);
 
     const progressWin = new StableProgressWindow({
       title: getString('indexing-progressTitle'),
@@ -1048,7 +1045,7 @@ class ZotSeekPlugin {
       progressWin.updateProgress(getString('indexing-loadingModel'));
       const { recorded: totalItemsIndexed, chunks: totalChunksIndexed, failed: totalFailedChunks } =
         await indexingEngine.process(this.vectorStore!, this.logger, zoteroItems, activeModelId, {
-          kind: 'model', mode: getIndexingMode(Z),
+          kind: 'model', request,
           checkpoint: async () => {
             await progressWin.waitIfPaused();
             if (progressWin.isCancelled()) throw new Error('Model coverage cancelled');
@@ -1066,6 +1063,10 @@ class ZotSeekPlugin {
 
 
     } catch (error: any) {
+      if (error instanceof ReductionDeclined) {
+        progressWin.complete(getString('indexing-cancelled'));
+        return;
+      }
       if (progressWin.isCancelled()) return;
       this.logger.error(`reindexForActiveModel failed: ${error?.message || error}`);
 

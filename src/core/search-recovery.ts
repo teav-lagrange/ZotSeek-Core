@@ -1,3 +1,4 @@
+import { sourceFilter } from './index-settings';
 import { getString } from '../utils/locale';
 import { getActiveModelId } from './model-registry';
 import { checkGeneration, IndexChangedError, indexGeneration, pauseWrites, SearchIndexError } from './index-revision';
@@ -27,6 +28,7 @@ export async function withConsistentSearch<T>(
 ): Promise<T> {
   const index = indexGeneration();
   const vectors = new Map<string, Promise<Float32Array>>();
+  const filter = keywordOnly ? undefined : sourceFilter();
   const model = keywordOnly ? undefined : getActiveModelId();
   let deadline = Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,6 +40,9 @@ export async function withConsistentSearch<T>(
   function checkRequest() {
     if (signal?.aborted) throw cancelled();
     if (Date.now() >= deadline) throw new SearchBusyError();
+    if (!keywordOnly && filter !== sourceFilter()) {
+      throw new SearchIndexError('Indexing scope changed during search. Please retry.');
+    }
     if (!keywordOnly && model !== getActiveModelId()) {
       throw new SearchIndexError('Model changed during search. Please retry.');
     }

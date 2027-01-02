@@ -108,35 +108,19 @@ limit. In passage view, fusion assigns keyword evidence to the semantic
 passages of the same item. Only items absent from the semantic branch need
 a separate keyword row and an excerpt lookup.
 
-`src/core/indexing-engine.ts` admits one writer at a time. Library rebuilds reserve the writer before either prompt. Refusing leaves the old index and pending scope intact. A failed compacting move reopens the original file before deferred cleanup. The writer collects automatic
-changes received while busy, resolves the latest items by ID and drops deleted
-items before replay. `process()` handles batches of up to ten items. Each
-batch calls `writeIndexBatch()` in `src/core/indexing-batch.ts` to reuse or
-generate vectors, check the active model and item identities, and commit
-through a single `putBatch()` call. Each insert binds up to 36 passages
-(13 parameters each, within the 480-parameter budget). All inserts and any replacements share one transaction.
-Only a completed transaction advances
-the recorded item count. Repair reads the original extraction policy in
-`src/core/index-repair.ts`.
+The [engine](../src/core/indexing-engine.ts) admits one writer at a time.
+The [active pipeline](../src/core/indexing-v34.ts) freezes model, mode,
+child-note setting and limits. It reads each selected source and checks the
+[versioned fingerprint](database/v34.md#fingerprint-v1) for the exact request.
+A batch of up to ten parents shares one transaction. Only a committed batch
+advances progress. The writer also rechecks access inside the transaction.
 
-When automatic indexing or note backfill runs in abstract mode, it reads the
-active model's stored body text and chunk numbers for change detection. It
-keeps those rows, vectors and page coverage in place, even with the PDF offline.
-New summary and note chunks use free slots. A collision rolls back the batch.
-The store resolves each inserted item by its unique library and item keys so
-an unrelated full-text write on the same connection cannot change its identity.
-
-A new index starts at v33 with `schema_owner=zotseek-core`. [The schema guard](../src/core/index-schema.ts) checks ownership, version and columns. If no Core file exists, only a compatible v10 `zotseek.sqlite` can seed it. Core uses a SQLite snapshot, adds the nullable PDF key and stamps the copy in a transaction. The new file is published after validation. [Upgrade instructions](USER_GUIDE.md#back-up-or-upgrade-an-index) cover alpha-2 and other incompatible indexes.
-
-The [indexing engine](../src/core/indexing-engine.ts) commits batches of up to
-ten items. The [resume handler](../src/core/indexing-resume.ts) can save a new
-scope for a library, collection, notes backfill or repair job starting with
-at least 25 items. It stores no position in the input list. At startup it
-checks the current scope from the beginning and asks for confirmation if
-work remains. A resumed rebuild skips unchanged items without clearing the
-index again. Notes backfill uses the original library IDs. Repair rechecks
-the indexed items for the same model. [API callers](API.md#retry-an-interrupted-call)
-must retry their own requests.
+The [resume handler](../src/core/indexing-resume.ts) can save a v34 scope for
+a library, collection, notes backfill or repair job starting with at least
+25 items. It asks for confirmation of the settings before rechecking the
+current items from the beginning. A resumed rebuild never clears the index
+again. Repair keeps its original model. [API callers](API.md#retry-an-interrupted-call)
+retry their own requests.
 
 When Zotero grants a quit, Core stops the writer before progress windows
 unload. Explicit cancellation clears the matching marker. During a restart,
@@ -149,22 +133,19 @@ deletions before replaying automatic changes, including when a writer fails.
 For a trash notification, Core reloads the item through the Zotero API
 inside the cleanup transaction and deletes passages only if the item is
 still in the trash. Permanent deletions use the captured identity directly.
-Leaving a group invalidates local IDs and preserves its embeddings. An
-explicit orphan purge removes chunks, model coverage and item rows in one
-transaction for the reserved `orphan` library key.
+Leaving a group invalidates local IDs and preserves its embeddings.
+The [observer](../src/core/auto-index-manager.ts) marks affected requests
+for update even when automatic indexing is disabled. It can recover a
+deleted child's parent from stored source keys.
 
-Normal indexing and searches share the existing embedding pipeline and
-SQLite store. Maintenance operations, including switching models and
-compacting the database, wait for active queries to finish before admitting
-new ones. Stores on the same connection share attachment checks and wait
-for file replacement to finish before starting a new read. After a failed
-move, compaction reopens the original file.
+Search and indexing share an embedding pipeline. Maintenance operations
+such as switching models and compacting the database wait for active queries.
+The store serializes SQLite operations on its dedicated connection.
 
 A rebuild requires two confirmations. The second names the scope to
 repopulate. The writer selects eligible items and prepares the active
 model before clearing the index. The clear removes all libraries, all models
-and the last writing mode and duration in one transaction. Schema and migration
-metadata survive. Subsequent batches cover only the confirmed scope and active
+and the last duration in one transaction. Schema and ownership markers survive. Subsequent batches cover only the confirmed scope and active
 model. Cancelling after the clear can leave a partial index.
 
 ## Search Modes
@@ -570,7 +551,7 @@ For comparison, the [Python LangChain `TextSplitter` at revision `fa7da1c`](http
 
 ### Note Text Chunking
 
-Child notes are a separate text source (`note`, issue #50), gated by `zotseek.indexNotes` (default `false`) and applied in both indexing modes. When enabled, `collectNoteChunks()` (`src/core/text-extractor.ts`) reads every child note via `item.getNotes()`, converts each note's HTML body to plain text with `noteHtmlToText()` (`src/utils/note-text.ts`), and chunks **each note separately**:
+Child notes are a separate text source (`note`, issue #50), gated by `zotseek.indexNotes` (default `false`) and applied in both indexing modes. When enabled, [`readSources()`](../src/core/sources-v34.ts) reads every child note via `item.getNotes()`, converts each note's HTML body to plain text with `noteHtmlToText()` (`src/utils/note-text.ts`), and chunks **each note separately**:
 
 ```
 item.getNotes() → [noteId, ...]
@@ -584,13 +565,13 @@ chunkNotesEx(title, [{key, text}, ...], options)
         │         as the main content), then indices re-based across the
         │         combined set and maxChunksPerPaper applied to that set
         ▼
-Chunk[] with type 'note', optional noteKey ─► appended to the item's other chunks
+Chunk[] with type 'note', required noteKey ─► appended to the item's other chunks
                                             BEFORE the content hash is computed
 ```
 
 Keeping notes separate prevents short notes from sharing one vector. It also lets the indexer reuse unchanged passages when a different note is edited.
 
-Because note chunks are appended before `hashContent()` runs, editing a note's text changes the item's content hash exactly like editing the PDF would, which is what makes silent re-indexing pick up note edits.
+Note keys and passage text contribute to the full fingerprint.
 
 The notes share a separate per-item budget. `chunkNotesEx()` splits each passage at the worker's 8,000 UTF-16 unit limit before applying the budget. The worker rejects oversized document input. Query shortening remains independent. A note suffix omitted by the budget sets the partial-coverage flag.
 
@@ -602,129 +583,28 @@ A note chunk can carry the child note’s stable eight-character `noteKey`. Acti
 
 ### Note Backfill for Already-Indexed Items
 
-Enabling child note indexing does not start a job. **Update Entire Library**
-compares enabled notes with stored passages. **Add Note Text to Existing Items**
-restricts the scan to indexed papers with child notes in the selected libraries.
-
-```
-onBackfillNotes()
-        │
-        ├── zotseek.indexNotes off ──► refuse and say so (nothing to add)
-        │
-        ▼
-libraryIds from zotseek.indexScope        'user' → [userLibraryID]
-        │                                 'all'  → every user/group library
-        ▼
-collectNoteBackfillItems()  (src/utils/note-backfill.ts)
-        │   per item, cheapest rule first:
-        │     regular item, not trashed, not exclusion-tagged
-        │     has >= 1 child note that is not in the trash
-        │     ALREADY indexed under the active model  ◄── one DB query,
-        │                                                 reached only by
-        │                                                 items with notes
-        ▼
-indexItems(candidates, { type: 'notes-backfill', libraryIds })
-```
-
-The `notes-backfill` scope uses the same checkpoints, progress controls and [restart threshold](USER_GUIDE.md#resume-an-interrupted-job) as a library or collection update.
-
-| Behaviour | Ordinary bulk run | Notes backfill |
-|-----------|-------------------|----------------|
-| Selection | New or changed items | Indexed items with notes |
-| Vector reuse | Checkpoints containing updates | All checkpoints |
-| Replacement guards | Changed items | All items |
-
-In Full paper mode, backfill reads each candidate’s document again.
-If a previously indexed PDF is still attached but unreadable,
-`filterReindexTargets()` can preserve its passages for a later retry.
-An unchanged content hash lets ZotSeek skip embedding and writing.
-For changed items, `splitReusable()` reuses vectors for unchanged text.
-
-Resuming rebuilds the candidate list. A paper already reached can be read
-again, even if the comparison finds nothing left to write.
+Enabling child notes changes the request. The backfill command selects
+already indexed parents with child notes. Like Update it rechecks the full
+request and can reuse unchanged vectors. Disabling notes immediately filters
+semantic results. A [reduction](indexing/operations.md#reducing-scope)
+requires confirmation before deleting passages.
 
 ### Partial Writes: Failed Chunks Never Count as Indexed
 
-Until 1.23.0 an item with a chunk that failed to embed was written with the chunks that did embed and an `item_models` row carrying the content hash of the **full** extracted text (#53). Every later run then skipped it: bulk indexing because the item was present, auto-index because the hash matched. The missing passages were never retried and nothing showed it.
-
-All indexing modes use `writeIndexBatch()` and `planBatchWrites()`. A local embedding failure after retry marks the affected item. A failed server request aborts the batch. The table shows how the engine handles individual failed chunks.
-
-| Item | Chunks written | `item_models` row |
-|------|----------------|-------------------|
-| No failed chunk | all | written |
-| Failed chunk, first time under this model | the ones that embedded, replacing any from an earlier attempt | **none**: the item still counts as not indexed, so the next run retries it |
-| Failed chunk, already indexed under this model | **none**: its old chunks stay | **unchanged**: the old hash makes the next edit or repair retry it |
-
-The last row means a failed re-index never leaves an item worse than it was before the run. `putBatch(…, { skipItemModelsFor })` is the store side: those items get their chunks without an `item_models` upsert.
-
-A first full-text read with failed PDF pages uses the same partial-write rule. A readable summary, notes and verified pages can be searched immediately. If the file and cache are both unavailable, a summary alone can be pending. Update and repair check active-model passages even when there is no coverage row. Completed abstract-only and image-only entries retain their original scope. Older complete summary-only entries cannot establish whether a PDF was originally missing.
+An incomplete first attempt can contribute verified passages. The writer
+records a retry without a success date or fingerprint. If this request
+already succeeded, an incomplete refresh retains the verified title,
+passages, links and vectors together. Confirmed deletions still take effect.
+[Tests](../test/indexing-v34.test.ts) compare the actual content across
+a failed refresh and a restart.
 
 ### Index Repair (Verify and Repair Index)
 
-The repair pass checks for partial writes (#53), missing note links (#52),
-outdated reference filtering (#68) and missing or changed PDF locations.
-The item hash includes the text, PDF key and physical page when known.
-Embedding reuse compares text alone, so restoring a source link can reuse
-the existing vector.
-
-```
-runIndexRepair(context, invalidate)          (src/core/index-repair.ts)
-        │   stops at once, and between items, if getActiveModelId() !== modelId
-        ▼
-listIndexedIdentities(modelId, true)               coverage or passages for this model,
-        │                                          any library, whatever indexScope says now
-        ▼
-per item:
-  missing / trashed ─────────────────────────────► skipped, counted
-  getItemChunkProfile()  hash, chunk count by text_source, note chunks without note_key
-        │
-        ├── full mode, required document unavailable ──► kept as is
-        │
-        ▼
-  extract the way it was indexed:
-    mode  = 'full' for document chunks
-            'abstract' for completed items with just a summary or notes
-            a partial summary with an attached PDF stays pending in abstract mode
-            and can retry the PDF when full mode is enabled
-    notes = skip notes if there are no stored note passages
-            with note indexing on, read the current child notes
-            with note indexing off, keep stored passages for surviving keys
-    chunk size and cap from the current preferences
-        │
-        ├── full mode, PDF still unreadable ──────────────► keep existing passages
-        │
-        ▼
-  repairReasons(profile, extracted)
-        ├── []  ───────────────────────────────────► untouched: no write, no indexed_at bump
-        └── content-changed | chunk-count-differs | note-links-missing
-                │
-                ▼
-        embedChunksWithReuse → buildBatchWrite → putBatch(replaceItems)
-```
-
-For a verified PDF, repair checks the source identified by the stored page passages. An offline supplement cannot block repair of a readable article. For full-text items without a verified PDF key, `keepExistingWhenFileMissing()` checks all PDF and snapshot files before extraction. Zotero can return cached text even when the file is absent.
-
-Auto-index batches that arrive while the pass (or any other run) holds the indexer are not dropped: `indexItemsSilent()` adds them to a deferred set, and the `finally` of every run hands them back to auto-indexing once the indexer is free.
-
-Repair preserves each paper’s indexed mode. Switching to Abstract therefore leaves a previously indexed PDF intact. Use the notes backfill to add notes to papers that have no note passages.
-
-With `indexNotes` off, Repair, Update and automatic indexing preserve the saved text for each surviving child-note key. An edited note keeps its old indexed text. New keys contribute no text. The extractor checks child identities without reading their bodies and removes passages only for confirmed deletions. If the identities cannot be resolved reliably, the write is deferred. This also applies when a note notification was queued while the option was on and processed after it was turned off.
-
-Delivery: a `BulkScope` variant `{ type: 'repair'; modelId }` is persisted for runs of 25 items or more, so a crash offers to resume (the resumed run re-checks every item; unchanged ones cost an extraction and no write). Two prefs, `zotseek.repair.done` and `zotseek.repair.offered`, hold JSON maps `modelId → REPAIR_VERSION`. After startup, once crash resume has settled, `maybeOfferRepair()` asks once per model; a model with nothing indexed is marked done without asking, and so is a model that `reindexForActiveModel` built from nothing. A completed pass records `done`; a cancelled one does not. Bumping `REPAIR_VERSION` offers the pass again to everyone.
-
-**Historical repair run.** On 2026-12-01, a [pre-Core repair](https://github.com/teav-lagrange/ZotSeek-Core/blob/7bac9a3c33b7f7962b6412dec368fb20e3471ff7/docs/SEARCH_ARCHITECTURE.md?plain=1#L836-L846) took 6,222 seconds (about 1 h 44 min) on a 14-thread Apple Silicon Mac. The library contained 2,601 items indexed with ZotSeek 1.22.8 and `nomic-embed-text-v1.5`, including 2,041 in Full Document mode. The report does not specify the initial cache state.
-
-| | Result |
-|---|---|
-| Items checked | 2,598 (3 deleted since indexing) |
-| Repaired | 2,150: content changed 2,018, chunk count differs 1,825, note links missing 289 (an item can have several reasons) |
-| Untouched | 448 |
-| Passages embedded / reused | 23,305 / 124,755 |
-| Note chunks without `note_key` | 289 before, 0 after |
-| Chunks under the model | 146,793 before, 149,904 after |
-| Kept (PDF unreachable), unreadable, to retry | 0, 0, 0 |
-
-The [repair estimate](../src/core/index-integrity.ts) allows 3 seconds per item with document text and 0.2 seconds per other item. These constants drive the confirmation dialog. Actual work depends on how many passages the indexer can reuse. A change to paragraph boundaries can force later passages to be embedded again.
+[Repair](../src/core/index-repair.ts) uses the same pipeline and rechecks
+all sources even with an unchanged fingerprint. This detects a single lost
+passage in an otherwise searchable paper. Each success updates the date and
+fingerprint together. Read the [command and retry rules](indexing/operations.md)
+and [alpha-9 comparison](indexing/baseline.md) for the old behavior.
 
 ---
 
@@ -798,17 +678,15 @@ Before this, a references header was only recognised when it happened to stand a
 
 The main store owns one cache and one pending load. All interfaces use
 `getAllCached(libraryId, modelId, generation)` with the active model. The no-argument
-form is reserved for diagnostics that need every model. An unresolved
+form uses the active model. The cache key includes the mode and note setting. An unresolved
 library ID returns no candidates. A cold library request restricts the
 SQL query, while a warm model-wide cache can serve any library by filtering.
 
 Compatible callers share a load. An incompatible request waits, rechecks
 its scope and releases the previous cache before loading another partition.
-A successful empty index can be cached. Index writes and database
-reattachment advance a shared generation. Each writer announces its batch
-before entering SQLite. Zotero uses a shared connection, so another reader
-could otherwise see changes before commit. Both commit and rollback
-invalidate the cache before waking readers.
+A successful empty index can be cached. Writes and reconnects invalidate the
+cache. Each writer announces its batch before entering SQLite. Readers
+check the index generation and source filter before returning results.
 
 Search checks the generation across inputs, candidate scoring, Similar's
 source and target passages, keyword backfill and excerpt retrieval. A
@@ -866,48 +744,11 @@ These changes keep the existing SQLite schema and stored vectors.
 
 ### Embedding Reuse on Re-Index
 
-Re-indexing an item used to re-embed every one of its chunks, which is fine when a new paper arrives but wasteful once a note edit (or any other silent re-index) touches one paragraph of a long item. `splitReusable()` (`src/core/embedding-reuse.ts`) keys reuse by **chunk text**, not chunk position, so inserting, deleting or reordering chunks — exactly what happens when a note grows or a paragraph is edited — does not invalidate the chunks that did not change:
-
-```
-Re-index triggered (note edit, silent re-index, ...)
-        │
-        ▼
-Extract + chunk item  ──►  new chunk texts, per item
-        │
-        ▼
-getChunkTextEmbeddings(libraryKey, itemKey, activeModelId)
-        │   one streamed, two-column read per item
-        │   chunk text → stored embedding, for the ACTIVE model only
-        ▼
-splitReusable(candidates, stored, activeModelId)
-        │
-        ├── stored.modelId !== activeModelId ──► ALL chunks to embed (clean miss;
-        │                                          never reuse vectors from another
-        │                                          embedding space)
-        │
-        ├── chunk text matches a stored embedding ──► reused (no embedding call)
-        │
-        └── chunk text is new/changed ──► sent to embedChunks()
-        │
-        ▼
-putBatch(merged, { replaceItems: true })
-        │   one transaction: delete the item's chunks for the active model,
-        ▼   then write the merged (reused + newly embedded) set
-committed, or nothing happened at all
-```
-
-Clearing the item's existing chunks for the active model before writing the merged set (rather than upserting in place) matters once note edits can shrink an item's chunk count: without it, an item whose note got shorter would keep orphaned chunks at the old, now-unused higher indices.
-
-The delete lives **inside** `putBatch`'s transaction rather than in the caller, because this path now replaces chunks instead of only adding them, and it runs unattended. A caller-side delete leaves a window in which the old chunks are gone and the new ones are not yet written; a crash, a quit, a dropped database ATTACH or a throwing insert in that window would destroy the chunks of every item in the batch. `item_models` is deliberately never deleted — the same transaction re-upserts it — so an aborted transaction leaves the item exactly as it was.
-
-The shared indexing engine protects previously indexed items during automatic updates, manual updates and notes backfill.
-
-| Condition | Why |
-|-----------|-----|
-| The content hash for the active model is unchanged | The write would produce byte-identical chunks. Most note notifications land here, because Zotero fires `modify` on saves that do not change a note's text. |
-| Full mode produced no document body (`methods`/`findings`/`content`) although the item has a PDF attachment | The PDF is unreachable (linked file on an unmounted volume, download-as-needed) or extraction failed. Writing would replace a fully indexed paper with a single summary chunk — invisible damage, since `item_models` survives, the status column still shows a full tick, and every bulk path skips the item afterwards. |
-
-First-time coverage can write a summary for a scanned PDF. Manual refreshes preserve stored body rows in abstract mode. For existing coverage, failure to obtain PDF text in full mode takes precedence over a matching summary hash. Automatic and bulk updates report a warning, preserve existing passages and allow a retry.
+The engine reuses vectors for identical passage text under the same item
+and model. A new source key or verified page changes the fingerprint even
+if the text stays the same. The writer updates provenance independently of
+vector reuse. The [v34 checks](indexing/activation.md) distinguish source
+reads, inference and committed changes.
 
 ### Performance Benchmarks
 
@@ -944,17 +785,10 @@ Each `ModelConfig` specifies:
 
 ### Partitioned Search by Model
 
-Every embedding chunk in the database carries a `model_id` column. At query time:
-
-```
-Active model: "multilingual-e5-base"
-                        │
-                        ▼
-         Filter chunks WHERE model_id = "multilingual-e5-base"
-                        │
-                        ▼
-         Cosine similarity computed only within this partition
-```
+The store resolves the active model ID to `models.model_pk` and checks
+its dimensions. Search reads `chunks` for that model and the permitted
+source types. The model key is independent of the four requests available
+in alpha-10.
 
 Embeddings from different models live side-by-side in the `chunks` table but are never compared against each other. Switching the active model in preferences changes which partition the next search reads from — without deleting or invalidating the other partitions.
 
@@ -977,11 +811,9 @@ Switching back to a previously indexed model reloads its stored partition withou
 
 ### Model-Aware Indexing and find_similar
 
-Manual updates compare the active model's summary and note text in groups
-of 200 identities. Only new or changed papers reach extraction and embedding.
-A resumed run repeats the comparison without clearing the index. Scoped jobs
-share one preference. They can clear only the matching marker, including when
-fewer than 25 items remain. Interrupted jobs keep the marker for a retry.
+Manual updates recheck every source in the frozen request. Unchanged
+successful requests with passages and no pending flags skip inference
+and writing. A pending retry always permits a new manual check.
 
 Zotero loads item data for each requested library before the engine checks tags
 or reads fields. Semantic and similar searches load metadata for the libraries
@@ -1047,12 +879,10 @@ For a new registration, `sanitizeServerModelId()` proposes `server:<slug>`. If a
 
 ## Database Schema
 
-Core attaches `zotseek-core.sqlite` to Zotero’s connection. A fresh v33
-index has five tables. `items` holds shared identities, `chunks` stores
-passages and vectors, and `item_models` records coverage by model.
-`metadata` holds index settings and ownership markers. `orphan_items`
-can retain diagnostics for unresolved identities from an imported v10
-index. Core adds no rows to this table when indexing into a v33 database.
+Core opens `zotseek-core-v34.sqlite` on a dedicated connection. `items`
+and `models` identify a paper and vector space. `chunks` stores passages
+shared by that pair. `item_models` tracks success and pending flags per
+request. `metadata` holds the owner, schema version and last duration.
 
 See the [SQLite reference](DATABASE.md) for the annotated SQL, table and
 column catalogs, ER diagram and Merise logical data model.
@@ -1084,41 +914,20 @@ a paper can be complete under one model and truncated under another.
 
 ### Note Identity
 
-The nullable `chunks.note_key` identifies the child note in its parent’s
-library. An older note passage can have a null key even while the note
-exists. A stored key can also become stale if the note moves or is deleted.
-In both cases keep the excerpt and select the parent when available.
-The [REST and MCP examples](MCP.md#note-excerpts) show how a missing key
-is omitted from `matchedChunk`. A note excerpt has no page.
+Every note passage has a `chunks.note_key`. A stale key falls back to
+the parent item. A note excerpt has no page.
 
 ### PDF Sources
 
-`chunks.attachment_key` holds the Zotero key of the PDF that supplied a physical page.
-Initial Full Document extraction uses the first PDF with readable page text.
-Empty pages keep their place in the numbering. A summary has no page. Cached
-text can supply estimated positions on the first pass. These passages have no
-PDF key.
-
-On refresh, the active model's body passages identify the source by attachment
-key and physical page. As long as that child belongs to the paper, only that
-PDF can refresh the text. An unreadable file, missing page count or failed page
-read defers the write. A complete text cache cannot verify page links. Removing
-the source releases the selection, even if another PDF remains attached.
-If that file is offline, the writer drops stale links and leaves the content
-digest pending so a later full Update can retry.
-
-The writer, cache and search results keep each page with its source. A change of
-PDF key or physical page changes the item hash. Unchanged text can reuse its
-embedding. Abstract-mode updates preserve the stored document and its locations.
+Every attached PDF and HTML snapshot is read separately in Full text.
+Each passage retains its `attachment_key`, including passages read from
+cache. Only verified physical PDF pages carry page numbers. Blank pages
+keep their place. An unreadable page prevents a successful refresh.
+A supplement cannot replace a missing main document.
 
 The dialog, REST and MCP resolve the attachment in the paper’s library and check
 the parent before offering a reader target. A missing or stale key leaves the
 paper as the target. An annotation uses its own attachment and annotation keys.
-
-A compatible v10 index already has `note_key`. During import, Core adds
-`attachment_key` to the copy. Existing passages start with a null PDF key.
-**Verify and Repair Index** can recover PDF keys by reading local pages again
-for the active model.
 
 ---
 

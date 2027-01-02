@@ -10,6 +10,7 @@ export interface Request extends Scope {
 }
 
 export type Outcome = 'success' | 'retry' | 'unchanged' | 'deferred';
+export interface WriteResult { outcome: Outcome; inserted: number }
 
 export function checkCancelled(request: Request) {
   if (request.signal?.aborted) throw new Error('Indexing cancelled');
@@ -126,6 +127,7 @@ function progress(old: StoredPassage[], incoming: StoredPassage[], sameTitle: bo
 async function writePassages(db: IndexConnection, request: Request, attempt: Attempt, item: number,
   model: number, old: Header | undefined, previous: StoredPassage[], sameCard: boolean) {
   const changed = new Set<Source>();
+  let inserted = 0;
   if (attempt.success) {
     const next = attempt.chunks.map((p, i) => encode(p, i, request));
     if (next.some(p => removed(attempt, p))) throw new Error('Removed source in new passages');
@@ -140,9 +142,10 @@ async function writePassages(db: IndexConnection, request: Request, attempt: Att
         return values(p).some((value, j) => value !== other[j]);
       })) changed.add(source);
     }
-    if (!changed.size) return;
+    if (!changed.size) return 0;
     if (previous.length) await db.execute('DELETE FROM chunks WHERE item_pk=? AND model_pk=?', [item, model]);
     await insert(db, item, model, next, request);
+    inserted = next.length;
   } else {
     // Deletion requires positive evidence, even when the replacement failed.
     for (const { sourceType, key } of attempt.removedSources ?? []) {
@@ -156,10 +159,12 @@ async function writePassages(db: IndexConnection, request: Request, attempt: Att
       const incoming = attempt.chunks.map((p, i) => encode(p, i, request)).filter(p => !removed(attempt, p));
       const added = progress(previous, incoming, sameCard);
       await insert(db, item, model, added, request);
+      inserted = added.length;
       for (const p of added) changed.add(p.sourceType);
     }
   }
   await invalidate(db, item, [...changed], model, { model, scope: request });
+  return inserted;
 }
 
 async function record(db: IndexConnection, request: Request, item: number, model: number,
@@ -183,7 +188,7 @@ async function record(db: IndexConnection, request: Request, item: number, model
 
 /** Run under BEGIN IMMEDIATE. Resolve every numeric identity inside this transaction. */
 export async function writeBatch(db: IndexConnection, request: Request, batch: Attempt[],
-  changedDuringPass: (id: StableIdentity) => boolean): Promise<Outcome[]> {
+  changedDuringPass: (id: StableIdentity) => boolean): Promise<WriteResult[]> {
   const model = (await modelKey(db, request, true))!;
   const rows = await headers(db, request, model, batch);
   const work = batch.map(attempt => {
@@ -198,23 +203,23 @@ export async function writeBatch(db: IndexConnection, request: Request, batch: A
   });
   const stored = await passages(db, model, work.flatMap(({ old, skip, deferred, statusOnly }) =>
     !skip && !deferred && !statusOnly && old?.sources.length ? [old.itemPk] : []));
-  const results: Outcome[] = [];
+  const results: WriteResult[] = [];
   for (const { attempt, old, drop, skip, deferred } of work) {
     checkCancelled(request);
     if (deferred) {
-      results.push('deferred');
+      results.push({ outcome: 'deferred', inserted: 0 });
       continue;
     }
     if (old && drop.length) await removeExcluded(db, old.itemPk, model, drop);
     if (skip) {
-      results.push('unchanged');
+      results.push({ outcome: 'unchanged', inserted: 0 });
       continue;
     }
     const { pk, sameCard } = await itemKey(db, request, model, attempt, old);
     const previous = (stored.get(pk) ?? []).filter(p => !drop.includes(p.sourceType));
-    await writePassages(db, request, attempt, pk, model, old, previous, sameCard);
+    const inserted = await writePassages(db, request, attempt, pk, model, old, previous, sameCard);
     await record(db, request, pk, model, attempt, changedDuringPass(attempt));
-    results.push(attempt.success ? 'success' : 'retry');
+    results.push({ outcome: attempt.success ? 'success' : 'retry', inserted });
   }
   return results;
 }

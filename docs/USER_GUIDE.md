@@ -54,7 +54,7 @@ To update a library, right-click a paper and choose **ZotSeek → Update Entire 
 
 | Indexing mode | What it reads |
 | --- | --- |
-| **Full paper** (default) | Title, abstract and available document text. On the first pass, ZotSeek uses the first PDF with readable pages. Cached text can provide passages with estimated locations. |
+| **Full paper** (default) | Title, abstract, all HTML snapshots and every attached PDF, including supplements. Cached text retains its source key. Only verified physical pages receive page links. |
 | **Abstract only** | Title and abstract. Useful for a quick first pass over a large collection. |
 
 ### Include child notes
@@ -62,8 +62,8 @@ To update a library, right-click a paper and choose **ZotSeek → Update Entire 
 **Also index child notes** is off by default. In either mode, it adds text from notes attached to a paper. Standalone notes, images inside notes and PDF annotation comments are outside this option.
 
 - To add notes to papers already indexed, right-click a paper and choose **ZotSeek → Add Note Text to Existing Items**. Use **Update Entire Library** to pick up deleted notes or new papers.
-- Turning the option off keeps existing passages searchable. Update and Repair skip new and edited note text, including edits waiting for automatic indexing. If you delete a note in Zotero, the next successful update or repair of that paper removes its passages. To remove all note text from selected papers, turn the option off, remove those papers from the index and index them again.
-- **Automatically index new items** is off by default. When enabled, **Delay before indexing** sets the wait after the last addition (10 seconds by default). With child notes enabled, ZotSeek also waits 60 seconds after the last note edit before updating the parent. Enter a number from 1 to 300 seconds for each delay.
+- Turning the option off immediately hides note passages from semantic search. Switching to **Abstract only** hides PDF and HTML passages. Neither setting deletes anything. A manual pass lists excluded source types and asks before removing passages for the chosen items and model. The files and other models stay intact.
+- **Automatically index new items** is off by default. When enabled, relevant changes can queue one automatic pass, even for papers without a PDF. The default delays are 10 seconds for additions and 60 seconds for note edits. A pending removal requires a manual decision. Automatic indexing skips that paper.
 
 ### Exclude a paper or remove it from the index
 
@@ -73,11 +73,11 @@ A tag prevents future indexing. Existing passages remain searchable. To remove t
 
 ## Indexing status column
 
-Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. The column reflects coverage for the active model.
+Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. This development build still has the earlier column. The [target symbols and tooltips](indexing/README.md#item-states) are tracked in [#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232).
 
 | Symbol | Meaning and next step |
 | --- | --- |
-| ✓ | ZotSeek recorded coverage for this model. An earlier result can remain after a failed update. |
+| ✓ | ZotSeek recorded coverage for this model and request. |
 | ◐ | A passage limit left some text out. For long documents, raise **Max chunks per paper** and run **Verify and Repair Index**. Notes have a separate limit. |
 | ↻ | The parent item changed after indexing. ZotSeek compares the timestamps in UTC. Run **Update Entire Library** to check for changes. |
 | ⊘ | The configured exclusion tag applies, even if earlier passages are still stored. |
@@ -116,19 +116,13 @@ The server receives the text to embed, including queries and passages. Saved key
 
 | Goal | Action |
 | --- | --- |
-| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. Complete, unchanged items skip PDF extraction. |
-| Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. This checks the active model’s entire index, skipping excluded items and using each paper’s previous mode and note coverage. It can take time to reread the files. |
-| Apply a new indexing mode throughout the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
+| Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. The pass checks the selected sources and skips unchanged, complete items after reading them. |
+| Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. Confirm the current model, mode and note setting. Repair rechecks the full request, including missing passages, across the accessible index for this model. |
+| Clear every model and start over in the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
 
 If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, choose full-text indexing and run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. If the first pass saved no passages at all, use **Update Index**. Repair checks only items already in the index. A blank page read successfully does not prompt a retry.
 
-Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
-
-If a paper is temporarily unavailable, manual repair can still check other accessible papers. Run repair again when the missing paper returns.
-
-If Zotero cannot identify a paper’s attachments or notes, repair keeps its passages and leaves incomplete coverage pending. The same applies when note indexing is on and a required note cannot be read. With note indexing off, repair can recover PDF pages using the previously saved note passages. Run **Verify and Repair Index** again once any missing data is available.
-
-If you remove the indexed PDF from the paper in Zotero, the next full update can select another PDF without a title edit. If the replacement is still offline, the old links are removed. Run **Update Index** when the new file is available.
+If a refresh fails, ZotSeek keeps the earlier title, passages and page links together. It remembers the last success and marks the paper for retry. A readable supplement cannot replace a missing main PDF. A confirmed deletion still removes the deleted source’s passages. Zotero may temporarily be unable to resolve a child or library. Restore access and run **Update Index** or **Verify and Repair Index** to check the whole paper again.
 
 > [!WARNING]
 > **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
@@ -144,24 +138,20 @@ If you quit Zotero or disable Core during a library or collection job, the initi
 | Items at the start | What happens after a restart |
 | --- | --- |
 | 24 or fewer | Start the update again yourself. ZotSeek skips unchanged, complete items. |
-| 25 or more | ZotSeek can save the scope of the job. At startup it checks the current items from the beginning. If work remains, it asks for confirmation before indexing. |
+| 25 or more | ZotSeek can save the scope of the job. At startup it asks you to confirm the settings before rechecking the current items from the beginning. |
 
 Resuming a rebuild never clears the index again. Adding note text and repairing the index use the same threshold. A resumed repair rechecks the indexed items for the same model. **Index Selected Items** and [JavaScript requests](API.md#retry-an-interrupted-call) have no startup offer.
 
 ## Back up or upgrade an index
 
-Core stores text and embeddings in `zotseek-core.sqlite` (schema 33). Quit Zotero and back up the data directory first. Zotero Sync does not include this index.
+Use a **dedicated Zotero 11 test profile with its own data directory** for alpha-10 development builds. A separate profile alone can still point at an existing data directory. Quit Zotero before making a backup. Zotero Sync does not include this local index.
 
-- **New installation** — Core creates a v33 index.
-- **Compatible v10** — If the Core file is absent, Core imports a consistent snapshot of `zotseek.sqlite` into a separate file. Allow disk space for both files. The original remains intact. Run **Verify and Repair Index** with local PDFs available to recover page links.
-- **Alpha-2 (v11) or any other unsupported index** — Core refuses the file. With Zotero closed, back up and move the incompatible index and its matching `-wal`, `-shm` and `-journal` files out of the data directory. Leave `zotero.sqlite` alone. Restore a compatible v10 backup or restart and reindex. Changing the version number cannot convert a database.
-
-Core always uses an existing valid Core file first. It will never merge the two files. After uninstall, an old v10 file left in place can be imported again.
+Core creates `zotseek-core-v34.sqlite` and checks its schema and owner on every open. Index a test collection to populate it. The published alpha-9 uses `zotseek-core.sqlite`. Core leaves that file, `zotseek.sqlite` and their sidecars untouched. There is no migration or automatic import. If the new file fails validation, preserve it for diagnosis and test in a fresh directory. Leave `zotero.sqlite` alone.
 
 ### Privacy and removal
 
 - The bundled model runs locally. Search history and saved server credentials are in your Zotero profile. Optional model downloads require network access.
 - **AI Agent Access** is off by default. Review [MCP and REST access](MCP.md#security) before allowing clients to read passages. Clients can retain or forward results.
-- Disabling or upgrading preserves the index and preferences. Uninstalling removes only a verified Core v33 index, its SQLite sidecars and ZotSeek preferences, including history and keys. Zotero items, downloaded models, migration backups and copies held by clients remain.
+- Disabling or upgrading preserves the index and preferences. Uninstalling removes a closed, verified Core v34 index and clears ZotSeek preferences, including history and keys. A file with unresolved SQLite sidecars is left for inspection. Zotero items, downloaded models, migration backups and copies held by clients remain.
 
 For diagnostics, open **Help → Debug Output Logging → View Output** and look for `[ZotSeek]` or a component name such as `[ZotSeek:IndexColumn]`. Review logs before sharing them.

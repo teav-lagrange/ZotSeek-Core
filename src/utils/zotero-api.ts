@@ -315,6 +315,32 @@ export class ZoteroAPI {
     }
   }
 
+  /** Read just the specified PDF. A fresh PDF or a scan may have no page count
+   * in Zotero's index. The first page read can supply the actual total. */
+  async readPdfPages(attachment: ZoteroAttachment, count?: number): Promise<PdfPageSource | null> {
+    const { id, key } = attachment;
+    const pages: PdfPageSource['pages'] = [];
+    const failedPages: number[] = [];
+    let totalPages = count ?? 0;
+    for (let index = 0; index === 0 || index < totalPages; index++) {
+      try {
+        const page = await Zotero.PDFWorker.getFullText(id, [index], false, null);
+        if (Number.isSafeInteger(page?.totalPages) && page.totalPages > 0) {
+          if (index === 0) totalPages = page.totalPages;
+          else if (page.totalPages !== totalPages) throw new Error('PDF changed during extraction');
+        }
+        if (typeof page?.text !== 'string') failedPages.push(index + 1);
+        else if (page.text.trim()) pages.push({ pageNumber: index + 1, text: page.text });
+      } catch (error) {
+        failedPages.push(index + 1);
+        logger.debug('Cannot read PDF page ' + (index + 1), error);
+      }
+      if (index === 0 && !totalPages) totalPages = await this.getPageCount(id) ?? 0;
+    }
+    if (!totalPages && !pages.length) return null;
+    return { attachmentKey: key, totalPages, pages, failedPages };
+  }
+
   /** Select the first readable PDF only when no verified source remains. */
   async getFullTextByPage(itemId: number, sourceId?: number): Promise<PdfPageSource | null> {
     let failedSource: PdfPageSource | null = null;
@@ -333,41 +359,13 @@ export class ZoteroAPI {
           unreadable = true;
           continue;
         }
-        const pages: Array<{ pageNumber: number; text: string }> = [];
-        const failedPages: number[] = [];
-
-        logger.debug(`Extracting ${totalPages} pages for item ${itemId}`);
-
-        // Extract text page by page
-        // Note: PDFWorker uses \n for paragraph breaks and \f for page breaks
-        for (let pageIndex = 0; pageIndex < totalPages; pageIndex++) {
-          try {
-            const pageResult = await Zotero.PDFWorker.getFullText(id, [pageIndex], false, null);
-            // A successful blank page is not a read error.
-            if (typeof pageResult?.text !== 'string') {
-              failedPages.push(pageIndex + 1);
-            } else if (pageResult.text.trim()) {
-              pages.push({
-                pageNumber: pageIndex + 1,  // 1-based page number
-                text: pageResult.text
-              });
-            }
-          } catch (pageError) {
-            failedPages.push(pageIndex + 1);
-            logger.debug(`Error extracting page ${pageIndex + 1}: ${pageError}`);
-            // Continue with other pages
-          }
-        }
-
-        if (pages.length > 0) {
-          logger.debug(`Extracted ${pages.length} pages for item ${itemId}`);
-          return { attachmentKey: attachment.key, totalPages, pages, failedPages };
-        }
+        const result = await this.readPdfPages(attachment, totalPages);
+        if (!result) continue;
+        if (result.pages.length) return result;
         // All successful reads may be blank. Keep the error evidence even
         // when extraction falls back to the attachment cache.
-        const empty = { attachmentKey: attachment.key, totalPages, pages, failedPages };
-        if (failedPages.length) failedSource ??= empty;
-        else blankSource ??= empty;
+        if (result.failedPages.length) failedSource ??= result;
+        else blankSource ??= result;
       } catch (error) {
         unreadable = true;
         logger.debug('Cannot read PDF attachment ' + id, error);

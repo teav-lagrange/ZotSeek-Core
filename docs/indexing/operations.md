@@ -1,6 +1,6 @@
 # Indexing commands and retries
 
-These target rules accompany the [indexing specification](README.md) and [case matrix](matrix.json). ZotSeek-Core 2.1.0-alpha-9 still uses SQLite v33.
+These target rules accompany the [indexing specification](README.md) and [case matrix](matrix.json). The alpha-10 [integration replay](activation.md) covers Summary and Full text. Intermediate remains reserved.
 
 ## Notifications and retries (A4)
 
@@ -35,4 +35,4 @@ After confirmation, remove only excluded passages and set `needs_update` only on
 
 ## v33 baseline
 
-In v33, [turning notes off](../USER_GUIDE.md#include-child-notes) keeps existing note passages searchable. The [PDF timers](../../src/core/auto-index-manager.ts#L393-L434) wait for attachments. [Repair](../../src/core/index-repair.ts#L112-L159) infers scope from stored passages. A [global rebuild](../../src/core/indexing-engine.ts#L203-L217) clears [index data for every model](../../src/core/vector-store-sqlite.ts#L1646-L1656).
+On [alpha-9](https://github.com/teav-lagrange/ZotSeek-Core/tree/v2.1.0-alpha-9), turning notes off kept existing note passages searchable. The automatic path waited for PDFs. Repair inferred the previous scope. See the [source replay](baseline.md).

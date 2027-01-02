@@ -1,7 +1,13 @@
 /** Records shared by the search, indexing and storage APIs. */
 import type { TextSourceType } from './text-source-type';
+import type { StableIdentity } from './identity-resolver';
 
-/** Editable inputs and document provenance for manual updates. */
+/** Retained child keys can recover the accessible parent of a deleted Zotero item. */
+export interface DeletedChildParent extends StableIdentity {
+  source: 'html' | 'pdf' | 'note';
+}
+
+/** Legacy v33 input records retained for regression fixtures. */
 export interface IndexedInput {
   title: string;
   abstract: string | null;
@@ -49,7 +55,7 @@ export interface PaperEmbedding {
   textSource: TextSourceType;
   embedding: number[];      // Width depends on the embedding model
   modelId: string;
-  // Reads take these two fields from the shared items snapshot.
+  // v34 reads the exact configuration. Empty strings mean no previous success.
   indexedAt: string;
   contentHash: string;
 
@@ -61,9 +67,9 @@ export interface PaperEmbedding {
 
   // Child keys are scoped to the parent item's library.
   noteKey?: string;
-  attachmentKey?: string;    // PDF that supplied a physical page
+  attachmentKey?: string;    // HTML capture or PDF, within the parent library
 
-  // Writes update the shared snapshot and, unless skipped, model coverage.
+  // v34 keeps truncation per configuration. Only legacy v33 carries page totals.
   wasTruncated?: boolean;    // Includes document and note truncation
   pagesIndexed?: number;     // Distinct page numbers after chunking, including estimates
   pagesTotal?: number;       // Total pages in the source PDF (0 if unknown)
@@ -77,7 +83,7 @@ export interface ItemIndexStatus {
   itemId?: number;
   indexedAt: string;
   wasTruncated: boolean;
-  pagesIndexed: number;
+  pagesIndexed: number;  // Legacy page counters are zero on v34.
   pagesTotal: number;
   chunkCount: number;
 }
@@ -101,7 +107,7 @@ export interface VectorStoreStats {
   lastIndexed: Date | null;
   storageUsedBytes: number;
 
-  // Counts across models include estimated pages.
+  // v34 counts verified physical pages across models.
   chunksWithLocation: number;      // Passages with a non-NULL page_number
   locationCoveragePercent: number; // Percentage of totalChunks with a page number
 }

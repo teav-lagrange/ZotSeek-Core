@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { SearchConditions } from './helpers/host-reads';
 import assert from 'node:assert/strict';
 import { ZoteroAPI } from '../src/utils/zotero-api';
-import { IndexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine } from './helpers/v33/indexing-engine';
 import { SearchEngine } from '../src/core/search-engine';
 import { HybridSearchEngine } from '../src/core/hybrid-search';
 import { getActiveModelId } from '../src/core/model-registry';

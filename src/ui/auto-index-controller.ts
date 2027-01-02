@@ -1,7 +1,7 @@
 import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from '../core/indexing-engine';
 import { getActiveModelId } from '../core/model-registry';
-import { getIndexingMode } from '../utils/chunker';
+import { freezeRequest } from '../core/indexing-v34';
 import { getString } from '../utils/locale';
 import { getZotero } from '../utils/zotero-helper';
 import { extractionWarnings, type IndexingContext, type IndexingResult } from './indexing-context';
@@ -41,7 +41,8 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
     warnings.push(getString('indexing-completeTruncated', { count: stats.truncated.length }));
   }
   const unchanged = stats.unchanged === count;
-  if (!stats.chunks && !unchanged && !stats.failed && !warnings.length) {
+  if (stats.deferred) warnings.push(getString('indexing-reductionDeferred', { count: stats.deferred }));
+  if (!stats.chunks && !stats.recorded && !unchanged && !stats.failed && !warnings.length) {
     warnings.push(getString('indexing-noContent'));
   }
   const needsAttention = warnings.length > 0 || stats.failed > 0;
@@ -54,7 +55,7 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
     itemRow.setText(getString('indexing-chunksIndexedWithFailed', { count: stats.chunks, failed: stats.failed }));
   } else if (unchanged) {
     itemRow.setText(getString('indexing-alreadyUpToDate'));
-  } else if (!stats.chunks) {
+  } else if (!stats.chunks && warnings.length) {
     itemRow.setText(warnings.shift());
   } else {
     itemRow.setText(getString('indexing-chunksIndexed', { count: stats.chunks }));
@@ -70,12 +71,13 @@ function showResult(progressWin: any, itemRow: any, stats: IndexingResult, count
 export async function runAutoIndex(ctx: IndexingContext, items: any[], engine = indexingEngine): Promise<void> {
   const Z = getZotero();
   const modelId = getActiveModelId();
+  const request = freezeRequest(modelId);
   ctx.logger.info(`Auto-indexing ${items.length} items...`);
   await waitForLibraryItems(items.map(item => item?.libraryID));
   if (engine.stopped) return;
   const { progressWin, itemRow } = showProgress(Z, items);
   activeWindow = progressWin;
-  const committed = new Map<string, boolean>();
+  const committed = new Map<number, boolean>();
   const savedCounts = () => {
     const indexed = [...committed.values()].filter(complete => complete).length;
     return { indexed, partial: committed.size - indexed };
@@ -85,7 +87,6 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[], engine = 
   };
   try {
     const store = await ctx.ready();
-    const indexingMode = getIndexingMode(Z);
 
     const { targets: filteredItems, removed, excluded } = await engine.select(store, items, 'auto');
     if (filteredItems.length === 0) {
@@ -100,20 +101,18 @@ export async function runAutoIndex(ctx: IndexingContext, items: any[], engine = 
 
     const stats = await engine.process(store, ctx.logger, filteredItems, modelId, {
       kind: 'auto',
-      mode: indexingMode,
+      request,
       onStart: () => itemRow.setText(getString('indexing-extracting')),
       onProgress: (_, current, total) => itemRow.setText(getString('indexing-embedding', { current, total })),
       onSaving: () => itemRow.setText(getString('indexing-saving')),
       onCommit: (_, write) => {
-        for (const row of write.embeddings) {
-          const key = `${row.libraryKey}|${row.itemKey}`;
-          committed.set(key, !!row.contentHash && !write.skipItemModelsFor.has(key));
-        }
+        for (const id of write.recordedItemIds) committed.set(id, true);
+        for (const id of write.partialItemIds) committed.set(id, false);
       },
     }, ctx.invalidate);
     if (engine.stopped) return;
-    const totals = { ...savedCounts(), unchanged: stats.unchanged, skipped: removed + excluded + stats.skipped + stats.removed,
-      failed: filteredItems.length - committed.size - stats.unchanged - stats.skipped - stats.removed };
+    const totals = { ...savedCounts(), unchanged: stats.unchanged, skipped: removed + excluded + stats.skipped + stats.removed + stats.deferred,
+      failed: filteredItems.length - committed.size - stats.unchanged - stats.skipped - stats.removed - stats.deferred };
     logResult(totals);
     showResult(progressWin, itemRow, stats, filteredItems.length, totals);
   } catch (error: any) {

@@ -1,6 +1,5 @@
-/** Isolated v34 store. The active v33 store continues to use Zotero.DB until #229. */
+/** Isolated v34 store. Never open the old index or attach to Zotero.DB. */
 import reference from '../../docs/schema/v34.sql';
-import { SCHEMA_OWNER } from './index-schema';
 
 declare const ChromeUtils: any;
 declare const Components: any;
@@ -8,6 +7,7 @@ declare const IOUtils: any;
 declare const PathUtils: any;
 declare const Zotero: any;
 
+const SCHEMA_OWNER = 'zotseek-core';
 const FILE = 'zotseek-core-v34.sqlite';
 const SIDECARS = ['-journal', '-wal', '-shm'];
 const VERSION = '34';
@@ -163,9 +163,13 @@ async function verifyRecovery(path: string): Promise<void> {
   requireNoSidecars(path, true);
 }
 
+export function getIndexPathV34(): string {
+  return PathUtils.join(Zotero.DataDirectory.dir, FILE);
+}
+
 /** The caller owns the returned connection and must close it. */
 export async function openIndexV34(): Promise<IndexConnection> {
-  const path = PathUtils.join(Zotero.DataDirectory.dir, FILE);
+  const path = getIndexPathV34();
   const exists = regularFileExists(path);
   if (exists && regularFileExists(path + '-journal')) await verifyRecovery(path);
   else requireNoSidecars(path);
@@ -189,4 +193,20 @@ export async function openIndexV34(): Promise<IndexConnection> {
     }
   }
   return connect(path, false);
+}
+
+/** Uninstall owns only a closed, positively identified v34 database. Never
+ * create a file, replay a journal or touch a legacy database during removal. */
+export async function removeOwnedIndex(): Promise<void> {
+  const path = getIndexPathV34();
+  requireNoSidecars(path);
+  if (!regularFileExists(path)) return;
+  const before = await IOUtils.computeHexDigest(path, 'sha256');
+  const db = await connect(path, false);
+  await db.close();
+  requireNoSidecars(path);
+  if (!regularFileExists(path) || before !== await IOUtils.computeHexDigest(path, 'sha256')) {
+    throw new Error('The v34 index changed during uninstall');
+  }
+  await IOUtils.remove(path, { ignoreAbsent: false });
 }

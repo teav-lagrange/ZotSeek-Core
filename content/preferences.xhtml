@@ -155,8 +155,6 @@
   <html:span id="zotseek-stat-dbpath" style="display: none;">-</html:span>
   <html:span id="zotseek-stat-duration-label" style="display: none;">-</html:span>
   <html:span id="zotseek-stat-duration" style="display: none;">-</html:span>
-  <html:span id="zotseek-stat-indexedmode-label" style="display: none;">-</html:span>
-  <html:span id="zotseek-stat-indexedmode" style="display: none;">-</html:span>
 
   <hbox>
     <button id="zotseek-refresh-stats" label="Refresh Stats" data-l10n-id="zotseek-pref-refreshStats" />
@@ -260,15 +258,6 @@
 <html:details class="zotseek-prefs-group" id="zotseek-group-indexing">
   <html:summary data-l10n-id="zotseek-prefs-group-indexing">Indexing</html:summary>
 
-<!-- Indexing Mode Mismatch Warning -->
-<html:div id="zotseek-indexmode-warning" class="zotseek-warning-box" style="display: none; border-radius: 6px; padding: 12px; margin-bottom: 12px; border-width: 1px; border-style: solid;">
-  <html:strong data-l10n-id="zotseek-pref-indexModeMismatch" style="color: var(--zotseek-amber);">⚠️ Index Mode Mismatch</html:strong>
-  <html:p id="zotseek-warning-description" style="color: var(--zotseek-text-primary); margin: 8px 0 4px 0;"></html:p>
-  <html:p data-l10n-id="zotseek-pref-indexModeMismatchAction" style="color: var(--zotseek-text-secondary); margin: 4px 0;">
-    Use "Rebuild Index" to apply the new mode across the selected scope.
-  </html:p>
-</html:div>
-
 <!-- Indexing Mode - Radio Style Cards -->
 <groupbox>
   <label><html:h2 data-l10n-id="zotseek-pref-indexingMode">Indexing Mode</html:h2></label>
@@ -309,7 +298,7 @@
       </html:div>
       <html:div style="font-size: 11px; color: var(--zotseek-text-secondary); line-height: 1.4;">
         <html:div data-l10n-id="zotseek-pref-fullSpeed" style="color: var(--zotseek-blue); font-weight: 500; margin-bottom: 2px;">Thorough • ~1-2 chunks per page</html:div>
-        <html:span data-l10n-id="zotseek-pref-fullDesc">Indexes document passages and records PDF pages when available.</html:span>
+        <html:span data-l10n-id="zotseek-pref-fullDesc">Includes every HTML snapshot and PDF, including supplements.</html:span>
       </html:div>
     </html:div>
   </html:div>
@@ -320,7 +309,7 @@
             native="true"
             style="margin-top: 12px;" />
   <html:p data-l10n-id="zotseek-pref-indexNotesDesc" style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 4px 0 0 24px;">
-    Indexes the text of notes attached to an item, in addition to the mode above. Turning this on re-indexes every item that has notes.
+    Turning this off immediately hides note passages. Run Update to confirm their removal.
   </html:p>
 
 </groupbox>
@@ -334,7 +323,7 @@
             data-l10n-id="zotseek-pref-autoIndexLabel"
             native="true" />
   <html:p style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 4px 0 0 24px;">
-    <html:span data-l10n-id="zotseek-pref-autoIndexDesc">New papers with PDFs are indexed in the background when added to your library.</html:span>
+    <html:span data-l10n-id="zotseek-pref-autoIndexDesc">Index new papers and relevant changes in the background, including papers without PDFs.</html:span>
   </html:p>
 
   <html:div id="zotseek-autoindex-delay-row" style="margin: 8px 0 0 24px; display: flex; align-items: center; gap: 8px;">
@@ -518,19 +507,6 @@
 <groupbox>
   <label><html:h2 data-l10n-id="zotseek-pref-healthHeader">Database Health</html:h2></label>
   <html:div class="zotseek-settings-box" style="border-radius: 6px; padding: 12px; border-width: 1px; border-style: solid;">
-    <hbox align="center">
-      <html:label id="zotseek-orphan-count"
-                  data-l10n-id="zotseek-pref-healthOrphans"
-                  data-l10n-args='{"count": 0}'
-                  style="color: var(--zotseek-text-primary);">Unresolved embeddings: 0</html:label>
-      <spacer flex="1"/>
-      <button id="zotseek-purge-orphans-btn"
-              label="Purge Orphans"
-              data-l10n-id="zotseek-pref-healthPurgeOrphans" />
-    </hbox>
-    <html:p data-l10n-id="zotseek-pref-healthOrphansDesc" style="color: var(--zotseek-text-secondary); font-size: 11px; margin: 6px 0 0 0;">
-      Embeddings whose source items couldn't be matched to your current library. Purging frees space but cannot be undone.
-    </html:p>
     <hbox align="center" style="margin-top: 8px;">
       <button id="zotseek-compact-db" label="Compact Database" data-l10n-id="zotseek-pref-compactDatabase" />
     </hbox>

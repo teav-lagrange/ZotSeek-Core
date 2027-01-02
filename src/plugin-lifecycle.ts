@@ -16,7 +16,7 @@ import { isMainWindowReady, type PerWindowUI } from './ui/per-window-ui';
 import { initServerManager, shutdownServerManager } from './server/server-manager';
 import { registerModelsResourceSubstitution, verifyModelsResourceSubstitution } from './core/model-download';
 /**
- * Don't bother compacting zotseek-core.sqlite on idle below this much reclaimable
+ * Don't bother compacting zotseek-core-v34.sqlite on idle below this much reclaimable
  * space. Mirrors the threshold the preferences button label uses.
  */
 const IDLE_COMPACT_MIN_BYTES = 10 * 1024 * 1024;
@@ -178,7 +178,7 @@ export class PluginLifecycle {
       'zotseek.embeddingModel': 'nomic-embed-text-v1.5',
       'zotseek.indexScope': 'user', // 'user' (My Library) or 'all' (all libraries)
       'zotseek.serverModels': '[]', // JSON array of server-backed model entries (issue #42)
-      'zotseek.autoCompact': true, // Reclaim space in zotseek-core.sqlite during Zotero's idle maintenance
+      'zotseek.autoCompact': true, // Reclaim space in zotseek-core-v34.sqlite during Zotero's idle maintenance
       'zotseek.indexNotes': false,      // Index child note text with the parent item (issue #50)
       'zotseek.noteIndexDelay': 60,     // Quiet period in seconds before re-indexing after a note edit
       'zotseek.searchHistory': '[]',    // JSON array of the last 10 queries run in the search dialog, newest first
@@ -279,12 +279,15 @@ export class PluginLifecycle {
     this.logger.info(`Idle compaction done: ${beforeBytes} -> ${afterBytes} bytes`);
   }
 
-  /** Stop the writer before Gecko closes dialogs. Leave connection shutdown
-   * to Zotero on application exit, as opposed to a disable or upgrade. */
-  onAppQuit(): void {
+  /** Gecko waits for every private Sqlite.sys.mjs connection. Start draining
+   * on quit-application-granted, before the APP_SHUTDOWN fallback. */
+  onAppQuit(): Promise<void> {
     this.active = false;
     this.engine.shutdown();
+    const closing = this.services.store()?.shutdown() ?? Promise.resolve();
+    closing.catch(error => this.logger.warn('Index close failed on quit: ' + error));
     closeProgressWindows('shutdown');
+    return closing;
   }
 
   stop(): Promise<Shutdown> {

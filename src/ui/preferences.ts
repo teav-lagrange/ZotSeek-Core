@@ -27,11 +27,9 @@ class PreferencesManager {
       initServerSection(doc, events);
       initPrefsGroupSearchSync(doc, events);
       bindModelMenu(doc, events);
-      index.bind(events, () => maintenance.loadStatsAndCheckMismatch());
+      index.bind(events, () => maintenance.loadStats());
       maintenance.bind(events);
-      await maintenance.loadStatsAndCheckMismatch();
-      if (this.pane?.events !== events) return;
-      await maintenance.loadHealthStats();
+      await maintenance.loadStats();
       if (this.pane?.events !== events) return;
       await maintenance.loadCompactionInfo();
       logger.info('Preference pane initialized successfully');
@@ -41,8 +39,7 @@ class PreferencesManager {
   }
 
   updateModeCards(): void { this.pane?.index.updateModeCards(); }
-  async loadStatsAndCheckMismatch(): Promise<void> { await this.pane?.maintenance.loadStatsAndCheckMismatch(); }
-  async loadHealthStats(): Promise<void> { await this.pane?.maintenance.loadHealthStats(); }
+  async loadStats(): Promise<void> { await this.pane?.maintenance.loadStats(); }
   async loadCompactionInfo(): Promise<void> { await this.pane?.maintenance.loadCompactionInfo(); }
   async compactDatabase(): Promise<void> { await this.pane?.maintenance.compactDatabase(); }
 

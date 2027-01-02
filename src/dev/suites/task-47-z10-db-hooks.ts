@@ -68,37 +68,12 @@ selfTest.register('task-47-z10-db-hooks', async () => {
       assertEq(items.length, 0, 'empty collection contributes nothing rather than throwing');
     }),
 
-    await scenario('Zotero.DB exposes the hooks this build depends on', async () => {
-      assertTrue(typeof Zotero.DB.onConnect === 'function', 'Missing DB.onConnect');
+    await scenario('Zotero exposes the idle maintenance hook', async () => {
       assertTrue(typeof Zotero.DB.onIdle === 'function', 'Missing DB.onIdle');
     }),
 
-    await scenario('the onConnect re-attach hook is registered on the live store', async () => {
-      const callbacks = Zotero.DB._onConnectCallbacks;
-      assertTrue(Array.isArray(callbacks), '_onConnectCallbacks is readable');
-      assertTrue(callbacks.length > 0, 'at least one onConnect callback is registered');
-    }),
-
-    await scenario('recoverAttachment restores a dropped zotseek schema', async () => {
-      // What the onConnect hook does. Staged with a manual DETACH because a
-      // real reconnect would mean closing Zotero's live database.
-      const store = Zotero.ZotSeek?.vectorStore;
-      if (!store?.isReady?.()) return;
-      await Zotero.DB.queryAsync('DETACH DATABASE zotseek');
-      const gone = await Zotero.DB.queryAsync('PRAGMA database_list');
-      assertTrue(!gone.some((d: any) => d.name === 'zotseek'), 'schema really was dropped');
-
-      await store.recoverAttachment();
-
-      const back = await Zotero.DB.queryAsync('PRAGMA database_list');
-      assertTrue(back.some((d: any) => d.name === 'zotseek'), 'schema was re-attached');
-      const stats = await store.getStats();
-      assertTrue(Number(stats.totalPapers) >= 0, 'store is queryable again');
-    }),
-
     await scenario('a running search is visible to the idle-compaction guard', async () => {
-      // Compaction takes zotseek-core.sqlite through DETACH -> move -> ATTACH. The
-      // idle observer needs 300s without user input, so a human searching cannot
+      // The idle observer needs 300s without user input, so a human searching cannot
       // collide with it, but an agent searching over the MCP/REST server while
       // the user is away can. The guard reads this flag.
       assertTrue(!isSearchInProgress(), 'a stale flag was left set before this scenario');
@@ -109,16 +84,5 @@ selfTest.register('task-47-z10-db-hooks', async () => {
       await pending;
       assertTrue(!isSearchInProgress(), 'the flag did not clear when the search finished');
     }),
-
-    await scenario('A statistics read recovers when the schema is detached without a reconnect', async () => {
-      const store = Zotero.ZotSeek?.vectorStore;
-      if (!store?.isReady?.()) return;
-      await Zotero.DB.queryAsync('DETACH DATABASE zotseek');
-      const stats = await store.getStats();
-      const back = await Zotero.DB.queryAsync('PRAGMA database_list');
-      assertTrue(back.some((d: any) => d.name === 'zotseek'), 'Reading statistics re-attached without the hook');
-      assertTrue(Number(stats.totalChunks ?? 0) > 0, 'real data came back, not a swallowed zero');
-    }),
-
   ];
 });

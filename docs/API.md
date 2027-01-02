@@ -152,28 +152,26 @@ if (result.status === "partial") {
 |--------|---------|
 | `empty` | No items were supplied. |
 | `busy` | Another job owns the writer. Retry after it finishes. |
-| `cancelled` | The user stopped the run. Committed batches are retained. |
+| `cancelled` | The user stopped the run or declined a scope reduction. Committed batches are retained. |
 | `unchanged` | The checked inputs match the saved index. |
 | `skipped` | No eligible items or usable passages remained to write. |
-| `completed` | The run saved passages without reported extraction or embedding failures. |
+| `completed` | The run recorded coverage, including a verified empty read, without reported failures. |
 | `partial` | Some extractions or embeddings failed. The run may have saved zero passages. |
 
-Both `completed` and `partial` include the counts `recorded` (items), `chunks` (passages saved), `failedChunks` and `failedExtractions`. A Full Document refresh can return two additional counts with `partial`. Each appears only when nonzero and is already included in `failedExtractions`.
+Both `completed` and `partial` include the counts `recorded` (successful items), `chunks` (passages inserted), `failedChunks` and `failedExtractions`. A Full Document refresh can return two additional counts with `partial`. Each appears only when nonzero and is already included in `failedExtractions`.
 
 - `retainedPdfs` counts items whose indexed PDF could not be read in full or whose physical pages could not be verified. The previous entry stays intact even if another PDF or cached text is readable. The debug log identifies failed pages when individual page reads fail.
-- `retainedSnapshots` counts items whose web snapshot was unavailable. The previous text stays searchable while the title and enabled notes can be updated. The content hash remains pending until the snapshot can be read again.
+- `retainedSnapshots` counts items whose web snapshot was unavailable. A failed refresh retains the verified title and passages together and keeps the last successful hash.
 
 If some pages fail on the first full-text pass and others supply text, the summary and readable pages remain searchable. If neither the PDF nor its cache can supply document text, any usable summary remains searchable. Both cases return `partial`. Saved passages contribute to `chunks`. The item stays out of `recorded` and active-model coverage until a successful retry. A successfully read blank page does not count as a failure.
 
-When no physical page yields text but Zotero's PDF cache supplies usable passages, the first pass can return `completed`. Cached passages may have estimated locations. They do not carry verified PDF page links.
-
-Removing the source PDF from the parent allows a replacement. If the replacement is unavailable, a full update removes obsolete page links and counts a failed extraction without incrementing `retainedPdfs`.
+When only cached PDF text is available, a first pass can make passages searchable with the correct attachment key. If the pages cannot be verified, the request remains pending. A confirmed removal drops the obsolete source’s passages even if another source is unavailable.
 
 After restoring access, call `indexItems` again with the affected items. No further edit is required.
 
 A fatal error, including a failure to initialize or write the store, rejects the promise with the original error.
 
-The writer commits batches of up to ten items. An update that saves no passages keeps the last writing mode and duration. Clearing the whole index removes those details. The settings pane hides them when the index is empty.
+The writer commits batches of up to ten items. An unchanged update preserves the last duration. Each model and source configuration has its own coverage. A manual request that would drop passages requires confirmation in Zotero.
 
 #### Retry an interrupted call
 
@@ -202,11 +200,11 @@ Read the index without loading the embedding pipeline. The promise rejects if th
 
 Paper, passage and coverage counts include only parents currently accessible in Zotero. While a library is loading or a key is unresolved, Settings flags the incomplete scope. Check again after loading. Leaving a group removes its items from all these counts. The index retains the rows, so `storageUsedBytes` still includes their space.
 
-`totalPapers` counts distinct accessible items known to the ZotSeek index. The index can cover only part of the Zotero library. An item can remain in the index after its last model is removed. `indexedPapers` counts items with at least one stored passage across all models. `totalChunks` includes passages from all models and `avgChunksPerPaper` uses `indexedPapers` as its denominator.
+`totalPapers` counts distinct accessible items known to the ZotSeek index. The index can cover only part of the Zotero library. An item can remain in the index after its last model is removed. `indexedPapers` counts items with at least one in-scope passage across all models. `totalChunks` includes in-scope passages from all models and `avgChunksPerPaper` uses `indexedPapers` as its denominator.
 
-`coverage.total` equals `totalPapers`. `coverage.covered` counts parents with an `item_models` row for `activeModel`. A partial first pass can leave searchable passages without that row. A failed refresh can leave a row with old passages. Neither the marker nor the count of stored passages establishes which items a filtered search will return.
+`coverage.total` equals `totalPapers`. `coverage.covered` counts accessible parents satisfying the active request. A failed attempt can leave an `item_models` row, searchable passages and zero coverage. A verified empty read counts as covered while its evidence is available.
 
-The v33 REST and MCP status responses use `coverage.covered > 0` for `ready`. JavaScript `isReady()` checks the embedding pipeline. See [the comparison with the proposed counts](indexing/status.md).
+The existing REST and MCP responses still use `coverage.covered > 0` for `ready`. JavaScript `isReady()` checks the embedding pipeline. See [the comparison with the proposed counts](indexing/status.md).
 
 ```js
 const stats = await Zotero.ZotSeek.api.getStats();

@@ -4,7 +4,7 @@
 
 [Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv) · [Alpha-9 baseline and replay](baseline.md)
 
-This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core uses [SQLite v33](../DATABASE.md) until [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229) connects the indexing workflow to [SQLite v34](../database/v34.md). The isolated v34 initializer creates a fresh index without migration or automatic v10 import. The [executable expectations](../../test/indexing-matrix.test.ts) describe the target. Native verification of the new pipeline remains open.
+The [alpha-10 pipeline](../../src/core/indexing-v34.ts) implements [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) on [SQLite v34](../database/v34.md). It supports Summary and Full text with optional child notes. The matrix also specifies Intermediate and the [status display](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). [Executable matrix expectations](../../test/indexing-matrix.test.ts) and [writer tests](../../test/indexing-v34.test.ts) cover different layers. See the [integration replay](activation.md) for what the XPI exercises.
 
 ## A changed PDF and a successful repair
 
@@ -45,7 +45,7 @@ sequenceDiagram
 
 **D01 · ZotSeek-Core · Matrix v0.8 · 2027-01-02**
 
-The [current v33 column](../USER_GUIDE.md#indexing-status-column) has five displays. This diagram adds ◌ and two reasons for ⚠︎ to the target and shows selected transitions. Removing the exclusion tag reveals the underlying state. T10 returns to ✓ because nothing changed during exclusion. See T52, T54 and T55 for other outcomes.
+The [current column](../USER_GUIDE.md#indexing-status-column) has five displays. This diagram adds ◌ and two reasons for ⚠︎ to the target and shows selected transitions. Removing the exclusion tag reveals the underlying state. T10 returns to ✓ because nothing changed during exclusion. See T52, T54 and T55 for other outcomes.
 
 ```mermaid
 stateDiagram-v2
@@ -122,7 +122,7 @@ The summary combines title and abstract into one source. The example uses one su
 
 A missing attachment type is harmless. An attached source that Core cannot read remains outstanding. EPUB files and standalone notes are outside the request. Use these counts to check the inventory. Do not compute a source completion ratio.
 
-The [v33 reading path](../USER_GUIDE.md#choose-what-to-index) offers two modes and uses the first readable PDF with a cache fallback. The target reads and splits each attachment separately, including cached text. Preserve the attachment or note key and any verified physical page links. A supplement cannot stand in for the main PDF.
+The [alpha-9 baseline](baseline.md) used the first readable PDF. The [active reader](../../src/core/sources-v34.ts) reads and splits each attachment separately, including cached text. Preserve the attachment or note key and any verified physical page links. A supplement cannot stand in for the main PDF.
 
 ### First coverage and refresh
 

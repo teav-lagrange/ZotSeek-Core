@@ -2,7 +2,7 @@ import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { textExtractor } from '../src/core/text-extractor';
-import { IndexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine } from './helpers/v33/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import { SearchEngine } from '../src/core/search-engine';
 import { HybridSearchEngine, type HybridSearchResult } from '../src/core/hybrid-search';

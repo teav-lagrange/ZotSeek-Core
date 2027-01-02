@@ -1,19 +1,29 @@
-# SQLite schema v33
+# SQLite index
 
-**ZotSeek-Core 2.1.0-alpha-8.2 · Fresh index**
+## SQLite schema v34
 
-Core stores its index in `zotseek-core.sqlite` in the Zotero data directory.
-It attaches this file as `zotseek` on Zotero’s connection. The five tables
-below belong to that file. For an existing index, see
-[backup and upgrade instructions](USER_GUIDE.md#back-up-or-upgrade-an-index).
+The alpha-10 builds use [SQLite v34](database/v34.md) for indexing, search
+and maintenance. The [initializer](../src/core/index-schema-v34.ts) creates
+`zotseek-core-v34.sqlite` on a dedicated connection using the
+[annotated SQL](schema/v34.sql). Use a dedicated test profile and index
+from Zotero. Leave older databases and their sidecars intact.
+
+[Relationships](database/v34.md#relationships) · [Merise model](database/v34.md#logical-data-model) ·
+[Table catalog (JSON)](v34-tables.json) · [Column dictionary (CSV)](v34-columns.csv) ·
+[Fingerprint v1](database/v34.md#fingerprint-v1) · [SQLite self-tests](DEVELOPMENT.md#sqlite-self-tests)
+
+## SQLite schema v33
+
+**Historical reference · ZotSeek-Core 2.1.0-alpha-8.2 · Also used by alpha-9**
+
+The v33 plugin attached `zotseek-core.sqlite` as `zotseek` on Zotero’s
+connection. The remaining sections describe this earlier layout.
+[#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229) switched
+the active store to a separate file without migrating or importing old data.
 
 [Annotated SQL](schema/v33.sql) · [Table catalog (JSON)](v33-tables.json) ·
 [Column dictionary (CSV)](v33-columns.csv) · [ER diagram](#relationships) ·
 [Merise model](#logical-data-model)
-
-[SQLite v34](database/v34.md) has an isolated store for a fresh test index.
-The [transaction checks](database/v34.md#transaction-checks-in-zotero-11) exercise
-it separately. The running plugin uses v33 until [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229).
 
 | Table | What one row represents |
 | --- | --- |
@@ -95,9 +105,9 @@ stores 0 when given an explicit NULL. The other 18 columns with an explicit
 
 ## Checking the reference
 
-The [store](../src/core/vector-store-sqlite.ts) creates the tables and
+The [v33 store](../src/core/vector-store-sqlite.ts) created the tables and
 indexes. In the same transaction, [`stampCore`](../src/core/index-schema.ts)
-writes `schema_version = '33'` and `schema_owner = 'zotseek-core'`.
+wrote `schema_version = '33'` and `schema_owner = 'zotseek-core'`.
 The annotated SQL documents the structure only. To inspect it from the
 repository root, use two in-memory databases.
 
@@ -105,8 +115,8 @@ repository root, use two in-memory databases.
 sqlite3 :memory: "ATTACH ':memory:' AS zotseek" ".read docs/schema/v33.sql" ".schema"
 ```
 
-When the schema changes, compare `createTables` and `createIndexes` with
-the annotated SQL first. Use its comments for the catalogs and its keys
+To check the v33 reference, compare `createTables` and `createIndexes` with
+the annotated v33 SQL. Use its comments for the catalogs and its keys
 and constraints for both diagrams. Check the dashed associations against
 the store. The document revision is the first eight hex digits of the
 SQL file’s SHA-256 with LF line endings. The JSON records the full digest.

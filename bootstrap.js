@@ -137,7 +137,7 @@ async function shutdown({ id, version, resourceURI, rootURI }, reason) {
     quitObserver = null;
   }
   if (reason === APP_SHUTDOWN) {
-    instance?.hooks.onAppQuit();
+    await instance?.hooks.onAppQuit();
     return;
   }
 

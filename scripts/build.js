@@ -48,13 +48,14 @@ function copyStaticFiles() {
   // shared index guard, so uninstall works without starting the main bundle.
   esbuild.buildSync({
     stdin: {
-      contents: `export { removeOwnedIndex } from './core/index-schema';
+      contents: `export { removeOwnedIndex } from './core/index-schema-v34';
         export { showLifecycleNotice } from './ui/lifecycle-notices';`,
       resolveDir: srcDir,
       loader: 'ts',
     },
     format: 'iife',
     globalName: 'ZotSeekIndex',
+    loader: { '.sql': 'text' },
     bundle: true,
     outfile: path.join(buildDir, 'bootstrap.js'),
     footer: { js: fs.readFileSync(path.resolve(__dirname, '../bootstrap.js'), 'utf8') },

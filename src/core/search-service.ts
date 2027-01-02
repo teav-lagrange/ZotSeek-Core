@@ -1,3 +1,4 @@
+import { sourceFilter } from './index-settings';
 import { boundedSetting } from './index-settings';
 import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult, type SearchDetails } from './hybrid-search';
@@ -166,7 +167,7 @@ export function createSearchService(
     findSimilarByIdentity: (libraryKey: string, itemKey: string, options: SearchOptions & SearchControl = {}) =>
       withConsistentSearch(options, () => semantic.findSimilarByIdentity(libraryKey, itemKey, options)),
     searchRevision: () => JSON.stringify([
-      getActiveModelId(), Zotero.zotseekIndexGeneration?.value ?? 0, searchPreferences(),
+      getActiveModelId(), sourceFilter(), Zotero.zotseekIndexGeneration?.value ?? 0, searchPreferences(),
     ]),
   };
 }

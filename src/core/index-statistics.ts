@@ -45,7 +45,7 @@ function databasePath(store?: StatsStore): string {
   try {
     if (store?.getDatabasePath) return store.getDatabasePath();
     const dir = getZotero()?.DataDirectory?.dir;
-    if (dir) return dir + '/zotseek-core.sqlite';
+    if (dir) return dir + '/zotseek-core-v34.sqlite';
   } catch { /* The data directory can be unavailable during startup. */ }
   return '-';
 }
@@ -71,17 +71,6 @@ async function metadata(store: StatsStore, key: string, logger: Log): Promise<st
   }
 }
 
-// The public API historically returns these English labels, including for legacy modes.
-function modeLabel(mode?: string): string | undefined {
-  switch (mode) {
-    case 'abstract': return 'Abstract Only';
-    case 'full':
-    case 'fulltext':
-    case 'hybrid': return 'Full Paper';
-    default: return mode;
-  }
-}
-
 export async function getIndexStatistics(ready: () => Promise<StatsStore | null>, logger: Log): Promise<IndexStatistics> {
   try {
     const store = await ready();
@@ -91,8 +80,6 @@ export async function getIndexStatistics(ready: () => Promise<StatsStore | null>
     }
     const scope = { complete: true };
     const stats = await store.getStats(scope);
-    // Older clears and removal of the final item can leave stale run metadata.
-    const indexedWithMode = stats.indexedPapers ? modeLabel(await metadata(store, 'indexingMode', logger)) : undefined;
     const ms = stats.indexedPapers ? parseInt(await metadata(store, 'lastIndexDurationMs', logger) || '', 10) : NaN;
     return {
       scopeComplete: scope.complete,
@@ -104,7 +91,7 @@ export async function getIndexStatistics(ready: () => Promise<StatsStore | null>
       databasePath: databasePath(store),
       lastIndexed: stats.lastIndexed?.toLocaleString() || 'Never',
       lastIndexDuration: isNaN(ms) ? undefined : formatDuration(ms),
-      indexedWithMode,
+      indexedWithMode: undefined,
     };
   } catch (error) {
     logger.error(`Failed to get stats: ${error}`);

@@ -35,9 +35,6 @@ zotseek-indexing-skippedRemoved = Skipped { $count } removed items
 zotseek-pref-autoCompact =
     .label = Compact automatically when Zotero is idle
 zotseek-pref-autoCompactDesc = Runs only when there is meaningful space to reclaim and no indexing is in progress.
-zotseek-pref-indexModeMismatch = Index Mode Mismatch
-zotseek-pref-indexModeMismatchDesc = Your index was built with { $indexedMode } mode, but your current setting is { $currentMode }.
-zotseek-pref-indexModeMismatchAction = Use "Rebuild Index" to apply the new mode across the selected scope.
 zotseek-pref-indexingMode = Indexing Mode
 zotseek-pref-abstractOnly = Abstract only
 zotseek-pref-abstractOnlyMenu =
@@ -48,10 +45,10 @@ zotseek-pref-fullPaper = Full paper
 zotseek-pref-fullPaperMenu =
     .label = Full paper (more thorough)
 zotseek-pref-fullSpeed = Thorough • ~1-2 chunks per page
-zotseek-pref-fullDesc = Indexes document passages and records PDF pages when available.
+zotseek-pref-fullDesc = Indexes the title, abstract, all HTML snapshots and every PDF, including supplements.
 zotseek-pref-indexNotes =
     .label = Also index child notes
-zotseek-pref-indexNotesDesc = Indexes child notes with their parent items. For items already indexed, right-click and choose ZotSeek → Add Note Text to Existing Items. Turning this off keeps earlier passages searchable and stops new or edited note text from being indexed, including during repair.
+zotseek-pref-indexNotesDesc = Each attached note is a separate source. Turning this off immediately hides note passages. Run Update to confirm their removal.
 zotseek-pref-mcpServer = AI Agent Access
 zotseek-pref-mcpServerLabel =
     .label = Allow AI agents to search your library (local MCP server)
@@ -61,7 +58,7 @@ zotseek-pref-mcpServerWarning = Zotero’s HTTP port is unavailable. In Settings
 zotseek-pref-autoIndexing = Auto-Indexing
 zotseek-pref-autoIndexLabel =
     .label = Automatically index new items
-zotseek-pref-autoIndexDesc = New papers with PDFs are indexed in the background when added to the selected libraries.
+zotseek-pref-autoIndexDesc = Index new papers and relevant changes in the background, including papers without PDFs.
 zotseek-pref-delayLabel = Delay before indexing:
 zotseek-pref-seconds = seconds
 zotseek-pref-delayDesc = Wait this long after the last item is added before starting auto-indexing.
@@ -92,7 +89,7 @@ zotseek-pref-actions = Actions
 zotseek-pref-updateIndex =
     .label = Update Index
 zotseek-pref-recommended = ✓ Recommended
-zotseek-pref-updateIndexDesc = Add missing items and refresh edited titles, abstracts and enabled notes in the selected libraries.
+zotseek-pref-updateIndexDesc = Recheck the selected sources for each paper, including previously unavailable files.
 zotseek-pref-rebuildIndex =
     .label = Rebuild Index
 zotseek-pref-rebuildIndexDesc = Clear the index for all libraries and models, then index eligible items in the selected scope with the active model.
@@ -109,15 +106,6 @@ zotseek-pref-lastIndexedLine = Last indexed: { $date }
 zotseek-pref-compacted = Database Compacted
 zotseek-pref-compactionFailed = Compaction Failed
 zotseek-pref-healthHeader = Database Health
-zotseek-pref-healthOrphans = Unresolved embeddings: { $count }
-zotseek-pref-healthOrphansDesc = Embeddings whose source items couldn't be matched to your current library. Purging frees space but cannot be undone.
-zotseek-pref-healthPurgeOrphans =
-    .label = Purge Orphans
-zotseek-pref-healthPurgeConfirmTitle = Purge Unresolved Embeddings
-zotseek-pref-healthPurgeConfirmMsg = This will permanently delete embeddings for items not found in your current Zotero library. Continue?
-zotseek-pref-healthPurgeDoneTitle = Orphans Purged
-zotseek-pref-healthPurgeDoneMsg = Removed { $count } unresolved entries.
-zotseek-pref-healthPurgeFailedTitle = Purge Failed
 
 ## Search dialog
 
@@ -281,13 +269,13 @@ zotseek-indexing-selectCollection = Please select a collection first.
 zotseek-indexing-emptyCollection = Collection "{ $name }" has no items to index.
 zotseek-indexing-emptyCollections = The { $count } selected collections have no items to index.
 zotseek-indexing-updateTitle = ZotSeek - Update Library Index
-zotseek-indexing-updateConfirmMsg = This will index new items and refresh edited titles, abstracts and enabled notes in { $scope }.
+zotseek-indexing-updateConfirmMsg = ZotSeek will check the selected sources for each paper in { $scope }.
 zotseek-indexing-scopeUser = your personal library
 zotseek-indexing-scopeAll = all your libraries (personal + groups)
 
 # Auto-resume prompt shown at startup when a previous bulk-index run was interrupted.
 zotseek-resume-title = ZotSeek - Resume Indexing
-zotseek-resume-message = A previous indexing run was interrupted. { $count } item(s) in { $scope } are still pending. Resume now?
+zotseek-resume-message = Indexing was interrupted. Recheck { $count } items in { $scope } with these settings?
 zotseek-resume-scopeLibrary = your libraries
 zotseek-resume-scopeUserLibrary = your personal library
 zotseek-resume-scopeCollection = the "{ $name }" collection
@@ -303,19 +291,13 @@ zotseek-notesBackfill-disabled = "Also index child notes" is turned off, so ther
 zotseek-notesBackfill-scanning = Looking for indexed items that have notes...
 zotseek-notesBackfill-none = No indexed items have notes to add. Items that are not indexed yet already pick up their notes through Update Library Index.
 zotseek-notesBackfill-title = ZotSeek - Add Note Text to Existing Items
-zotseek-notesBackfill-confirmMsg = { $count } indexed item(s) have notes that are not in the index yet.
-
-    Their notes will be indexed and the rest of their content is reused, so this is much faster than a full re-index. Each item's PDF is still read again, so allow several minutes.
+zotseek-notesBackfill-confirmMsg = ZotSeek will recheck the selected sources for { $count } indexed items with notes. Unchanged passages can reuse their embeddings.
 
     Continue?
 
-# "Verify and Repair Index": re-reads every indexed item the way it was indexed and
-# rewrites only the items whose index is incomplete or out of date (#52, #53, #68).
 zotseek-repair-title = ZotSeek - Verify and Repair Index
 zotseek-repair-incompleteScope = Only accessible items can be checked. Run repair again when the other items are available.
-zotseek-repair-confirmMsg = ZotSeek will re-read the { $count } items indexed with the current model and rewrite only the ones whose index is incomplete or out of date.
-
-    Each item keeps the mode it was indexed in, and its notes only if it already had them. Unchanged items are not touched, and unchanged passages are not embedded again.
+zotseek-repair-confirmMsg = ZotSeek will recheck all selected sources for { $count } indexed items. It will reuse embeddings of identical passages and ask before removing excluded sources.
 
     This takes about { $hours ->
         [0] { $minutes } min
@@ -346,7 +328,7 @@ zotseek-repair-cancelled = Index check cancelled
 zotseek-repair-modelChanged = The embedding model changed, so the check stopped. Run it again from the menu.
 zotseek-repair-failed = Index check failed: { $error }
 zotseek-repair-offer-title = ZotSeek - Check Your Index
-zotseek-repair-offer-message = This version of ZotSeek can repair gaps that earlier versions left in the index: passages that failed to embed and were never retried, note results that open the parent item instead of the note, and body text the previous version skipped while it kept reference lists.
+zotseek-repair-offer-message = ZotSeek can recheck your current index for missing passages and broken links.
 
     It re-reads the { $count } items indexed with the current model and rewrites only the ones that need it. This takes about { $hours ->
         [0] { $minutes } min
@@ -528,3 +510,10 @@ zotseek-export-results = ZotSeek results
 zotseek-export-similarResults = ZotSeek similar results
 zotseek-export-similarTitle = ZotSeek results similar to “{ $title }”
 zotseek-server-failed = Connection failed
+
+zotseek-indexing-source-html = HTML snapshots
+zotseek-indexing-source-pdf = PDFs
+zotseek-indexing-source-note = child notes
+zotseek-indexing-reduceConfirm = Remove passages from these sources for the selected items and model? { $sources }. Zotero files and other models are unaffected.
+zotseek-indexing-reductionDeferred = { $count } items need confirmation before removing passages. Run Update to review.
+zotseek-indexing-repairScope = Use { $mode } for model { $model }. Include child notes? { $notes }

@@ -2,9 +2,9 @@
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). Alpha-9 improves index cleanup and repair estimates. It keeps the v33 index. Upgrading from alpha-8.2 requires no reindexing.
+**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). The published alpha-9 uses SQLite v33.
 
-**Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
+**Alpha-10 development builds** use a fresh [v34 index](docs/database/v34.md). Test with a separate Zotero profile **and a separate data directory**. Index your test collection from Zotero. Previous index files remain untouched. See [index compatibility](docs/USER_GUIDE.md#back-up-or-upgrade-an-index).
 
 ## Install and run your first search
 
@@ -33,7 +33,7 @@ Search your Zotero library by meaning, by keyword or both. Find related papers f
 | Connect an AI client | [MCP setup](docs/MCP.md#setup) · [Available tools](docs/MCP.md#mcp-tools) · [Data access](docs/MCP.md#security) |
 | Write a script or integrate another plugin | [REST](docs/REST.md) · [OpenAPI 3.1.2 contract](api/openapi.yaml) · [JavaScript API](docs/API.md) |
 | Understand ranking and performance | [Search architecture](docs/SEARCH_ARCHITECTURE.md) |
-| Inspect the SQLite index | [Schema and diagrams](docs/DATABASE.md) · [Annotated v33 SQL](docs/schema/v33.sql) |
+| Inspect the SQLite index | [Schema and diagrams](docs/DATABASE.md) · [Annotated v34 SQL](docs/schema/v34.sql) |
 | Build or contribute | [Local build](docs/DEVELOPMENT.md#build-and-test) · [API generation](docs/DEVELOPMENT.md#local-api-reference) · [Contributing](CONTRIBUTING.md) |
 | Review changes | [Changelog](CHANGELOG.md) |
 

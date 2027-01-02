@@ -1,18 +1,12 @@
-import { getIndexingMode, hasExcludeTag } from './index-settings';
+import { freezeRequest, ReductionDeclined, type FrozenRequest } from './indexing-v34';
 import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from './indexing-engine';
 import { rememberScope } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { warnFailedPdf, pdfAttachmentState, documentFilesPresent, savedNotes } from './indexing-targets';
-import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
-import { textExtractor, type ExtractedChunks, type StoredNotes } from './text-extractor';
-import {
-  DOCUMENT_TEXT_SOURCES, canRunRepair, inferIndexedMode, shouldIncludeNotes, repairReasons,
-  keepExistingOnEmptyFullExtraction, keepExistingWhenFileMissing, emptyRepairSummary, type RepairSummary,
-} from './index-integrity';
+import { localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
+import { canRunRepair, emptyRepairSummary, type RepairSummary } from './index-integrity';
 import { getString } from '../utils/locale';
-import { getChunkOptionsFromPrefs } from '../utils/chunker';
 import type { StableProgressWindow } from '../utils/stable-progress';
 
 declare const Zotero: any;
@@ -24,27 +18,16 @@ export interface RepairContext {
   /** Candidates; null entries count as vanished. Omitted: every indexed item. */
   items?: any[];
   progress?: StableProgressWindow;
-  filesPresent?: typeof documentFilesPresent;
+  request?: FrozenRequest;
 }
 
 /** Thrown from progress callbacks to stop a repair; never escapes runIndexRepair. */
 class RepairStopped extends Error {}
 
-/**
- * Verify and Repair Index: re-extract every item indexed under the model the
- * way it was indexed (its own mode, its notes only if it already has note
- * chunks, current chunk size and cap) and rewrite only the items whose stored
- * chunks no longer match: changed text (#68), missing chunks (#53), note chunks
- * without a note_key (#52). Unchanged items are never written. Rewrites go
- * through embedding reuse, so only text that is new is embedded.
- *
- *
- * Returns completed: false when cancelled or when the active model is not the
- * one the run is for. A finished subset cannot certify a whole model.
- */
+/** Repair checks every requested source, even on an exact fingerprint match. */
 export async function runIndexRepair(
   ctx: RepairContext, invalidate: (ids: number[]) => void, engine = indexingEngine,
-): Promise<{ summary: RepairSummary; completed: boolean; scopeComplete: boolean }> {
+): Promise<{ summary: RepairSummary; completed: boolean; scopeComplete: boolean; cancelled?: boolean }> {
   const { store, logger, modelId, progress } = ctx;
   const summary = emptyRepairSummary();
   const scope = { complete: !ctx.items };
@@ -53,6 +36,7 @@ export async function runIndexRepair(
     return { summary, completed: false, scopeComplete: false };
   }
 
+  const request = ctx.request ?? freezeRequest(modelId);
   let items: any[];
   if (ctx.items) {
     items = ctx.items;
@@ -81,144 +65,38 @@ export async function runIndexRepair(
   };
 
   try {
-    const reasonsByItem = new Map<number, ReturnType<typeof repairReasons>>();
-    await engine.process(store, logger, items, modelId, {
-      kind: 'repair',
-      checkpoint,
-      async extract({ items: batch, start }) {
-        reasonsByItem.clear();
-        const toRewrite: ExtractedChunks[] = [];
-        for (let k = 0; k < batch.length; k++) {
-          await checkpoint();
-          const item = batch[k];
-          progress?.updateProgressWithETA(
-            getString('repair-checking', { current: start + k + 1, total: items.length }),
-            start + k, items.length
-          );
-          if (!item || item.deleted) {
-            summary.skippedMissing++;
-            continue;
-          }
-          if (hasExcludeTag(item)) continue;
-          const identity = identityFromItem(item);
-          const profile = identity
-            ? await store.getItemChunkProfile(identity.libraryKey, identity.itemKey, modelId)
-            : null;
-          if (!identity || !profile) {
-            summary.skippedMissing++;
-            continue;
-          }
-          summary.checked++;
-
-          const storedMode = inferIndexedMode(profile);
-          // A partial summary can mean a missing PDF or a failed note
-          // embedding in abstract mode. Neither read the PDF nor complete
-          // coverage from the summary unless a full pass is authorized.
-          const pendingPdf = profile.partial && storedMode === 'abstract' ? await pdfAttachmentState(item) : undefined;
-          if (pendingPdf === 'unknown') {
-            summary.skippedUnreadable++;
-            logger.warn(`Repair: could not check attachments for item ${item.id}, leaving it pending`);
-            continue;
-          }
-          if (pendingPdf === 'present' && getIndexingMode(Zotero) === 'abstract') {
-            summary.untouched++;
-            logger.info(`Repair: left item ${item.id} pending in abstract mode`);
-            continue;
-          }
-          const mode = pendingPdf === 'present' ? 'full' : storedMode;
-          // A located PDF is checked by the page reader. Other attachments
-          // (for example an offline supplement) do not supply its text.
-          if (mode === 'full' && (ctx.filesPresent || !profile.pdfKey)) {
-            let files: boolean[];
-            try {
-              files = await (ctx.filesPresent ?? documentFilesPresent)(item);
-            } catch (error) {
-              summary.skippedUnreadable++;
-              logger.warn(`Repair: could not check files for item ${item.id}`, error);
-              continue;
-            }
-            if (keepExistingWhenFileMissing(mode, files)) {
-              summary.keptUnreachable++;
-              logger.warn(`Repair: kept item ${item.id} as is, a PDF or snapshot file is not on this computer`);
-              continue;
-            }
-          }
-          const includeNotes = shouldIncludeNotes(profile);
-          let storedNotes: StoredNotes | undefined;
-          if (includeNotes && !Zotero.Prefs.get('zotseek.indexNotes', true)) {
-            const inputs = await store.getIndexedInputs([identity], modelId);
-            const old = inputs.get(`${identity.libraryKey}|${identity.itemKey}`);
-            if (!old || old.notes.length !== profile.sourceCounts.note) {
-              summary.skippedUnreadable++;
-              logger.warn(`Repair: could not recover stored notes for item ${item.id}`);
-              continue;
-            }
-            storedNotes = await savedNotes(store, identity, modelId, old);
-          }
-          const extracted = await textExtractor.extractChunksFromItem(item, mode, {
-            ...getChunkOptionsFromPrefs(Zotero),
-            includeNotes, storedNotes,
-            requireCompleteNotes: true,
-          }, undefined, profile.pdfKey);
-          if (!extracted) {
-            summary.skippedUnreadable++;
-            continue;
-          }
-          if (extracted.pendingReplacement) {
-            // The old article is gone. Clear its stale links and leave the
-            // replacement eligible for a full Update.
-            toRewrite.push(extracted);
-            continue;
-          }
-          if (extracted.unavailablePdfKey || extracted.incompletePdf ||
-              extracted.failedPages?.length || extracted.snapshotUnavailable) {
-            if (!extracted.snapshotUnavailable) warnFailedPdf(extracted, logger);
-            summary.keptUnreachable++;
-            if (extracted.snapshotUnavailable) logger.warn(`Repair: kept item ${item.id}, snapshot unavailable`);
-            continue;
-          }
-          const hasDocument = extracted.chunks.some((c) => DOCUMENT_TEXT_SOURCES.has(c.type));
-          if (mode === 'full' && !hasDocument && (!extracted.blankPdf || storedMode === 'full')
-              && keepExistingOnEmptyFullExtraction(mode, hasDocument, await pdfAttachmentState(item) !== 'absent')) {
-            summary.keptUnreachable++;
-            logger.warn(`Repair: kept item ${item.id} as is, its PDF gave no text (unreachable?)`);
-            continue;
-          }
-
-          const reasons = repairReasons(profile, { contentHash: extracted.contentHash, chunkCount: extracted.chunks.length });
-          if (reasons.length === 0) {
-            summary.untouched++;
-            continue;
-          }
-          logger.debug(`Repair: item ${item.id} needs ${reasons.join(', ')}`);
-          reasonsByItem.set(extracted.itemId, reasons);
-          toRewrite.push(extracted);
-        }
-        return toRewrite;
+    const { targets, removed } = await engine.select(store, items, 'model', checkpoint);
+    summary.skippedMissing = removed;
+    const result = await engine.process(store, logger, targets, modelId, {
+      kind: 'repair', request, checkpoint,
+      onExtract(batch, row) {
+        summary.checked++;
+        progress?.updateProgressWithETA(
+          getString('repair-checking', { current: batch.start + row.current, total: targets.length }),
+          batch.start + row.current, targets.length,
+        );
       },
       onSaving(_, embedded) {
         summary.chunksReused += embedded.reused;
         summary.chunksEmbedded += embedded.embeddings.size - embedded.reused;
       },
-      onCommit(_, write) {
-        summary.retryLater += write.keptOldItemIds.size + write.skipItemModelsFor.size;
-        for (const itemId of write.recordedItemIds) {
-          const reasons = reasonsByItem.get(itemId);
-          if (!reasons) {
-            summary.retryLater++;
-            continue;
-          }
-          summary.repaired++;
-          for (const reason of reasons) summary.reasons[reason]++;
-        }
+      onCommit(_, commit) {
+        summary.retryLater += commit.retries;
+        summary.repaired += commit.repaired;
+        summary.untouched += commit.recordedItemIds.length - commit.repaired;
+        summary.reasons['content-changed'] += commit.changed;
+        summary.reasons['chunk-count-differs'] += commit.differentCount;
       },
     }, invalidate);
+    summary.skippedMissing += result.removed;
+    summary.keptUnreachable = result.retainedPdfs + result.retainedSnapshots;
+    if (result.removed || removed || result.deferred || summary.retryLater) scope.complete = false;
   } catch (e: any) {
-    if (e instanceof RepairStopped) {
+    if (e instanceof RepairStopped || e instanceof ReductionDeclined) {
       logger.info(`Repair stopped: ${e.message}`);
       // An explicit stop is the user's choice (or a model switch): no resume prompt.
       clearMarker();
-      return { summary, completed: false, scopeComplete: false };
+      return { summary, completed: false, scopeComplete: false, cancelled: e instanceof ReductionDeclined };
     }
     // Anything else leaves the marker, so the next start can offer to resume.
     throw e;

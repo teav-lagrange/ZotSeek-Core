@@ -2,6 +2,7 @@
 import { getZotero, getZoteroServerPort } from '../utils/zotero-helper';
 import { NUMBER_SETTINGS, boundedSetting, getExcludeTag, getIndexingMode, type NumberSetting } from '../core/index-settings';
 import { autoIndexManager } from '../core/auto-index-manager';
+import { itemTreeIndexColumn } from './item-tree-column';
 import type { Logger } from '../utils/logger';
 import type { PreferenceEvents } from './preferences-events';
 
@@ -130,7 +131,11 @@ export class IndexPreferences {
       Z.Prefs.set('zotseek.' + key, value, true);
       this.logger.debug(`${key} changed to: ${value}`);
     };
-    this.bindMode(events, save, refreshStats);
+    const scopeChanged = () => {
+      itemTreeIndexColumn.invalidate();
+      refreshStats();
+    };
+    this.bindMode(events, save, scopeChanged);
     const scope = input('indexScope') as any;
     events.on(scope, 'command', () => {
       if (scope.selectedItem?.value) save('indexScope', scope.selectedItem.value);
@@ -171,7 +176,7 @@ export class IndexPreferences {
       });
     };
     toggle('excludeBooks');
-    toggle('indexNotes');
+    toggle('indexNotes', scopeChanged);
     toggle('autoCompact');
     toggle('autoIndex', enabled => {
       autoIndexManager.reload();

@@ -9,7 +9,7 @@ Start with the [engineering rules](../AGENTS.md) and [Git Flow](../CONTRIBUTING.
 | Plugin lifecycle | [bootstrap.js](../bootstrap.js) loads [src/index.ts](../src/index.ts). |
 | Search and indexing | [src/core/](../src/core/) owns the [shared search and indexing services](SEARCH_ARCHITECTURE.md#shared-search-and-indexing). See [current query weights](SEARCH_ARCHITECTURE.md#query-analysis). [src/worker/](../src/worker/) runs local model inference. |
 | Indexing design | [Source processing and item states](indexing/README.md) · [Commands and retries](indexing/operations.md) · [Counts and client compatibility](indexing/status.md) |
-| SQLite index | [Annotated v33 SQL](schema/v33.sql) · [Schema, diagrams and data dictionary](DATABASE.md) · [Vector store](../src/core/vector-store-sqlite.ts) |
+| SQLite index | [Annotated v34 SQL](schema/v34.sql) · [Schema, diagrams and data dictionary](database/v34.md) · [Active store](../src/core/vector-store-v34.ts) · [Historical v33 reference](DATABASE.md#sqlite-schema-v33) |
 | Interface | [src/ui/](../src/ui/) handles menus, dialogs and preferences. [content/](../content/) contains the window layouts. |
 | Languages | [English](../locale/en-US/), [French](../locale/fr-FR/) and [Simplified Chinese](../locale/zh-CN/) each provide menu and interface messages. |
 | Local API | [src/server/](../src/server/) handles REST and MCP requests. |
@@ -95,21 +95,38 @@ Verify that Trash contains only the item with the returned ID and the control is
 
 ## SQLite self-tests
 
-Use a disposable Zotero 11 profile with its own data directory and synthetic items. Load `build-dev/`, set the global boolean preference `zotseek.devMode` to `true` and restart Zotero. The [development entry](../src/dev/entry.ts) exposes the runner only when this preference is enabled. The production XPI omits it.
+Both builds use the [v34 store](../src/core/storage-factory.ts) for alpha-10.
+Use a dedicated Zotero 11 test profile with its own data directory, sync off
+and synthetic items. Let Core create `zotseek-core-v34.sqlite`. Index
+from Zotero and leave any v33 or v10 files untouched.
 
-After startup, run the following in Zotero’s JavaScript window with asynchronous execution enabled.
+Load `build-dev/`, set the global boolean preference `zotseek.devMode` to
+`true` and restart Zotero. Only the [development entry](../src/dev/entry.ts)
+exposes the runner. After startup, enable asynchronous execution in
+**Tools → Developer → Run JavaScript** and run these read-only checks.
 
 ```js
 const runner = Zotero.ZotSeek._selfTest;
-const schema = await runner.runSelfTest('task-37b-schema-v9');
-const notes = await runner.runSelfTest('task-50-note-identity');
-return { schema, notes };
+const schema = await runner.runSelfTest('schema-v34');
+const repair = await runner.runSelfTest('task-53-repair');
+const partial = await runner.runSelfTest('task-53-partial-write');
+return { schema, repair, partial };
 ```
 
-- [Schema diagnostic](../src/dev/suites/task-37b-schema-v9.ts) retains its runner ID. It checks Core ownership, the [current version](../src/core/index-schema.ts), model columns and nullable source keys. The [migration tests](../test/sqlite-migrations.test.ts) exercise v10 snapshot import, rejection, rollback and restart.
-- [Note identity](../src/dev/suites/task-50-note-identity.ts) runs the same checks before writing, reading and removing a temporary note passage. It stops before writing if the schema checks fail or the probe key is already in use.
+- [Schema](../src/dev/suites/schema-v34.ts) checks the active file, owner, version, absence of a global mode and passage counts across models.
+- [Repair scope](../src/dev/suites/task-53-repair.ts) checks the repair list, estimates and missing coverage without changing any passages.
+- [Incomplete attempts](../src/dev/suites/task-53-partial-write.ts) checks up to ten uncovered parents for success markers, searchable passages, vector dimensions and source keys. It reports a skip when there are no such parents.
 
-Run both suites on an empty index and on a copy of a populated index upgraded from v10. Repeat after restarting Zotero. Check that each report has passes, no failures or skips and an empty `newErrorsInLog`. Verify that the original items and passages are unchanged. Never edit `schema_version` to make a diagnostic pass.
+Check for zero failures and an empty `newErrorsInLog` on an empty index,
+after indexing and after restart. To exercise a partial attempt, request
+Full text for a synthetic item with a readable summary and an unavailable
+PDF. Restore the PDF, run Repair and verify the result in search. Repeat
+with the production XPI using the same profile and normal Zotero controls.
+
+Use `npm test -- v34` for the [source fingerprint](../test/sources-v34.test.ts),
+[shared workflow](../test/indexing-v34.test.ts) and [storage adapter](../test/vector-store-v34.test.ts).
+The [v33 indexing helpers](../test/helpers/v33/) and [migration tests](../test/sqlite-migrations.test.ts)
+preserve earlier behavior for comparison. Both builds exclude the v33 store.
 
 ## Historical development journal
 
@@ -426,10 +443,11 @@ zotseek/
 │   │   ├── embedding-pipeline.ts
 │   │   ├── search-service.ts     # Shared search entry points
 │   │   ├── search-engine.ts      # Semantic scoring and similar documents
-│   │   ├── indexing-engine.ts    # Writer admission and batch loop
-│   │   ├── indexing-batch.ts     # Embedding and atomic replacement
-│   │   ├── indexing-targets.ts   # Eligibility and overwrite guards
-│   │   ├── index-repair.ts       # Repair-specific extraction
+│   │   ├── indexing-engine.ts    # Writer admission and selection
+│   │   ├── indexing-v34.ts       # Shared request and checkpoint loop
+│   │   ├── sources-v34.ts        # Per-source extraction and fingerprint
+│   │   ├── indexing-batch.ts     # Embedding batches
+│   │   ├── index-repair.ts       # Repair scope and progress
 │   │   ├── indexing-resume.ts    # Validate and resolve pending scopes
 │   │   ├── index-cleanup-observer.ts
 │   │   ├── index-statistics.ts    # Statistics shown in preferences
@@ -437,7 +455,8 @@ zotseek/
 │   │   ├── text-source-type.ts
 │   │   ├── storage-factory.ts
 │   │   ├── text-extractor.ts
-│   │   └── vector-store-sqlite.ts
+│   │   ├── index-store-v34.ts    # Transactional reads and writes
+│   │   └── vector-store-v34.ts   # Search, counts and maintenance
 │   ├── ui/
 │   │   ├── preferences.ts          # Pane coordinator
 │   │   ├── bulk-index-controller.ts
@@ -517,7 +536,7 @@ repair offer follows that check and skips models with a pending run.
   backfill, deduplication and interrupted startup. The statistics tests
   exercise metadata reads against an in-memory SQLite database.
 
-### 2. Vector store (`src/core/vector-store-sqlite.ts`)
+### 2. Vector store (`src/core/vector-store-v34.ts`)
 
 Use `getVectorStore()` and `IVectorStore` from `storage-factory.ts`.
 Only the factory imports the concrete store in production. Import shared
@@ -526,7 +545,7 @@ with `import type`. This keeps extraction, cache and search modules independent
 of the SQLite implementation.
 
 Resolve local Zotero IDs to stable library and item keys before writing
-to the [SQLite index](DATABASE.md). Use the indexing engine for disruptive
+to the [SQLite index](database/v34.md). Use the indexing engine for disruptive
 operations and the store for transactions. See
 [Shared search and indexing](SEARCH_ARCHITECTURE.md#shared-search-and-indexing)
 for the write and cache rules.
@@ -581,17 +600,17 @@ for the entry points, cache lifetime and writer rules.
   Keep display code in the window and ranking rules in the main bundle.
 - To add an indexing trigger, choose an existing operation in
   `indexing-engine.ts` and supply the scope and progress callbacks.
-  The engine owns the checkpoint loop. Let `indexing-batch.ts` perform
-  embedding and atomic writes.
+  [`indexing-v34.ts`](../src/core/indexing-v34.ts) coordinates checkpoints,
+  [source reads](../src/core/sources-v34.ts), embedding and [atomic writes](../src/core/index-write-v34.ts).
+  The former [`indexing-targets.ts`](../test/helpers/v33/indexing-targets.ts) is a v33 test fixture.
 - Use `npm test -- shared-` to check the window dependency graphs,
   combination rules, concurrency, cancellation and write safeguards.
   The dependency test bundles the actual TypeScript entry points in memory.
 - For an integration check, use a separate Zotero profile with a small
   indexed test library. Run the same request through the window, REST and
-  MCP with matching limits and scope. Check the ordered item keys and
-  count `loadForCache(): reading the index` in the debug log. Repeat after
-  an index write. Confirm a fresh global load and unchanged coverage for
-  other models.
+  MCP with matching limits and scope. Compare ordered item keys and
+  source links before and after a write. Check that the next search sees
+  the change and excludes inaccessible groups even with a warm cache.
 
 ### 5. Text Extractor (`src/core/text-extractor.ts`)
 

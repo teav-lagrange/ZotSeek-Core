@@ -58,22 +58,18 @@ test('closing and reopening the pane never duplicates a maintenance command', ()
   assert.equal(calls, 1);
 });
 
-test('mismatch warning requires an indexed item and a different mode', async () => {
+test('settings refresh the visible counts without inferring one mode for the database', async () => {
   const z = installZoteroStub({ 'zotseek.indexingMode': 'full' });
-  const stats = { indexedPapers: 1, totalChunks: 3, indexedWithMode: getString('pref-abstractOnly') };
+  const stats = { indexedPapers: 1, totalChunks: 3, indexedWithMode: 'Abstract Only' };
   z.ZotSeek = { getStats: async () => stats };
-  const { window, elements } = pane('indexmode-warning', 'warning-description');
+  const { window, elements } = pane('stat-papers', 'stat-chunks');
   const maintenance = new MaintenancePreferences(window, logger);
-  await maintenance.loadStatsAndCheckMismatch();
-  assert.equal(elements['indexmode-warning'].style.display, 'block');
-  assert.equal(elements['warning-description'].textContent, getString('pref-indexModeMismatchDesc', { indexedMode: getString('pref-abstractOnly'), currentMode: getString('pref-fullPaper') }));
-  stats.indexedWithMode = 'Full Paper';
-  await maintenance.loadStatsAndCheckMismatch();
-  assert.equal(elements['indexmode-warning'].style.display, 'none');
-  stats.indexedWithMode = 'Abstract Only';
-  stats.indexedPapers = 0;
-  await maintenance.loadStatsAndCheckMismatch();
-  assert.equal(elements['indexmode-warning'].style.display, 'none');
+  await maintenance.loadStats();
+  assert.equal(elements['stat-papers'].textContent, '1');
+  assert.equal(elements['stat-chunks'].textContent, '3');
+  stats.totalChunks = 1;
+  await maintenance.loadStats();
+  assert.equal(elements['stat-chunks'].textContent, '1');
 });
 
 test('editing the server URL invalidates an in-flight model list', async t => {

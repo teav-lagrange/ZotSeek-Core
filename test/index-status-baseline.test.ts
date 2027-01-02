@@ -1,6 +1,8 @@
 // #223 · Freeze the alpha-9 v33 observations while #231 introduces versioned counts.
 import { openTestStore } from './helpers/sqlite-db';
-import { fixture as diskFixture } from './helpers/store-shutdown';
+import { profile } from './helpers/profile-v34';
+import { installZoteroStub } from './helpers/zotero-stub';
+import { getScopeV34, getVectorStore } from '../src/core/storage-factory';
 import assert from 'node:assert/strict';
 import { installAccessibleItems } from './helpers/accessible-items';
 import { test, type TestContext } from 'node:test';
@@ -77,11 +79,19 @@ test('v33 T114–T115: one same-title parent recovers while both stay searchable
   assert.deepEqual([other.indexedPapers, other.totalChunks, other.ready], [2, 3, false]);
 });
 
-test('v33 REST and MCP serialize the status reader unchanged across both readiness mismatches', async t => {
-  // The endpoint singletons use the disposable attached database, as a second store would.
-  const { store, db, z } = diskFixture(t);
+test('REST and MCP keep the existing status contract with the active v34 file', async t => {
+  const { dir } = profile(t);
+  const z = installZoteroStub();
+  z.DataDirectory = { dir };
+  z.Utilities = { randomString: () => 'unique' };
   installAccessibleItems(z, new Map([['1/ITEM0001', 1]]));
-  const first = summary('ITEM0001');
+  const store = getVectorStore();
+  t.after(() => store.shutdown());
+  const scope = getScopeV34();
+  const pass = store.v34!.begin(scope);
+  const first = { libraryKey: 'user', itemKey: 'ITEM0001', title: 'Bee survey', abstract: null,
+    chunks: [{ sourceType: 'summary' as const, textSource: 'summary' as const, chunkText: 'Bees',
+      embedding: new Array(scope.dimensions).fill(1) }] };
   const compare = async (ready: boolean) => {
     const expected = JSON.parse(JSON.stringify(await runIndexStatusTool(store)));
     assert.equal(expected.ready, ready);
@@ -94,9 +104,9 @@ test('v33 REST and MCP serialize the status reader unchanged across both readine
     assert.equal(mcp, 200);
     assert.deepEqual(JSON.parse(JSON.parse(reply).result.content[0].text), expected);
   };
-  await store.putBatch([first], { skipItemModelsFor: new Set(['user|' + first.itemKey]) });
+  await store.v34!.write(pass, [{ ...first, success: false }]);
   await compare(false);
-  await store.put(first);
-  db.exec('DELETE FROM zotseek.chunks');
+  await store.v34!.write(pass, [{ ...first, success: true, indexedAt: new Date().toISOString(), contentHash: 'first' }]);
   await compare(true);
+  await store.shutdown();
 });

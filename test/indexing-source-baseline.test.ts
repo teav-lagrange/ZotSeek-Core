@@ -1,8 +1,8 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { IndexingEngine } from '../src/core/indexing-engine';
-import { runIndexRepair } from '../src/core/index-repair';
+import { IndexingEngine } from './helpers/v33/indexing-engine';
+import { runIndexRepair } from './helpers/v33/index-repair';
 import { getActiveModelId } from '../src/core/model-registry';
 import { ServerInputError } from '../src/core/server-embedding-client';
 import type { PaperEmbedding } from '../src/core/storage-types';

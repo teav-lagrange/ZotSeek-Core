@@ -75,5 +75,5 @@ This tests local group removal. Remote membership revocation remains unverified.
 - [Search and ranking](../../test/search-accuracy.test.ts), [live identity and v34](../../test/item-access.test.ts), [counts](../../test/access-counts.test.ts) and [open dialogs](../../test/search-dialog.test.ts) cover T105–T108.
 
 - [`npm test -- indexing-counts`](../../test/indexing-counts.test.ts) checks A6 and A7 on synthetic inventories derived from the agreed matrix cases. [T102 remains a rejected transaction](baseline.md).
-- [`npm test -- index-status-baseline`](../../test/index-status-baseline.test.ts) checks the v33 SQLite reader, semantic results, model completion and direct REST/MCP handlers. Change these baseline assertions deliberately when introducing the versioned status contract.
+- [`npm test -- index-status-baseline`](../../test/index-status-baseline.test.ts) checks the v33 baseline reader, semantic results and model completion. It also checks the REST and MCP handlers with the active v34 file. Change these baseline assertions deliberately when introducing the versioned status contract.
 - Repeat the native comparison for [#233](https://github.com/teav-lagrange/ZotSeek-Core/issues/233). Include an actual empty success, a long unresolved interval and an access change across all clients. Check both versions of status independently of pipeline readiness.

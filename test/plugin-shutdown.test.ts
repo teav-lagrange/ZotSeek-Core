@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm';
 import { bootstrapScope } from './helpers/bootstrap';
 import { VectorStoreSQLite } from '../src/core/vector-store-sqlite';
 import { PluginLifecycle } from '../src/plugin-lifecycle';
-import { IndexingEngine, PENDING_INDEX_SCOPE } from '../src/core/indexing-engine';
+import { IndexingEngine, PENDING_INDEX_SCOPE } from './helpers/v33/indexing-engine';
 import { checkAndOfferResume } from '../src/core/indexing-resume';
 import { runBulkIndex } from '../src/ui/bulk-index-controller';
 import { closeProgressWindows } from '../src/utils/stable-progress';
@@ -413,7 +413,7 @@ for (const action of ['quit', 'upgrade', 'disable', 'cancel', 'finish']) {
       await host.stop();
     }
     assert.equal(host.observerCount(), 0);
-    if (action === 'quit') await store.shutdown(); // The host closes the DB at application exit.
+    if (action === 'quit') assert.equal(store.isReady(), false);
     assert.deepEqual(saved, interrupted ? [JSON.stringify(scope)] : [JSON.stringify(scope), undefined]);
 
     const replacement = new VectorStoreSQLite();
@@ -426,10 +426,12 @@ for (const action of ['quit', 'upgrade', 'disable', 'cancel', 'finish']) {
       api: { getLibraryItems: async (): Promise<any[]> => items, getAllLibraryItems: assert.fail, getCollectionItems: assert.fail },
       backfill: () => assert.fail('unexpected backfill'), repair: assert.fail,
       async index(remaining, pending) {
-        assert.deepEqual(remaining, items.slice(10));
+        // Resume rechecks the full request. The writer skips the committed checkpoint.
+        assert.deepEqual(remaining, items);
         assert.deepEqual(pending, scope);
         const resumed = await runBulkIndex({ ...ctx, ready }, remaining, pending, false, new IndexingEngine(pipeline));
         assert.equal(resumed.status, 'completed');
+        if (resumed.status === 'completed') assert.equal(resumed.recorded, 16);
       },
     });
     assert.equal(prompts, Number(interrupted));
