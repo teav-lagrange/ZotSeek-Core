@@ -171,7 +171,7 @@ Include the full title and abstract in the fingerprint. Order sources by type an
 | Case | Expected behavior |
 | --- | --- |
 | T21 · Limit raised | Keep ◐. Raising a limit alone sets no update flag. Run [Repair](../USER_GUIDE.md#indexing-status-column) to read more text. |
-| T92, T128 · Unchanged inputs (proposed cases) | With a matching fingerprint, no pending update or retry and at least one passage, skip embedding and writing. Keep the success date. Reordering attachments alone leaves the fingerprint unchanged. |
+| T92, T128 · Unchanged inputs | With a matching fingerprint, no pending update or retry and at least one passage, skip embedding and writing. Keep the success date. Reordering attachments alone leaves the fingerprint unchanged. |
 | T96 · Missing passages (proposed) | Repair rereads the full request even if the fingerprint matches. Restore missing passages and verify vectors and links. |
 | T98 · Equivalent request | Reuse valid passages and vectors. Record the new configuration’s own result after verification. |
 
@@ -181,7 +181,7 @@ When a pass resolves a pending update or retry without changing the passages, re
 
 ## Reading the matrix
 
-[Matrix JSON](matrix.json) defines the decisions, facts, profiles, effects, ordered rules and cases. [CSV](cases.csv) lists the same 128 cases in 17 groups. Of these, 113 illustrate agreed decisions. Another 14 scenarios remain proposals for review. T102 is a rejected alternative, retained to catch an incorrect write that gives the expected symbol.
+[Matrix JSON](matrix.json) defines the decisions, facts, profiles, effects, ordered rules and cases. [CSV](cases.csv) lists the same 128 cases in 17 groups. Of these, 115 illustrate agreed decisions. Another 12 scenarios remain proposals for review. T102 is a rejected alternative, retained to catch an incorrect write that gives the expected symbol.
 
 1. Read `initial_state` from `initial_profile`. Select the `target_profile` of the effective request. Changing the view transfers no success.
 2. Apply the effect’s `set` fields to that target. Preserve omitted facts. During exclusion skip the effects listed in `blocked_effects_when_excluded`.

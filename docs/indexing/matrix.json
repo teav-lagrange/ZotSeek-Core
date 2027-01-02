@@ -2927,7 +2927,7 @@
     {
       "id": "T92",
       "family": "Writes and retries",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3691,7 +3691,7 @@
     {
       "id": "T128",
       "family": "Returning to a scope",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
