@@ -65,8 +65,10 @@ export async function summaries(db: IndexConnection, scope: Scope, selection?: S
   const items = [];
   for (let start = 0; start < (selection?.length ?? 1); start += 400) {
     const batch = selection?.slice(start, start + 400);
+    // Only storage totals need page numbers. Request counts can use the
+    // covering index on (model_pk, item_pk, source_type) without chunk payloads.
     const rows = await db.execute(`SELECT i.library_key, i.item_key, im.indexed_at, im.was_truncated,
-        im.needs_update, im.needs_retry, count(c.item_pk), count(c.page_number),
+        im.needs_update, im.needs_retry, count(c.item_pk), ${allModels ? 'count(c.page_number)' : '0'} AS located,
         count(CASE WHEN c.model_pk=? THEN 1 END)
       FROM items i
       LEFT JOIN item_models im ON im.item_pk=i.item_pk AND im.model_pk=?
@@ -108,7 +110,8 @@ export async function modelStats(db: IndexConnection, scope: Scope) {
 }
 
 /** Bound driver memory during cold loads. Resolve membership on every use of the cache. */
-export async function candidates(db: IndexConnection, scope: Scope, libraryKey?: string) {
+export async function candidates(db: IndexConnection, scope: Scope, libraryKey: string | undefined,
+  invalid: (id: StableIdentity, index: number, source: Source, key?: string) => void) {
   const model = await modelKey(db, scope, false);
   const result: CachedEmbedding[] = [];
   if (model === null) return result;
@@ -116,7 +119,7 @@ export async function candidates(db: IndexConnection, scope: Scope, libraryKey?:
   let after = [0, -1];
   for (;;) {
     const rows = await db.execute(`SELECT c.item_pk, c.chunk_index, i.library_key, i.item_key, i.title,
-        c.text_source, c.page_number, c.paragraph_index, c.note_key, c.attachment_key, c.embedding
+        c.text_source, c.page_number, c.paragraph_index, c.note_key, c.attachment_key, c.embedding, c.source_type
       FROM chunks c JOIN items i USING(item_pk)
       WHERE c.model_pk=? AND c.source_type IN (${origins(scope)})
         AND (c.item_pk, c.chunk_index) > (?,?) ${libraryKey ? 'AND i.library_key=?' : ''}
@@ -125,9 +128,12 @@ export async function candidates(db: IndexConnection, scope: Scope, libraryKey?:
       const col = (i: number) => row.getResultByIndex(i);
       const optional = <T>(i: number) => (col(i) ?? undefined) as T | undefined;
       const encoded = String(col(10));
-      if (!validEncoding(encoded, scope.dimensions)) continue;
-      const embedding = decoder.decode(encoded);
-      if (embedding.length !== scope.dimensions || !embedding.every(Number.isFinite)) continue;
+      const embedding = validEncoding(encoded, scope.dimensions) ? decoder.decode(encoded) : null;
+      if (!embedding || embedding.length !== scope.dimensions || !embedding.every(Number.isFinite)) {
+        invalid({ libraryKey: String(col(2)), itemKey: String(col(3)) }, Number(col(1)),
+          col(11) as Source, optional<string>(9) ?? optional<string>(8));
+        continue;
+      }
       result.push({
         itemPk: Number(col(0)), chunkIndex: Number(col(1)), libraryKey: String(col(2)), itemKey: String(col(3)),
         title: String(col(4)), textSource: col(5) as CachedEmbedding['textSource'], modelId: scope.modelId,

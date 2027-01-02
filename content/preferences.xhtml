@@ -115,22 +115,59 @@
     user-select: none;
   }
   details.zotseek-prefs-group > summary:hover { color: var(--zotseek-blue); }
+  #zotseek-counts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+    gap: 8px;
+    margin: 10px 0;
+    text-align: center;
+  }
+  #zotseek-counts dt { font-size: 12px; color: var(--zotseek-text-secondary); }
+  #zotseek-counts dd { margin: 2px 0 0; font-size: 22px; font-weight: 600; }
 </html:style>
 
 <html:details class="zotseek-prefs-group" id="zotseek-group-status" open="">
   <html:summary data-l10n-id="zotseek-prefs-group-status">Status</html:summary>
 
-<!-- Index Statistics - Visual Cards -->
+<!-- Current request. These item counts overlap and include unindexed parents. -->
 <groupbox>
-  <label><html:h2 data-l10n-id="zotseek-pref-indexStatistics">Index Statistics</html:h2></label>
+  <label><html:h2 data-l10n-id="zotseek-counts-title">Items in the update scope</html:h2></label>
+  <html:div id="zotseek-count-request" style="font-size: 12px; overflow-wrap: anywhere;"></html:div>
+  <html:dl id="zotseek-counts">
+    <html:div>
+      <html:dt data-l10n-id="zotseek-counts-total">Total</html:dt>
+      <html:dd id="zotseek-count-total">–</html:dd>
+    </html:div>
+    <html:div>
+      <html:dt data-l10n-id="zotseek-counts-searchable">Searchable</html:dt>
+      <html:dd id="zotseek-count-searchable">–</html:dd>
+    </html:div>
+    <html:div>
+      <html:dt data-l10n-id="zotseek-counts-covered">Covered</html:dt>
+      <html:dd id="zotseek-count-covered">–</html:dd>
+    </html:div>
+    <html:div>
+      <html:dt data-l10n-id="zotseek-counts-pending">With open issues</html:dt>
+      <html:dd id="zotseek-count-pending">–</html:dd>
+    </html:div>
+  </html:dl>
+  <html:div id="zotseek-count-ready" role="status"></html:div>
+  <html:div id="zotseek-count-scope" role="status" style="color: var(--zotseek-orange);"></html:div>
+  <html:div data-l10n-id="zotseek-counts-help" style="margin-top: 4px; font-size: 11px; color: var(--zotseek-text-secondary);"></html:div>
+</groupbox>
+
+<!-- Storage statistics use the existing local index totals. -->
+<groupbox>
+  <label><html:h2 data-l10n-id="zotseek-pref-indexStatistics">Local index storage · All models</html:h2></label>
 
   <html:div id="zotseek-stat-scope" role="status" style="color: var(--zotseek-orange);"></html:div>
+  <html:div data-l10n-id="zotseek-pref-storageHelp" style="font-size: 11px; color: var(--zotseek-text-secondary);"></html:div>
   <!-- Stats Cards Row -->
   <html:div style="display: flex; gap: 12px; margin: 8px 0 12px 0;">
     <!-- Papers Card -->
     <html:div class="zotseek-stat-card-papers" style="flex: 1; border-radius: 8px; padding: 12px; text-align: center;">
       <html:div id="zotseek-stat-papers" style="font-size: 24px; font-weight: 600; color: var(--zotseek-blue);">-</html:div>
-      <html:div data-l10n-id="zotseek-pref-papersIndexed" style="font-size: 11px; color: var(--zotseek-blue); margin-top: 2px;">Papers Indexed</html:div>
+      <html:div data-l10n-id="zotseek-pref-papersIndexed" style="font-size: 11px; color: var(--zotseek-blue); margin-top: 2px;">Items with passages</html:div>
     </html:div>
     <!-- Chunks Card -->
     <html:div class="zotseek-stat-card-chunks" style="flex: 1; border-radius: 8px; padding: 12px; text-align: center;">
@@ -206,7 +243,10 @@
       <menupopup/>
     </menulist>
   </hbox>
-  <html:div id="zotseek-embeddingModel-coverage" style="margin-top:8px; font-size:12px;"></html:div>
+  <html:div id="zotseek-embeddingModel-coverage" style="margin-top:8px; font-size:12px;">
+    <html:span id="zotseek-model-work"></html:span>
+    <html:button id="zotseek-model-fill" type="button" hidden="hidden" style="margin-inline-start:8px;"></html:button>
+  </html:div>
   <html:div id="zotseek-embeddingModel-status" style="margin-top:4px; font-size:11px; opacity:.8;"></html:div>
 </groupbox>
 

@@ -291,3 +291,125 @@ test('the candidate cursor advances past an entirely unreadable page', async t =
   assert.equal(await store.isIndexedByIdentity('user', personal.itemKey), false);
   assert.equal(await store.isIndexedByIdentity('group:42', group.itemKey), true);
 });
+
+test('request facts count each resolved parent once, including N0, N1, N2, N4, N5, N6 and N7', async t => {
+  const { store, scope, write, sql } = fixture(t);
+  const selection = [personal, group, { ...personal }];
+  const read = () => store.getRequestStatus(scope, selection);
+  const empty = { tracked: false, indexedAt: null, searchable: false, covered: false,
+    needsRetry: false, needsUpdate: false, wasTruncated: false };
+  assert.deepEqual(await read(), [{ ...personal, ...empty }, { ...group, ...empty }]);
+  assert.deepEqual(await store.getRequestStatus(scope, []), []);
+  await write({ ...attempt, success: false, chunks: [] }, { ...attempt, ...group, success: false, chunks: [summary] });
+  assert.deepEqual(await read(), [
+    { ...personal, ...empty, tracked: true, needsRetry: true },
+    { ...group, ...empty, tracked: true, needsRetry: true, searchable: true },
+  ]);
+  await write({ ...attempt, chunks: [] }, { ...attempt, ...group, wasTruncated: true });
+  const verified = { ...empty, tracked: true, indexedAt: attempt.indexedAt, covered: true };
+  sql.length = 0;
+  assert.deepEqual(await read(), [{ ...personal, ...verified },
+    { ...group, ...verified, searchable: true, wasTruncated: true }]);
+  const other = getScopeV34(models[1].id);
+  assert.deepEqual(await store.getRequestStatus(other, [group]), [{ ...group, ...empty, tracked: true }]);
+  assert.deepEqual(await store.getRequestStatus({ ...scope, includeChildNotes: false }, selection), [
+    { ...personal, ...empty, tracked: true }, { ...group, ...empty, tracked: true, searchable: true },
+  ]);
+  assert.ok(!sql.some(q => /embedding|chunk_text|page_number|\b(UPDATE|DELETE|INSERT)\b/i.test(q)));
+  await store.notify(group, 'pdf');
+  const stale = { ...group, ...verified, searchable: true, wasTruncated: true, needsUpdate: true, covered: false };
+  assert.deepEqual((await read())[1], stale);
+  await write({ ...attempt, ...group, success: false, chunks: [] });
+  assert.deepEqual((await read())[1], { ...stale, needsRetry: true });
+  await store.deleteItem(group.libraryKey, group.itemKey);
+  assert.deepEqual((await read())[0], { ...personal, ...verified }, 'unrelated deletion retains empty-read evidence');
+  await store.reconnect();
+  assert.deepEqual((await read())[0], { ...personal, ...verified, covered: false }, 'T113 has no durable N5 proof');
+});
+
+test('T105–T108 check unresolved index keys only within the requested libraries or explicit selection', async t => {
+  const { store, scope, write, z, ids, hooks } = fixture(t);
+  await write(attempt, { ...attempt, ...group });
+  const read = async (selection: typeof personal[], libraries?: string[]) => {
+    const status = { complete: true };
+    const rows = await store.getRequestStatus(scope, selection, status, libraries && new Set(libraries));
+    return [status.complete, ...rows.map(r => r.libraryKey)];
+  };
+  hooks.after = async q => { if (q.includes('FROM items i')) ids.delete('2/PAPER001'); };
+  assert.deepEqual(await read([personal, group]), [false, 'user']);
+  hooks.after = async () => {};
+  assert.deepEqual(await read([personal]), [true, 'user']);
+  assert.deepEqual(await read([personal, group], ['user']), [true, 'user']);
+  assert.deepEqual(await read([personal], ['user', group.libraryKey]), [false, 'user']);
+  assert.deepEqual(await read([], [group.libraryKey]), [false]);
+  ids.set('2/PAPER001', 22);
+  assert.deepEqual(await read([personal], ['user', group.libraryKey]), [true, 'user']);
+  assert.deepEqual(await read([group], [group.libraryKey]), [true, group.libraryKey]);
+  z.Groups.get = () => false;
+  z.Libraries.getAll = () => [z.Libraries.get(1)];
+  assert.deepEqual(await read([personal, group], ['user', group.libraryKey]), [true, 'user']);
+});
+
+test('large explicit selections batch stable keys, whole libraries read the index once', async t => {
+  const { store, scope, write, ids, sql } = fixture(t);
+  const selected = Array.from({ length: 400 }, (_, i) => {
+    const itemKey = 'NEW' + String(i).padStart(5, '0');
+    ids.set('1/' + itemKey, i + 100);
+    return { libraryKey: 'user', itemKey };
+  });
+  await write(attempt);
+  selected.push(personal, selected[0]);
+  const queries = () => sql.filter(q => q.includes('FROM items i')).length;
+  sql.length = 0;
+  const rows = await store.getRequestStatus(scope, selected);
+  assert.equal(queries(), 2);
+  assert.equal(rows.length, 401);
+  assert.deepEqual(rows.filter(r => r.tracked).map(r => r.itemKey), [personal.itemKey]);
+  sql.length = 0;
+  assert.deepEqual(await store.getRequestStatus(scope, selected, { complete: true }, new Set(['user'])), rows);
+  assert.equal(queries(), 1);
+});
+
+test('search and single reads exclude known bad vectors by model and applicable source until repaired', async t => {
+  const { store, scope, write, db, sql } = fixture(t);
+  const other = getScopeV34(models[1].id);
+  const abstract = { ...scope, mode: 'abstract' as const, includeChildNotes: false };
+  await store.write(store.begin(abstract), [{ ...attempt, chunks: [summary] }]);
+  await write(attempt, { ...attempt, ...group, chunks: [pdf] });
+  await store.write(store.begin(other), [attempt]);
+  db.exec("UPDATE chunks SET embedding='bad' WHERE model_pk=1 AND source_type!='note'");
+  const facts = async (request = scope) => (await store.getRequestStatus(request, [personal, group]))
+    .map(r => [r.searchable, r.covered]);
+  assert.deepEqual(await facts(), [[true, true], [true, true]], 'no vector decoding on a cold status read');
+  await store.getAllCached(1);
+  assert.deepEqual(await facts(), [[true, false], [true, true]]);
+  assert.deepEqual(await facts(abstract), [[false, false], [false, false]]);
+  assert.deepEqual(await facts({ ...scope, includeChildNotes: false }), [[false, false], [true, false]]);
+  await store.read(scope, [group]);
+  await store.read(scope, [personal]);
+  sql.length = 0;
+  assert.deepEqual(await facts(), [[true, false], [false, false]], 'the same bad passage is counted once');
+  assert.deepEqual(await facts(other), [[true, true], [false, false]]);
+  assert.ok(!sql.some(q => /embedding|chunk_text/i.test(q)));
+  assert.deepEqual(await store.getCoverage(scope.modelId), { covered: 2, total: 2 }, 'legacy local coverage');
+  await store.deleteModelEmbeddings(other.modelId);
+  await write({ ...attempt, ...group, success: false, chunks: [] });
+  assert.deepEqual(await facts(), [[true, false], [false, false]]);
+  await store.write(store.begin({ ...scope, kind: 'repair' }), [attempt]);
+  assert.deepEqual(await facts(), [[true, true], [false, false]], 'repair affects one parent');
+  await store.write(store.begin({ ...scope, kind: 'repair' }), [{ ...attempt, ...group, chunks: [pdf] }]);
+  assert.deepEqual(await facts(), [[true, true], [true, true]]);
+});
+
+test('confirmed source removal forgets only the corresponding bad passage', async t => {
+  const { store, scope, write, db } = fixture(t);
+  await write({ ...attempt, chunks: [pdf, { ...pdf, attachmentKey: 'PDF00002' }, note] });
+  db.exec("UPDATE chunks SET embedding='bad' WHERE attachment_key='PDF00001' OR source_type='note'");
+  await store.read(scope, [personal]);
+  const narrow = { ...scope, includeChildNotes: false };
+  await store.reduce(store.begin({ ...narrow, confirmReduction: true }), personal);
+  await store.write(store.begin(narrow), [{ ...attempt, success: false, chunks: [],
+    removedSources: [{ sourceType: 'pdf', key: 'PDF00001' }] }]);
+  const [row] = await store.getRequestStatus(scope, [personal]);
+  assert.ok(row.searchable && !row.covered, 'remaining PDF can still be searched');
+});

@@ -1,5 +1,6 @@
 /** Own the active preferences pane and coordinate its independent sections. */
 import { Logger } from '../utils/logger';
+import { indexingEngine } from '../core/indexing-engine';
 import { PreferenceEvents, initPrefsGroupSearchSync } from './preferences-events';
 import { bindModelMenu, refreshModelPreferences } from './model-preferences';
 import { initServerSection } from './server-preferences';
@@ -26,9 +27,10 @@ class PreferencesManager {
       if (this.pane?.events !== events) return;
       initServerSection(doc, events);
       initPrefsGroupSearchSync(doc, events);
-      bindModelMenu(doc, events);
+      bindModelMenu(doc, events, modelId => maintenance.loadStats(modelId));
       index.bind(events, () => maintenance.loadStats());
       maintenance.bind(events);
+      indexingEngine.setIdleListener(() => maintenance.loadStats());
       await maintenance.loadStats();
       if (this.pane?.events !== events) return;
       await maintenance.loadCompactionInfo();
@@ -45,6 +47,8 @@ class PreferencesManager {
 
   destroy(): void {
     if (!this.pane) return;
+    indexingEngine.setIdleListener();
+    this.pane.maintenance.destroy();
     this.pane.events.destroy();
     this.pane = undefined;
     logger.info('Preference pane destroyed');

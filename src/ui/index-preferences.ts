@@ -138,7 +138,9 @@ export class IndexPreferences {
     this.bindMode(events, save, scopeChanged);
     const scope = input('indexScope') as any;
     events.on(scope, 'command', () => {
-      if (scope.selectedItem?.value) save('indexScope', scope.selectedItem.value);
+      if (!scope.selectedItem?.value) return;
+      save('indexScope', scope.selectedItem.value);
+      refreshStats();
     });
 
     for (const key of Object.keys(NUMBER_SETTINGS) as NumberSetting[]) {
@@ -165,6 +167,7 @@ export class IndexPreferences {
     if (tag) events.on(tag, 'change', () => {
       tag.value = tag.value.trim();
       save('excludeTag', tag.value);
+      scopeChanged();
     });
     const toggle = (key: string, effect?: (enabled: boolean) => void) => {
       const field = input(key);
@@ -175,7 +178,7 @@ export class IndexPreferences {
         effect?.(checked);
       });
     };
-    toggle('excludeBooks');
+    toggle('excludeBooks', scopeChanged);
     toggle('indexNotes', scopeChanged);
     toggle('autoCompact');
     toggle('autoIndex', enabled => {

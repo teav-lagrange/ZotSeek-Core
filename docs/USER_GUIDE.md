@@ -71,6 +71,21 @@ Under **Indexing → Exclusions**, set **Exclude tag** (default `zotseek-exclude
 
 A tag prevents future indexing. Existing passages remain searchable. To remove them too, select the papers and choose **ZotSeek → Remove from Index**. This removes their passages across all models while keeping the Zotero items. The notification counts each paper actually removed once. Repeating the operation reports zero. Keyword search can still return those papers.
 
+## Check indexing counts
+
+Open **Settings → ZotSeek → Status**. **Items in the update scope** uses the displayed libraries, book filter, model, mode and child-note setting. Choose **Refresh Stats** after changing access or restoring files.
+
+| Count | What it tells you |
+| --- | --- |
+| Total | How many distinct papers Zotero can identify in scope, including papers never indexed. |
+| Searchable | How many have at least one usable passage for semantic search. |
+| Covered | How many satisfy this request, including a verified empty read or text cut short only by a configured limit. |
+| Open issues | How many still need a retry. A change awaiting its first update adds no incident. |
+
+These counts overlap. Two papers with the same title and two unreadable PDFs can both be searchable by summary. Repairing one paper can give a successful report for that selection while Settings still shows one open issue in the library. A loading library or an unresolved paper makes the counts incomplete.
+
+**Local index storage** counts saved passages for enabled sources across all accessible libraries and models. Refreshing the counts does not inspect every vector. Search and verification can uncover unreadable vectors. If a paper loses its last usable passage, it stops counting as searchable even while the stored rows remain. Use [Verify and Repair Index](#update-repair-or-rebuild) to check the data.
+
 ## Indexing status column
 
 Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. This development build still has the earlier column. The [target symbols and tooltips](indexing/README.md#item-states) are tracked in [#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232).
@@ -98,9 +113,9 @@ These fields take whole numbers. Values outside the range move to the nearest li
 
 Under **Embedding Model**, the bundled `nomic-embed-text-v1.5` works offline and targets English. For multilingual text, choose a [multilingual model](SEARCH_ARCHITECTURE.md#curated-model-set) and confirm the download from Hugging Face.
 
-Each model has its own coverage. Accept the prompt to index eligible papers already known to ZotSeek that lack coverage for the selected model. If you decline, use **Index remaining items** later. Check the coverage count under **Embedding Model** and review any warnings.
+Each model has its own coverage. Accept the prompt or choose **Complete the model** later under **Embedding Model**. The number on the button counts eligible papers that ZotSeek already knows about and that still need work for this request. A tag can suspend that work while the paper remains in the totals.
 
-Switching back reuses saved passages. For example, if you edited a title under another model and added a paper that ZotSeek has never indexed, **Index remaining items** can miss both. Run **Update Entire Library** for new and edited papers. **Refresh Stats** shows stored totals across models.
+Switching back reuses saved passages. For example, after a title edit under model B, model A can need an update. Completing A checks papers flagged for update or retry. A newly added paper outside the local index needs **Update Entire Library** or **Index Selected Items**. Check [the counts](#check-indexing-counts) after the operation.
 
 Under **Manage downloaded models**, removing a model also removes its embeddings. The bundled and active models cannot be removed.
 

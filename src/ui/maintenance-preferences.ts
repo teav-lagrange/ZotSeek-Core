@@ -1,8 +1,9 @@
 /** Index status, confirmation prompts and maintenance commands for one pane. */
 import { getZotero } from '../utils/zotero-helper';
 import { getString } from '../utils/locale';
-import { getVectorStore } from '../core/storage-factory';
-import { indexingEngine } from '../core/indexing-engine';
+import { getActiveModelId } from '../core/model-registry';
+import { libraryCounts, type IndexCounts } from '../core/index-counts';
+import { describeCounts, formatCounts, searchAvailability } from './index-counts';
 import type { Logger } from '../utils/logger';
 import type { PreferenceEvents } from './preferences-events';
 
@@ -20,7 +21,25 @@ function showStat(doc: Document, id: string, value: string | null): void {
 }
 
 export class MaintenancePreferences {
-  constructor(private readonly window: Window, private readonly logger: Pick<Logger, 'info' | 'debug' | 'error' | 'warn'>) {}
+  private revision = 0;
+  private closed = false;
+  private counts?: IndexCounts;
+  private reading?: Promise<void>;
+
+  constructor(
+    private readonly window: Window,
+    private readonly logger: Pick<Logger, 'info' | 'debug' | 'error' | 'warn'>,
+    private readonly count = libraryCounts,
+  ) {}
+
+  destroy(): void {
+    this.closed = true;
+    this.counts = undefined;
+  }
+
+  private current(revision: number): boolean {
+    return !this.closed && revision === this.revision && !this.window.closed;
+  }
 
   bind(events: PreferenceEvents): void {
     const command = (key: string, action: () => void) =>
@@ -30,9 +49,95 @@ export class MaintenancePreferences {
     command('rebuild-index', () => this.rebuildIndex());
     command('update-index', () => this.updateIndex());
     command('compact-db', () => this.compactDatabase());
+    events.on(this.window.document.getElementById('zotseek-model-fill'), 'click', () => this.fillModel());
   }
 
-  async loadStats(): Promise<void> {
+  /** Reuse one population for the status panel, model button and switch prompt. */
+  async loadStats(promptModel?: string): Promise<void> {
+    if (this.closed || !getZotero()?.ZotSeek) return;
+    // A successful model switch already requested a read on writer release.
+    // Reuse it for the prompt. Any other refresh supersedes the earlier one.
+    if (!promptModel || !this.reading) {
+      const revision = ++this.revision;
+      this.reading = Promise.all([this.loadStorage(revision), this.loadCounts(revision)]).then(() => {
+        if (this.current(revision)) this.reading = undefined;
+      });
+    }
+    const revision = this.revision;
+    await this.reading;
+    const counts = this.counts;
+    if (!this.current(revision) || !counts?.remaining || counts.modelId !== promptModel ||
+        counts.modelId !== getActiveModelId()) return;
+    const message = formatCounts(counts) + '\n\n' + getString('model-fillPrompt', { count: counts.remaining });
+    if (Services.prompt.confirm(null, getString('model-fill'), message) && this.current(revision)) {
+      await this.fillModel();
+    }
+  }
+
+  private renderCounts(counts?: IndexCounts): void {
+    this.counts = counts;
+    const doc = this.window.document;
+    const text = (id: string, value: string) => {
+      const el = doc.getElementById('zotseek-' + id);
+      if (el) el.textContent = value;
+    };
+    for (const key of ['total', 'searchable', 'covered', 'pending'] as const) {
+      text('count-' + key, counts ? counts[key].toLocaleString() : '–');
+    }
+    text('count-request', counts ? describeCounts(counts) : '');
+    text('count-ready', counts ? searchAvailability(counts) : getString('indexing-loading'));
+    const warning = counts && !counts.scopeComplete ? getString('pref-incompleteScope') : '';
+    text('count-scope', warning);
+    const button = doc.getElementById('zotseek-model-fill') as HTMLButtonElement | null;
+    if (!button) return;
+    const remaining = counts?.remaining ?? 0;
+    const help = remaining ? getString('model-coverage') : counts?.scopeComplete ? getString('model-noWork') : '';
+    text('model-work', [warning, help].filter(Boolean).join(' '));
+    button.hidden = !remaining;
+    button.disabled = !remaining || !!getZotero()?.ZotSeek?.indexing;
+    button.textContent = remaining ? getString('model-left', { count: remaining }) : '';
+  }
+
+  private async loadCounts(revision: number): Promise<void> {
+    const doc = this.window.document;
+    if (!doc.getElementById('zotseek-count-total')) return;
+    this.renderCounts();
+    try {
+      const counts = await this.count();
+      if (!this.current(revision) || counts.modelId !== getActiveModelId()) return;
+      this.renderCounts(counts);
+    } catch (error) {
+      if (!this.current(revision)) return;
+      const status = doc.getElementById('zotseek-count-ready');
+      if (status) status.textContent = getString('counts-unavailable');
+      this.logger.warn(`Could not count library items: ${error}`);
+    }
+  }
+
+  private async fillModel(): Promise<void> {
+    const counts = this.counts;
+    const zs = getZotero()?.ZotSeek;
+    if (!counts?.remaining || counts.modelId !== getActiveModelId()) return;
+    const button = this.window.document.getElementById('zotseek-model-fill') as HTMLButtonElement | null;
+    if (!button || button.disabled) return;
+    if (zs?.indexing || !zs?.api?.reindexForActiveModel) {
+      Services.prompt.alert(null, 'ZotSeek', getString(zs?.indexing ? 'indexing-alreadyInProgress' : 'model-startFailed'));
+      return;
+    }
+    const revision = this.revision;
+    button.disabled = true;
+    button.textContent = getString('model-busy');
+    try {
+      await zs.api.reindexForActiveModel();
+    } catch (error) {
+      this.logger.warn(`Could not complete the model: ${error}`);
+    } finally {
+      // Writer completion normally starts a fresh read. A refused start may not.
+      if (this.current(revision)) await this.loadStats();
+    }
+  }
+
+  private async loadStorage(revision: number): Promise<void> {
     const doc = this.window.document;
     const Z = getZotero();
     if (!Z?.ZotSeek) return;
@@ -46,6 +151,7 @@ export class MaintenancePreferences {
 
     try {
       const stats = await Z.ZotSeek.getStats();
+      if (!this.current(revision)) return;
 
       setText('zotseek-stat-scope', stats.scopeComplete === false ? getString('pref-incompleteScope') : '');
       // Update all statistics
@@ -60,7 +166,9 @@ export class MaintenancePreferences {
       showStat(doc, 'zotseek-stat-duration', stats.lastIndexDuration);
       this.logger.debug('Stats loaded successfully');
     } catch (error) {
-      setText('zotseek-stat-papers', 'Error');
+      if (!this.current(revision)) return;
+      setText('zotseek-stat-papers', '–');
+      setText('zotseek-stat-scope', getString('pref-incompleteScope'));
       this.logger.error(`Failed to load stats: ${error}`);
     }
   }
@@ -72,8 +180,6 @@ export class MaintenancePreferences {
     const Z = getZotero();
     if (Z?.ZotSeek) {
       await Z.ZotSeek.clearIndex();
-      // Refresh stats after clearing
-      await this.loadStats();
     }
   }
 
@@ -114,8 +220,7 @@ export class MaintenancePreferences {
       pw.addDescription(result);
       pw.show();
       pw.startCloseTimer(4000);
-      // Refresh stats to show new size and clear the "reclaim X MB" hint
-      await this.loadStats();
+      // The writer refreshes storage. Also clear the reclaimable space hint.
       await this.loadCompactionInfo();
     } catch (e: any) {
       const pw = new Z.ProgressWindow({ closeOnClick: true });
@@ -144,6 +249,7 @@ export class MaintenancePreferences {
     } catch (e: any) {
       this.logger.warn(`loadCompactionInfo failed: ${e?.message || e}`);
     }
+    if (this.closed || this.window.closed) return;
     const mib = bytes / (1024 * 1024);
     if (!Number.isFinite(mib) || mib < 10) {
       btn.removeAttribute('data-l10n-args');

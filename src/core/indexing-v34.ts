@@ -135,7 +135,9 @@ export async function processV34(
   const { request, kind } = options;
   if (request.modelId !== modelId || request.mode === 'intermediate') throw new Error('Invalid indexing request');
   const automatic = kind === 'auto';
-  const initial = store.begin({ ...request, kind: automatic ? 'automatic' : kind === 'repair' ? 'repair' : 'ordinary' });
+  // Completion can target damaged passages even when the fingerprint still matches.
+  const verify = kind === 'repair' || kind === 'model';
+  const initial = store.begin({ ...request, kind: automatic ? 'automatic' : verify ? 'repair' : 'ordinary' });
   const targets = items.map(item => ({ item, id: identityFromItem(item) }));
   const excluded = await store.excludedSources(initial, targets.flatMap(t => t.id ? [t.id] : []));
   if (excluded.size && !automatic && !(options.confirmReduction ?? confirmReduction)(excluded)) {
@@ -163,10 +165,10 @@ export async function processV34(
         stats.deferred++;
         continue;
       }
-      const read = await readSources(item, pass, previous, request.limits, kind === 'repair' ? checkpoint : undefined);
+      const read = await readSources(item, pass, previous, request.limits, verify ? checkpoint : undefined);
       options.onExtract?.(batch, { current: index + 1, total: group.length, currentTitle: read.title,
         status: read.success ? 'done' : 'error', skipped: stats.skipped });
-      const decision = decideItem(previous, read, kind === 'repair');
+      const decision = decideItem(previous, read, verify);
       if (decision === 'unchanged' && !pass.confirmReduction) { stats.unchanged++; continue; }
       if (!read.success && kind !== 'repair') {
         const failures = read.issues.map(i => [i.sourceType, i.key, i.pages?.join(',')].filter(Boolean).join(' '));

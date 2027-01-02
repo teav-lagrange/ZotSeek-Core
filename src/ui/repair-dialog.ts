@@ -35,13 +35,14 @@ export function chooseRepair(
 
 /** Resolve labels only for items that are still accessible. Keep all details in this window. */
 export function showRepairReport(
-  progress: StableProgressWindow, request: FrozenRequest, report: RepairReport, duration: string,
+  progress: StableProgressWindow, request: FrozenRequest, report: RepairReport, duration: string, counts?: string,
 ) {
   const { checked, repaired, retryLater, skippedMissing, excluded, pending, deferred } = report;
   let incomplete = report.incompleteAccess || !!(retryLater || skippedMissing || excluded || pending || deferred);
-  progress.addLine(describeRequest(request));
+  if (!counts) progress.addLine(describeRequest(request));
   progress.addLine(getString('repair-summaryChecked', { checked, repaired }));
   progress.addLine(getString('repair-summaryChunks', { embedded: report.chunksEmbedded, reused: report.chunksReused }));
+  if (counts) progress.addLine(counts);
   if (report.incompleteAccess || skippedMissing) progress.addLine(getString('repair-incompleteScope'), 'warning');
   if (excluded) progress.addLine(getString('repair-excluded', { count: excluded }));
   if (retryLater) progress.addLine(getString('repair-summaryRetry', { retry: retryLater }), 'warning');

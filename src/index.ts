@@ -44,7 +44,9 @@ import { getIndexStatistics, formatDuration, type IndexStatistics } from './core
 import { checkAndOfferResume, PENDING_REPAIR_SCOPE, type BulkScope } from './core/indexing-resume';
 import { runBulkIndex, runLibraryIndex } from './ui/bulk-index-controller';
 import { runAutoIndex } from './ui/auto-index-controller';
-import type { IndexingContext } from './ui/indexing-context';
+import { extractionWarnings, progressCounts, type IndexingContext } from './ui/indexing-context';
+import { countFilters, countRequest, libraryParents } from './core/index-counts';
+import { formatCounts } from './ui/index-counts';
 
 import { collectCollectionItems } from './utils/collection-items';
 import { collectNoteBackfillItems, NoteBackfillDeps } from './utils/note-backfill';
@@ -464,30 +466,7 @@ class ZotSeekPlugin {
    * Public method to refresh stats in the preferences pane
    */
   public async refreshStats(): Promise<void> {
-    const doc = getZotero()?.getMainWindow()?.document;
-    if (!doc) return;
-
-    const setText = (id: string, value: string) => {
-      const el = doc.getElementById(id);
-      if (el) el.textContent = value;
-    };
-
-    setText('zotseek-stat-papers', getString('indexing-loading'));
-
-    try {
-      const stats = await this.getStats();
-      setText('zotseek-stat-scope', stats.scopeComplete ? '' : getString('pref-incompleteScope'));
-      setText('zotseek-stat-papers', stats.indexedPapers.toLocaleString());
-      setText('zotseek-stat-chunks', stats.totalChunks.toLocaleString());
-      setText('zotseek-stat-avgchunks', stats.avgChunksPerPaper.toString());
-      setText('zotseek-stat-storage', stats.storageSize);
-      setText('zotseek-stat-dbpath', stats.databasePath || '-');
-      setText('zotseek-stat-model', stats.modelId);
-      setText('zotseek-stat-lastindexed', stats.lastIndexed);
-    } catch (e) {
-      this.logger.error(`Failed to refresh stats: ${e}`);
-      setText('zotseek-stat-papers', 'Error');
-    }
+    await preferencesManager.loadStats();
   }
 
   /**
@@ -806,7 +785,8 @@ class ZotSeekPlugin {
     });
     try {
       progress.updateProgress(getString('repair-starting'), null);
-      const { summary, completed, scopeComplete, stopped } = await runIndexRepair({
+      const filters = countFilters();
+      const { summary, completed, scopeComplete, stopped, checkedScope } = await runIndexRepair({
         store: this.vectorStore, logger: this.logger, modelId, progress, selection, request, confirmed,
         confirmReplacement: () => Services.prompt.confirm(Zotero.getMainWindow(),
           getString('repair-title'), getString('repair-replaceIntent')),
@@ -823,7 +803,10 @@ class ZotSeekPlugin {
         return;
       }
 
-      showRepairReport(progress, request, summary, formatDuration(Date.now() - startedAt));
+      const duration = formatDuration(Date.now() - startedAt);
+      const counts = checkedScope && await progressCounts(this.vectorStore, request,
+        { ids: checkedScope, complete: !summary.incompleteAccess && !summary.skippedMissing }, filters, this.logger);
+      showRepairReport(progress, request, summary, duration, counts?.text);
     } catch (error: any) {
       if (indexingEngine.stopped) return;
       const message = error?.message || String(error);
@@ -992,12 +975,9 @@ class ZotSeekPlugin {
   }
 
   private async runModelIndex(): Promise<void> {
-    const Z = getZotero();
-    // Capture once — used for getItemsMissingModel and logging; embed() returns
-    // the modelId it actually used so chunks carry it rather than this snapshot.
     const activeModelId = getActiveModelId();
     const request = freezeRequest(activeModelId);
-
+    const filters = countFilters();
     const progressWin = new StableProgressWindow({
       title: getString('indexing-progressTitle'),
       cancelCallback: () => this.logger.info('Model coverage cancelled'),
@@ -1005,46 +985,45 @@ class ZotSeekPlugin {
     progressWin.updateProgress(getString('model-lookup'));
 
     try {
-      await this.ensureStoreReady();
-
-      // A model indexed from nothing by this version needs no repair pass.
-      const scope = { complete: true };
-      const count = await this.vectorStore!.countIndexedItems(activeModelId, false, scope);
-      const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId, scope);
-      const startedEmpty = scope.complete && count === 0;
-      if (missing === 0) {
-        progressWin.complete(getString(scope.complete ? 'model-covered' : 'pref-incompleteScope'));
-
+      const store = await this.ensureStoreReady();
+      const population = await libraryParents(filters);
+      const { counts, targets } = await countRequest(store, request, population, filters);
+      if (!targets.length) {
+        progressWin.addLine(formatCounts(counts));
+        progressWin.complete(getString(counts.scopeComplete ? 'model-noWork' : 'pref-incompleteScope'));
         return;
       }
 
-      if (zoteroItems.length === 0) {
-
-        progressWin.complete(getString('indexing-allExcluded'));
-
-        return;
-      }
-
+      // Only a genuinely new model can skip the one-time repair offer. A
+      // previous failure, even in a different library, is still an attempt.
+      const access = { complete: true };
+      const prior = await store.countIndexedItems(activeModelId, true, access);
       progressWin.updateProgress(getString('indexing-loadingModel'));
-      const { recorded: totalItemsIndexed, chunks: totalChunksIndexed, failed: totalFailedChunks } =
-        await indexingEngine.process(this.vectorStore!, this.logger, zoteroItems, activeModelId, {
-          kind: 'model', request,
-          checkpoint: async () => {
-            await progressWin.waitIfPaused();
-            if (progressWin.isCancelled()) throw new Error('Model coverage cancelled');
-          },
-          onStart: batch => progressWin.updateProgress(getString('indexing-batchExtracting', { current: batch.number, total: batch.total })),
-          onEmbedding: batch => progressWin.updateProgress(getString('indexing-batchEmbedding', { current: batch.number, total: batch.total })),
-          onSaving: batch => progressWin.updateProgress(getString('indexing-batchSaving', { current: batch.number, total: batch.total })),
-        }, invalidateItems);
-      this.logger.info(`reindexForActiveModel: indexed ${totalItemsIndexed} items (${totalChunksIndexed} chunks, ${totalFailedChunks} failed) for model ${activeModelId}`);
-      if (startedEmpty && totalFailedChunks === 0 && totalItemsIndexed === missing) recordRepairDone(activeModelId, true);
-
-      progressWin.complete(totalFailedChunks > 0
-        ? getString('indexing-chunksIndexedWithFailed', { count: totalChunksIndexed, failed: totalFailedChunks })
-        : getString('indexing-chunksIndexed', { count: totalChunksIndexed }));
-
-
+      const result = await indexingEngine.process(store, this.logger, targets, activeModelId, {
+        kind: 'model', request,
+        checkpoint: async () => {
+          await progressWin.waitIfPaused();
+          if (progressWin.isCancelled()) throw new Error('Model coverage cancelled');
+        },
+        onStart: batch => progressWin.updateProgress(getString('indexing-batchExtracting', { current: batch.number, total: batch.total })),
+        onEmbedding: batch => progressWin.updateProgress(getString('indexing-batchEmbedding', { current: batch.number, total: batch.total })),
+        onSaving: batch => progressWin.updateProgress(getString('indexing-batchSaving', { current: batch.number, total: batch.total })),
+      }, invalidateItems);
+      const { recorded, chunks, failed } = result;
+      this.logger.info(`Model completion: ${recorded} items, ${chunks} passages, ${failed} failed for ${activeModelId}`);
+      const after = await progressCounts(store, request, population, filters, this.logger, false);
+      if (!prior && access.complete && counts.scopeComplete && recorded === targets.length && !failed &&
+          after.counts?.scopeComplete && !after.counts.remaining && !after.counts.pending) {
+        recordRepairDone(activeModelId, true);
+      }
+      progressWin.addLine(getString('indexing-completeNew', { count: recorded }));
+      const warnings = extractionWarnings(result);
+      for (const warning of warnings) progressWin.addLine(warning, 'warning');
+      progressWin.addLine(after.text);
+      progressWin.complete(failed
+        ? getString('indexing-chunksIndexedWithFailed', { count: chunks, failed })
+        : warnings.length ? getString('indexing-completeWarnings')
+        : getString('indexing-chunksIndexed', { count: chunks }), !failed && !warnings.length);
     } catch (error: any) {
       if (error instanceof ReductionDeclined) {
         progressWin.complete(getString('indexing-cancelled'));

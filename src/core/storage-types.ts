@@ -94,6 +94,17 @@ export interface ReadScope {
   complete: boolean;
 }
 
+/** Facts about one resolved parent for one exact request in Zotero. */
+export interface RequestStatus extends StableIdentity {
+  tracked: boolean;
+  searchable: boolean;
+  covered: boolean;
+  needsRetry: boolean;
+  needsUpdate: boolean;
+  wasTruncated: boolean;
+  indexedAt: string | null;
+}
+
 export interface VectorStoreStats {
   /** Resolved identities in this index, including those awaiting reindexing. */
   totalPapers: number;

@@ -11,6 +11,7 @@ import { runIndexRepair } from '../src/core/index-repair';
 import { PENDING_REPAIR_SCOPE } from '../src/core/indexing-resume';
 import { autoIndexManager } from '../src/core/auto-index-manager';
 import { ServerInputError } from '../src/core/server-embedding-client';
+import { countFilters, countRequest, selectedParents } from '../src/core/index-counts';
 
 const logger = { info() {}, warn() {}, debug() {} };
 const model = { id: 'server:local', label: 'local', baseUrl: 'http://localhost', serverModelName: 'local',
@@ -66,6 +67,31 @@ function fixture(t: TestContext) {
   }, () => {}, engine));
   return { ...file, z, state, store, parent, notes, pdf, run, read, request, repair, engine };
 }
+
+test('#231 model completion rechecks known invalid vectors despite the same source fingerprint', async t => {
+  const { parent, read, run, request, store, db, state } = fixture(t);
+  assert.equal((await run()).recorded, 1);
+  const stored = (await store.getStats()).totalChunks;
+  assert.ok(stored > 1);
+  const plan = () => countRequest(store, request(), selectedParents([parent as any]), countFilters());
+  db.exec("UPDATE chunks SET embedding='invalid' WHERE source_type='note'");
+  await store.getAllCached();
+  const partial = await plan();
+  assert.deepEqual(partial.targets, [parent]);
+  assert.equal(partial.counts.searchable, 1);
+  assert.equal(partial.counts.covered, 0);
+  state.inputs.length = 0;
+  assert.equal((await run({ kind: 'model' })).recorded, 1);
+  assert.equal(state.inputs.length, 2, 'only the two notes need new vectors');
+  assert.equal((await plan()).counts.remaining, 0);
+  db.exec("UPDATE chunks SET embedding='invalid'");
+  assert.equal((await store.getAllCached()).length, 0);
+  assert.equal((await plan()).counts.ready, false);
+  assert.equal((await store.getStats()).totalChunks, stored);
+  assert.equal((await run({ kind: 'repair' })).recorded, 1);
+  assert.equal((await read()).chunks.length, stored);
+  assert.equal((await plan()).counts.ready, true);
+});
 
 test('T92/T128 use the same decision before embedding and on SQLite, T96 detects a missing passage', async t => {
   const { parent, read, run, request, state, sql, db, repair, z, pdf } = fixture(t);

@@ -85,6 +85,17 @@ export class IndexingEngine extends Base {
     return this.maintain(() => store.purgeOrphans());
   }
 
+  async missingCoverage(store: IVectorStore, modelId: string, scope?: ReadScope) {
+    const missing = await store.getItemsMissingModel(modelId, scope);
+    await waitForLibraryItems(missing.map(id => localLibraryIDFromKey(id.libraryKey)));
+    const items = missing.map(identity => {
+      const id = localItemIDFromIdentity(identity);
+      return id == null ? null : Zotero.Items.get(id);
+    });
+    const { targets } = await this.select(store, items, 'model');
+    return { missing: missing.length, targets };
+  }
+
   async select(store: IVectorStore, items: any[], kind: 'bulk' | 'backfill' | 'rebuild' | 'auto' | 'model', checkpoint?: () => Promise<void>) {
     this.checkRunning();
     await waitForLibraryItems(items.map(item => item?.libraryID));

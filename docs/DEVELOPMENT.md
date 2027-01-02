@@ -3331,12 +3331,13 @@ for controls and the host search field.
 | --- | --- |
 | `preferences-events.ts` | Listener cleanup and settings search |
 | `index-preferences.ts` | Indexing mode, search settings, delays and availability of controls |
-| `model-preferences.ts` | Model downloads, selection, coverage and removal |
+| `model-preferences.ts` | Model downloads, selection and removal |
 | `server-preferences.ts` | Local server discovery and validation before adding a model |
-| `maintenance-preferences.ts` | Statistics, mode mismatch and maintenance commands |
+| `maintenance-preferences.ts` | Storage totals, completion prompt and maintenance commands |
+| `index-counts.ts` | Localized scope and [item counts](indexing/status.md#zotero-counts-in-alpha-10) for Settings and progress windows |
 
 Run `npm test -- preferences` to check preference keys, repeated pane loads,
-the mismatch warning and stale server responses.
+scoped counts and stale server responses.
 
 🔗 [Zotero 7 Preferences docs](https://www.zotero.org/support/dev/zotero_7_for_developers#preferences)
 

@@ -3,13 +3,12 @@ import { waitForLibraryItems } from '../utils/library-items';
 import { nativeLog } from '../utils/logger';
 import { embeddingPipeline } from './embedding-pipeline';
 import { getActiveModelId } from './model-registry';
-import { identityFromItem, localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
+import { identityFromItem } from './identity-resolver';
 import type { BatchPipeline } from './indexing-batch';
 import { processV34, type IndexingOptions } from './indexing-v34';
 export type { IndexingOptions } from './indexing-v34';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
-import type { ReadScope } from './storage-types';
 declare const Zotero: any;
 
 type Logger = { info(...args: any[]): void; warn(...args: any[]): void };
@@ -31,6 +30,13 @@ export class IndexingEngine {
   private cleanups: Array<() => Promise<void>> = [];
   private automatic?: (items: any[]) => Promise<void>;
 
+  private idleListener?: () => Promise<void>;
+
+  /** Refresh the active pane only after the writer and deferred cleanups finish. */
+  setIdleListener(listener?: () => Promise<void>): void {
+    this.idleListener = listener;
+  }
+
   get busy(): boolean { return this.active; }
   get stopped(): boolean { return this.closed; }
 
@@ -38,6 +44,7 @@ export class IndexingEngine {
   shutdown(): void {
     if (this.closed) return;
     this.closed = true;
+    this.idleListener = undefined;
     this.pending.clear();
     this.automatic = undefined;
     this.cleanups.length = 0;
@@ -71,6 +78,7 @@ export class IndexingEngine {
       } finally {
         this.active = false;
         this.flush();
+        void this.idleListener?.().catch(error => nativeLog.warn('Could not refresh preferences', error));
       }
     }
   }
@@ -183,17 +191,6 @@ export class IndexingEngine {
       targets.push(item);
     }
     return { targets, removed, excluded, unchanged: 0 };
-  }
-
-  async missingCoverage(store: IVectorStore, modelId: string, scope?: ReadScope) {
-    const missing = await store.getItemsMissingModel(modelId, scope);
-    await waitForLibraryItems(missing.map(id => localLibraryIDFromKey(id.libraryKey)));
-    const items = missing.map(identity => {
-      const id = localItemIDFromIdentity(identity);
-      return id == null ? null : Zotero.Items.get(id);
-    });
-    const { targets } = await this.select(store, items, 'model');
-    return { missing: missing.length, targets };
   }
 
   async process(
