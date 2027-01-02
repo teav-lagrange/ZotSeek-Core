@@ -138,8 +138,8 @@ The same rule applies when adding HTML snapshots or enabling child notes. Adding
 
 ### Handling the next pass
 
-- **Equivalent requests (A2).** If a setting leaves the actual sources unchanged, keep the old result for the verified request only (T99, T100). At the next pass check identities, freshness, model compatibility, limits and incidents. If the requests are equivalent and the passages, links and vectors are valid, record only the new configuration’s verification time, fingerprint and status (T98). Preserve a verified limit or empty outcome where applicable. Otherwise recheck the full request.
-- **Partial reads (A3).** On first coverage keep reliable passages and add verified progress. On a failed refresh defer replacement of the item, preserve usable content and retry the whole request (T101). A confirmed removal still takes effect (T77). Never transfer passages to a replacement key. The [shared data model](../database/v34.md#what-changes-from-v33) has no historical copy per configuration.
+- **Equivalent requests (A2).** If a setting leaves the actual sources unchanged, keep the old result for the verified request only (T99, T100). At the next pass check identities, freshness, model compatibility and incidents. If the requests are equivalent and the passages, links and vectors are valid, record only the new configuration’s verification time, fingerprint and status (T98). Preserve a verified limit or empty outcome where applicable. Otherwise recheck the full request.
+- **Partial reads (A3).** On first coverage keep reliable passages and add verified progress. If any requested source fails or remains uncertain during a refresh, keep the previous content and defer the entire item. For example, an unreadable child note prevents a changed title from replacing the indexed title. Reread all requested sources on the next [eligible pass](operations.md#notifications-and-retries-a4) (T101). A confirmed removal still takes effect (T77). Never transfer passages to a replacement key. The [shared data model](../database/v34.md#what-changes-from-v33) has no historical copy per configuration.
 - **Verified emptiness (A5).** An empty cache or an unexplained blank reread of a previously readable file leaves an incident. A confirmed blank PDF with a useful summary gives S5 for that source and N3 for the item (T69). N5 requires a verified empty read of the entire request.
 
 The source outcomes below describe a single pass. Keep no persistent per-source diagnostic or attempt log.
@@ -158,15 +158,26 @@ See [notifications, retries and confirmed reductions](operations.md) for A4 and 
 
 In v34, only `item_models` stores `content_hash`. It describes the last successful read of the exact request. Keep both `indexed_at` and `content_hash` NULL until the first success. Write the date and a nonempty fingerprint together on success, even for a limited or verified empty read. A failed attempt or invalidation preserves both. Record an incident in `needs_retry` and a pending change in `needs_update`. Both can be set.
 
-Check the full title, abstract and effective limits. Build the fingerprint in stable order by source type and child key. Include those identifiers, passage text and verified locations. Preserve the order and duplicates within each source. Swapping the main PDF and a supplement in Zotero should leave the fingerprint unchanged. Moving a passage to another page still requires checking its link, even when Core can reuse the vector for its text.
+On an ordinary pass, **skip the item only when all three conditions hold**.
+
+1. The fingerprint matches the last success for this exact request.
+2. Both `needs_update` and `needs_retry` are clear.
+3. At least one passage is present for this item, model and requested scope.
+
+Otherwise, reindex the whole item on the next eligible pass. This check does not inspect individual passages, links or vectors. If one passage disappears while others remain, only **Repair** detects the loss when the other conditions still hold. Repair always rereads the full request.
+
+Include the full title and abstract in the fingerprint. Order sources by type and child key. Include those identifiers, passage text and verified locations. Preserve passage order and duplicates within each source.
 
 | Case | Expected behavior |
 | --- | --- |
-| T92, T128 · Unchanged inputs (proposed) | Check the fingerprint for this request, limits, pending flags, passage integrity, provenance, links and model compatibility. If everything is current, skip embedding and writing. Keep the original success date. |
+| T21 · Limit raised | Keep ◐. Raising a limit alone sets no update flag. Run [Repair](../USER_GUIDE.md#indexing-status-column) to read more text. |
+| T92, T128 · Unchanged inputs (proposed cases) | With a matching fingerprint, no pending update or retry and at least one passage, skip embedding and writing. Keep the success date. Reordering attachments alone leaves the fingerprint unchanged. |
 | T96 · Missing passages (proposed) | Repair rereads the full request even if the fingerprint matches. Restore missing passages and verify vectors and links. |
 | T98 · Equivalent request | Reuse valid passages and vectors. Record the new configuration’s own result after verification. |
 
-A matching fingerprint alone cannot establish that shared passages are intact. Treat a NULL `chunk_text` as missing evidence of a text match. If verification resolves an update or retry without changing the passages, write the configuration result and preserve any newer notification (T88).
+**Max chunks per paper** and **Max tokens per chunk** control how much text Core indexes. Exclude these settings from the fingerprint and the unchanged-item check. If a new read adds passages, their text changes the fingerprint. Automatic detection of limit changes is deferred to a future version.
+
+When a pass resolves a pending update or retry without changing the passages, record the configuration result and preserve any newer notification (T88).
 
 ## Reading the matrix
 
