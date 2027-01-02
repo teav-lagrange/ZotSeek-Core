@@ -227,6 +227,6 @@ OUT, WAIT and UNKNOWN are internal results with no new column symbols. After res
 
 ## Native verification and maintenance
 
-Use the [alpha-9 v33 observations and replay plan](baseline.md) for the comparison in [#233](https://github.com/teav-lagrange/ZotSeek-Core/issues/233). Keep alpha-8 as a separate historical comparison. Repeat after restart and one unchanged pass. Check the same scope in search, Find Similar, JavaScript, REST and MCP.
+Use the [alpha-9 v33 observations and replay plan](baseline.md) for the comparison in [#233](https://github.com/teav-lagrange/ZotSeek-Core/issues/233). Keep alpha-8 as a separate historical comparison. Repeat after restart and one unchanged pass. Use the [status and client replay](status-replay.md) to compare the same scope in search, Find Similar, JavaScript, REST and MCP.
 
 When a decision changes, update the matrix first. Keep case IDs stable. Export the case fields in CSV header order, joining issue numbers with a comma and space. Check the rule and outcome for each case, then compare the `views` lists and `first_full_text_example` with the diagrams and walkthrough. Keep the matrix revision and date aligned.

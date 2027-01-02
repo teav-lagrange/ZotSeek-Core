@@ -75,11 +75,11 @@ Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. 
 
 | Symbol | Meaning and next step |
 | --- | --- |
-| ✓ | The active model covers the paper. |
+| ✓ | ZotSeek recorded coverage for this model. An earlier result can remain after a failed update. |
 | ◐ | A passage limit left some text out. For long documents, raise **Max chunks per paper** and run **Verify and Repair Index**. Notes have a separate limit. |
 | ↻ | The parent item changed after indexing. ZotSeek compares the timestamps in UTC. Run **Update Entire Library** to check for changes. |
 | ⊘ | The configured exclusion tag applies, even if earlier passages are still stored. |
-| Blank | No completed coverage for this model, or a child item without its own entry. |
+| Blank | No recorded coverage for this model, or a child row. A partially indexed paper may already appear in search. |
 
 ## Adjust search and passage limits
 
@@ -96,7 +96,11 @@ These fields take whole numbers. Values outside the range move to the nearest li
 
 Under **Embedding Model**, the bundled `nomic-embed-text-v1.5` works offline and targets English. For multilingual text, choose a [multilingual model](SEARCH_ARCHITECTURE.md#curated-model-set) and confirm the download from Hugging Face.
 
-Each model has its own coverage. After switching, accept the prompt or choose **Index remaining items** to fill gaps. Switching back reuses saved passages. Under **Manage downloaded models**, removing a model also removes its embeddings. The bundled and active models cannot be removed.
+Each model has its own coverage. Accept the prompt to index eligible papers already known to ZotSeek that lack coverage for the selected model. If you decline, use **Index remaining items** later. Check the coverage count under **Embedding Model** and review any warnings.
+
+Switching back reuses saved passages. For example, if you edited a title under another model and added a paper that ZotSeek has never indexed, **Index remaining items** can miss both. Run **Update Entire Library** for new and edited papers. **Refresh Stats** shows stored totals across models.
+
+Under **Manage downloaded models**, removing a model also removes its embeddings. The bundled and active models cannot be removed.
 
 ### Use a local inference server
 
@@ -125,7 +129,7 @@ If you remove the indexed PDF from the paper in Zotero, the next full update can
 > [!WARNING]
 > **Clear Index** removes saved passages and last-run details for every model and library. **Rebuild Index** clears the same data, then indexes only eligible items in the confirmed scope with the active model. Declining either confirmation, finding no eligible items or failing to load the model leaves the existing index intact. Stopping after the clear can leave partial coverage.
 
-Use **Refresh Stats** to check coverage. **Compact Database** reclaims free space after deletions. The button estimates the saving from 10 MiB upward and refreshes after compaction. Automatic compaction runs during idle time when enough space can be reclaimed.
+Use **Refresh Stats** to check storage totals. **Compact Database** reclaims free space after deletions. The button estimates the saving from 10 MiB upward and refreshes after compaction. Automatic compaction runs during idle time when enough space can be reclaimed.
 
 ### Resume an interrupted job
 

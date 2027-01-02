@@ -202,7 +202,9 @@ Read the index without loading the embedding pipeline. The promise rejects if th
 
 `totalPapers` counts distinct non-orphan items known to the ZotSeek index. The index can cover only part of the Zotero library. An item can remain in the index after its last model is removed. `indexedPapers` counts items with at least one stored passage across all models. `totalChunks` includes passages from all models and `avgChunksPerPaper` uses `indexedPapers` as its denominator.
 
-`coverage.total` equals `totalPapers`. `coverage.covered` counts items that completed indexing for `activeModel`. A partially indexed item can have stored passages without contributing to that count.
+`coverage.total` equals `totalPapers`. `coverage.covered` counts parents with an `item_models` row for `activeModel`. A partial first pass can leave searchable passages without that row. A failed refresh can leave a row with old passages. Neither the marker nor the count of stored passages establishes which items a filtered search will return.
+
+The v33 REST and MCP status responses use `coverage.covered > 0` for `ready`. JavaScript `isReady()` checks the embedding pipeline. See [the comparison with the proposed counts](indexing/status.md).
 
 ```js
 const stats = await Zotero.ZotSeek.api.getStats();
@@ -218,7 +220,7 @@ interface VectorStoreStats {
   avgChunksPerPaper: number;
   modelId: string;              // active model id, e.g. "nomic-embed-text-v1.5"
   activeModel: string;          // active model id (explicit field)
-  coverage: {                   // completed items for the active model
+  coverage: {                   // active-model markers and local identities
     covered: number;
     total: number;
   };
@@ -237,7 +239,7 @@ Fill gaps in the active model’s coverage for eligible items already known to t
 await Zotero.ZotSeek.api.reindexForActiveModel();
 ```
 
-**Returns:** `Promise<void>` - resolves when the background indexing run completes.
+**Returns** `Promise<void>`. The call can also return while indexing is busy or after cancellation. Recheck `(await api.getStats()).coverage` and inspect warnings. A paper with an existing marker can still need an update. Use [Update Entire Library](USER_GUIDE.md#choose-an-embedding-model) for new or edited items.
 
 ### `compactDatabase()`
 
@@ -260,7 +262,7 @@ const result = await Zotero.ZotSeek.compactDatabase();
 
 ### `isReady()`
 
-Check whether the active model’s pipeline is loaded. Use `(await Zotero.ZotSeek.api.getStats()).coverage` to check how many papers that model covers.
+Check whether the active model’s pipeline is loaded. Use `(await Zotero.ZotSeek.api.getStats()).coverage` to count the active model’s markers in the local index.
 
 ```js
 const ready = Zotero.ZotSeek.api.isReady();

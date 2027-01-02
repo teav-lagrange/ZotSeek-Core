@@ -1,41 +1,68 @@
 # Search availability, coverage and access
 
-[Target behavior](README.md) · [Matrix](matrix.json) · Decisions A6 and A7
+[Matrix v0.8](matrix.json) · [Alpha-9 source replay](baseline.md) · [Status replay](status-replay.md) · [#223](https://github.com/teav-lagrange/ZotSeek-Core/issues/223)
 
 ## What counts
 
-For one explicit scope, active model, mode and child-note setting, count each parent once by `(library_key, item_key)`. For libraries and collections, use the Zotero API to include N0 and deduplicate overlapping selections. Label any count restricted to the local index.
+**Target decisions A6 and A7.** Fix the library, collection or selection, filters, active model and [effective request](README.md#what-a-request-covers) before counting. For a library or collection, enumerate regular parents through Zotero, including unindexed items. Deduplicate overlapping selections by `(library_key, item_key)`. Two parents with the same title remain distinct.
 
-Counts can overlap. **Searchable** requires a usable passage under the same model, provenance, access and source filters as semantic search. A keyword hit alone is insufficient. **Covered** requires current success for the exact request. Check more than the last success date. **Pending** counts parents with `needs_retry`, once per parent regardless of failed sources. Updates and unconfirmed reductions alone create no incidents.
+- `total` counts resolved parents in scope. Label any count restricted to the local index. Set `scopeComplete` to false if part of the requested population cannot be resolved.
+- `searchable` counts parents with a usable passage under the same model, provenance, access and source filters as semantic search. A keyword hit alone is insufficient.
+- `covered` counts current successes for this exact request, including a configured limit or verified empty read. An earlier success alone is insufficient.
+- `pending` counts parents with an open incident (`needs_retry`), once regardless of failed sources. An update or an unconfirmed reduction alone contributes zero.
 
-`ready = searchable > 0`. The last column assumes a single parent.
+These counts can overlap. **`ready = searchable > 0`**. With zero resolved parents, return zero counts and false readiness. Distinguish an empty scope from an incomplete one. Keep the last pass separate. Do not compute a source completion ratio.
 
-| State | `searchable` | `covered` | `pending` | `ready` |
-| --- | ---: | ---: | ---: | --- |
-| N0 Unindexed | 0 | 0 | 0 | false |
-| N1 ⚠︎ Initial failure | 0 | 0 | 1 | false |
-| N2 ◌ Partial first coverage | 1 | 0 | 1 | true |
-| N3 ✓ Satisfied | 1 | 1 | 0 | true |
-| N4 ◐ Limited | 1 | 1 | 0 | true |
-| N5 Verified empty | 0 | 1 | 0 | false |
-| N6 ↻ Update needed | 0 or 1 | 0 | 0 | If searchable |
-| N7 ⚠︎ Refresh failed | 0 or 1 | 0 | 1 | If searchable |
-| N8 ⊘ Excluded | Underlying | Underlying | Underlying | If searchable |
+## One-parent comparison
 
-N8 suspends indexing and masks the diagnostic. T51 still counts as (1, 0, 1). A filtered book (T116) leaves the denominator but retains its passages and status. Hide out-of-scope passages immediately, including disabled notes awaiting removal.
+The middle columns show what the [v33 queries](../../src/core/vector-store-sqlite.ts#L1750-L1799) return for the specified stored rows. A marker is an `item_models` row for the active model. The pair is `(coverage.covered, coverage.total)`. The final columns give the **target** in the order `(searchable, covered, pending)` and the resulting readiness.
 
-With unknown history, T112 retains searchable passages (1, 0, 0). A date alone leaves T113 UNKNOWN (0, 0, 0). Recheck before claiming N5.
+| History and v33 evidence | v33 coverage | v33 REST/MCP ready | Target state | Target counts | Target ready |
+| --- | --- | --- | --- | --- | --- |
+| Never indexed, absent from the local index | (0, 0) | false | N0 blank | (0, 0, 0) | false |
+| Total first failure, no local row | (0, 0) | false | N1 ⚠︎ | (0, 0, 1) | false |
+| Required PDF unreadable, summary only, no marker (T03–T04) | (0, 1) | false | N2 ◌ | (1, 0, 1) | true |
+| Only pages 1 and 3 readable, no marker (T63) | (0, 1) | false | N2 ◌ | (1, 0, 1) | true |
+| Intentional Summary, another source outside the request, marker | (1, 1) | true | N3 ✓ | (1, 1, 0) | true |
+| Recovered note in Summary, PDF outside the request, no marker (T45, [#220](https://github.com/teav-lagrange/ZotSeek-Core/issues/220)) | (0, 1) | false | N3 ✓ | (1, 1, 0) | true |
+| Only a configured limit shortens the text, marker (T21) | (1, 1) | true | N4 ◐ | (1, 1, 0) | true |
+| Entire request verified empty, marker only as a v33 comparison | (1, 1) | true | N5 blank | (0, 1, 0) | false |
+| Full text adds work to a covered Summary (T35) | (1, 1) | true | N6 ↻ | (1, 0, 0) | true |
+| Failed refresh, old passages still usable, marker (T07) | (1, 1) | true | N7 ⚠︎ | (1, 0, 1) | true |
+| Exclusion tag masks an initial incident, usable text, no marker (T51) | (0, 1) | false | N8 ⊘ | (1, 0, 1) | true |
+| Notes disabled, verified Summary remains, marker (T103) | (1, 1) | true | N3 ✓ | (1, 1, 0) | true |
+| Switch from covered A to unused B (T57) | (0, 1) | false | N0 blank | (0, 0, 0) | false |
+| Unknown original request, usable summary, marker (T112) | (1, 1) | true | UNKNOWN | (1, 0, 0) | true |
+| Date and fingerprint without passages or proof of emptiness (T113) | (1, 1) | true | UNKNOWN | (0, 0, 0) | false |
 
-Select work separately. The [model completion prompt](../../src/ui/model-preferences.ts#L20-L29) currently uses total minus covered. The target must also check eligibility, including suspended items. In T114–T115, two parents share a title. The pass repairs one. Corpus counts move from (2, 0, 2) to (2, 1, 1).
+The target `total` is one throughout this table. A retry without progress leaves N2 unchanged. In N6 or N7, losing all usable passages reduces `searchable` to zero and makes this scope unready. N8 masks the diagnostic while retaining the underlying counts.
+
+**Evidence after restart.** v33 has no distinct N5 marker. The [native empty-input check](status-replay.md#what-v33-returned) produced an `Untitled` passage. A blank PDF with a useful summary can give N3. Only a verified empty **whole request** gives N5, including after reopening (T124). Without that evidence, keep UNKNOWN and recheck the full request on the next eligible pass. Do not infer the original mode or a particular failure from a saved summary.
+
+**[Mixed batch](https://github.com/teav-lagrange/ZotSeek-Core/issues/198).** In T114–T115, each of two same-title parents starts with a searchable summary and no marker. One recovers. The pass reports one recovery. The v33 coverage pair changes from (0, 2) to (1, 2) and REST/MCP readiness becomes true. Target counts move from (2, 0, 2) to (2, 1, 1), with readiness true throughout. The other incident stays open.
 
 ## Access changes
 
-While a library loads or an identity remains unresolved, withhold affected results, flag incomplete counts and defer cleanup. Reassess without recording success. Confirmed group access loss excludes the group from all clients’ results and counts. Check [Find Similar](../../src/core/search-engine.ts#L327-L366) sources and candidates before ranking, even with cached vectors. Retain group data pending a separate purge policy. Before deleting item data, reconfirm identity and permanent deletion to protect restored items.
+Apply the same checks to JavaScript, the UI, REST and MCP. Check [Find Similar](../../src/core/search-engine.ts#L327-L366) sources and candidates before ranking, including on a warm cache. Recheck access after restart.
+
+| Condition | Target behavior |
+| --- | --- |
+| Library loading or identity temporarily unresolved (T105, T107) | WAIT. Withhold affected results and counts. Report the resolved subset with `scopeComplete=false`. Defer cleanup. Recompute on resolution without recording a success (T106). |
+| Confirmed group access loss (T108) | OUT. Exclude the group from results, similarity inputs and every count, including `total`. Keep local data pending a separate purge policy. |
+| Confirmed parent deletion or restoration (T110–T111) | Reconfirm the stable identity before deleting across models. Cancel cleanup if the parent was restored. |
+| Book filtered out (T116) | Exclude it from results and the denominator. Preserve the index and diagnostic. An exclusion tag instead suspends indexing and masks the diagnostic. |
+| Notes disabled or mode narrowed (T103, T127) | Hide out-of-scope passages immediately. Count only eligible passages. Follow the [confirmation rules](operations.md#reducing-scope) before removing stored content. |
 
 ## Client compatibility
 
-In v33, [JavaScript](../API.md#getstats) reports [passages across models](../../src/core/vector-store-sqlite.ts#L1750-L1799). `coverage.covered` counts markers for the active model and `coverage.total` counts local identities across models, excluding orphans. [REST and MCP](../../src/server/http-tools.ts#L261-L275) use `ready = coverage.covered > 0`. Preserve the [current contract](../../api/openapi.yaml#L551-L585) through the transition. Keep `api.isReady()` and `modelLoaded` for pipeline readiness.
+**Alpha-9 v33.** [JavaScript `api.getStats()`](../API.md#getstats), [REST `GET /zotseek/stats` and MCP `index_status`](../../src/server/http-tools.ts#L261-L275) describe the local index. The status calls take no selection filter. REST and MCP derive `ready` from `coverage.covered > 0`. Their `modelLoaded` reflects [`api.isReady()`](../../src/index.ts#L1064-L1072), which checks the embedding pipeline for the active model. JavaScript statistics have no `ready` field.
 
-For example, a searchable summary without a marker can give `ready=false` in v33. The same item in N2 gives `ready=true` under the target rule. A single verified empty item gives the reverse result if readiness is derived from coverage alone.
+- [#144](https://github.com/teav-lagrange/ZotSeek-Core/issues/144) · [Model coverage](../../src/core/vector-store-sqlite.ts#L1703-L1714). `coverage.total` includes every non-orphan local identity across models. `coverage.covered` counts identities with an active-model marker. A first partial write can save passages without a marker. A marker alone guarantees neither a complete read nor usable passages.
+- [#145](https://github.com/teav-lagrange/ZotSeek-Core/issues/145) · Storage. `indexedPapers` counts non-orphan parents with any stored passage. Two passages for A and one partial passage for B on the same parent plus one orphan passage give `indexedPapers=1` and `totalChunks=3`. Switching models or changing `topK` alone leaves these totals intact. Candidate filtering precedes the result limit. The [repair estimate](../../src/core/vector-store-sqlite.ts#L1035-L1049) separately counts marked parents with a document passage for that model.
+- [#146](https://github.com/teav-lagrange/ZotSeek-Core/issues/146) · [Switching models](../../src/ui/model-preferences.ts#L20-L31). Decline the prompt to leave gaps. Accept or choose **Index remaining items** to process [eligible local identities missing a marker](../../src/core/indexing-engine.ts#L248-L257). A marked parent with a document failure can be missed. Switching back to A reuses saved vectors. A new paper absent from the index and a title edited while B was active both need a separate check. Use **Update Entire Library** for new or edited items and **Verify and Repair Index** to recheck damaged passages. A [resolved completion call](../../src/index.ts#L993-L1059) can also mean busy or cancelled. Recheck coverage, warnings and actual results.
 
-Introduce a shared, versioned block across JavaScript, REST and MCP with the target measures, model, mode, notes, scope, filters and completeness of resolution.
+**Proposed transition for [#231](https://github.com/teav-lagrange/ZotSeek-Core/issues/231).** Preserve existing fields and meanings for legacy clients. Offer a separate versioned status block shared by all three APIs. Include the model, mode, note setting, scope, filters, `scopeComplete`, `total`, `searchable`, `covered`, `pending` and `ready`. Clients that receive only v33 fields must leave unavailable measures unknown. Check both versions against the [OpenAPI contract](../../api/openapi.yaml#L551-L585) and MCP responses before switching consumers.
+
+**Preferences and progress.** The [v33 settings pane](../../src/ui/maintenance-preferences.ts#L141-L159) shows storage counts and compares a saved mode with the current preference. Label stored totals separately from current request counts. Show unresolved scope and outstanding incidents alongside the pass result. Derive model completion from eligible work, excluding suspended or inaccessible parents. The difference between `total` and `covered` alone cannot select that work.
+
+**[Column and accessible text](README.md#item-states).** The [v33 column](../../src/ui/item-tree-column.ts#L177-L194) can be blank for partial first coverage. [#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232) should distinguish N0 from N5 and N1 from N7 in tooltips and accessible labels. Identify the operation, known cause, verified availability and recovery action. Do not invent a failed attachment after restart. Show ⊘ first, then an open incident before ↻ or ◐. Recompute after removing the tag. Leave child rows blank.
