@@ -2,8 +2,8 @@
   "title": "ZotSeek-Core indexing behavior",
   "revision": "0.8",
   "date": "2027-01-02",
-  "status": "Functional decisions complete. Native Zotero 11 verification remains separate.",
-  "baseline": "SQLite v33 through 2.1.0-alpha-9. Use the released alpha-8 fixture specified in #225 for the baseline.",
+  "status": "Functional decisions complete. See baseline.md for the v33 replay in Zotero 11. Verify the new pipeline separately in #233.",
+  "baseline": "Use the published 2.1.0-alpha-9 XPI (SQLite v33) from #225. Report alpha-8 separately as the historical comparison.",
   "proposed_sql_revision": "97165b92",
   "issues": [
     265,
