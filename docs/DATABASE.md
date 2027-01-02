@@ -11,6 +11,8 @@ below belong to that file. For an existing index, see
 [Column dictionary (CSV)](v33-columns.csv) · [ER diagram](#relationships) ·
 [Merise model](#logical-data-model)
 
+[Proposed SQLite schema v34](database/v34.md) is available for design review. Core continues to use v33.
+
 | Table | What one row represents |
 | --- | --- |
 | `items` | A Zotero item identified by the unique pair `(library_key, item_key)`. All models share this snapshot. |

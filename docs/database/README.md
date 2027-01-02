@@ -2,6 +2,8 @@
 
 [Database reference](../DATABASE.md) · [Annotated v33 SQL](../schema/v33.sql) · [Relationships](#relationships) · [Logical data model](#logical-data-model)
 
+[Proposed SQLite schema v34](v34.md) is available for design review. Core continues to use v33.
+
 ## Relationships
 
 **ZotSeek-Core 2.1.0-alpha-8.2 · SQLite schema v33**

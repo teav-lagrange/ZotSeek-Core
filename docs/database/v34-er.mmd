@@ -1,0 +1,82 @@
+---
+config:
+  er:
+    titleTopMargin: 220
+    entityPadding: 10
+    nodeSpacing: 75
+    rankSpacing: 87
+  themeVariables:
+    fontSize: 16px
+    textColor: "#102d41"
+    lineColor: "#102d41"
+title: |-
+  Entity relationships and cardinalities   ·   Proposed SQLite schema v34
+  ZotSeek-Core   ·   No release assigned   ·   Draft 2
+  SQL rev. a254b303   ·   Generated 2027-01-01 UTC
+  ───────────────────   LEGEND   ───────────────────
+  PK · Primary key       FK · Foreign key       UK · Unique key
+  U1 · Unique pair in items (library_key, item_key)
+  || · Exactly one       ○< · Zero or more       ━━━ · Declared FK
+  NOT NULL · Required value       NULL · Null allowed
+  ¹ SQLite can assign the integer key on insert.
+  ² Required only for notes (note_key) or HTML and PDF (attachment_key).
+  ON DELETE · CASCADE for items       RESTRICT for models
+  ─────────────────────────────────────────────────
+---
+erDiagram
+    direction TB
+    accTitle: Relationships and cardinalities · ZotSeek-Core · Proposed SQLite schema v34
+    accDescr: Every configuration and passage references exactly one item and one model. Each parent can have zero or more of each. Metadata is independent.
+    %% Generated from schema/v34.sql (SHA-256 a254b303b81f302c92b9552c1fedef9937cd109b0cc64ae66a661e2d51fc2557).
+    items ||--o{ item_models : "item_pk"
+    item_models }o--|| models : "model_pk"
+    items ||--o{ chunks : "item_pk"
+    chunks }o--|| models : "model_pk"
+    items {
+        INTEGER item_pk PK "NOT NULL¹"
+        TEXT library_key "U1  ·  NOT NULL"
+        TEXT item_key "U1  ·  NOT NULL"
+        TEXT title "NOT NULL"
+        TEXT abstract "NULL"
+    }
+    models {
+        INTEGER model_pk PK "NOT NULL¹"
+        TEXT model_id UK "NOT NULL"
+        INTEGER dimensions "NOT NULL"
+    }
+    item_models {
+        INTEGER item_pk PK, FK "NOT NULL"
+        INTEGER model_pk PK, FK "NOT NULL"
+        TEXT indexing_mode PK "NOT NULL"
+        INTEGER include_child_notes PK "NOT NULL"
+        TEXT indexed_at "NULL"
+        INTEGER was_truncated "NOT NULL"
+        INTEGER needs_update "NOT NULL"
+        INTEGER needs_retry "NOT NULL"
+    }
+    chunks {
+        INTEGER item_pk PK, FK "NOT NULL"
+        INTEGER chunk_index PK "NOT NULL"
+        INTEGER model_pk PK, FK "NOT NULL"
+        TEXT source_type "NOT NULL"
+        TEXT chunk_text "NULL"
+        TEXT text_source "NOT NULL"
+        TEXT embedding "NOT NULL"
+        INTEGER page_number "NULL"
+        INTEGER paragraph_index "NULL"
+        INTEGER start_char "NULL"
+        INTEGER end_char "NULL"
+        TEXT bbox "NULL"
+        TEXT note_key "NULL²"
+        TEXT attachment_key "NULL²"
+    }
+    metadata {
+        TEXT key PK "NOT NULL"
+        TEXT value "NOT NULL"
+    }
+
+    style items fill:#e6f4f1,stroke:#28867d,color:#102d41
+    style models fill:#e6f4f1,stroke:#28867d,color:#102d41
+    style chunks fill:#f0f6fc,stroke:#4e799c,color:#102d41
+    style item_models fill:#f0f6fc,stroke:#4e799c,color:#102d41
+    style metadata fill:#fff6e6,stroke:#c5833b,color:#102d41
