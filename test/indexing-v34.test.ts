@@ -12,6 +12,7 @@ import { PENDING_REPAIR_SCOPE } from '../src/core/indexing-resume';
 import { autoIndexManager } from '../src/core/auto-index-manager';
 import { ServerInputError } from '../src/core/server-embedding-client';
 import { countFilters, countRequest, selectedParents } from '../src/core/index-counts';
+import { columnValue } from '../src/ui/item-tree-column';
 
 const logger = { info() {}, warn() {}, debug() {} };
 const model = { id: 'server:local', label: 'local', baseUrl: 'http://localhost', serverModelName: 'local',
@@ -68,14 +69,95 @@ function fixture(t: TestContext) {
   return { ...file, z, state, store, parent, notes, pdf, run, read, request, repair, engine };
 }
 
+test('#232 the column follows verified request history and keeps a cause only for this session', async t => {
+  const { parent, request, store, run, z, pdf, state, sql } = fixture(t);
+  const get = async (scope = request()) => {
+    sql.length = 0;
+    const [row] = await store.getRequestStatus(scope, [id], { complete: true, forColumn: true });
+    assert.ok(!sql.some(q => /embedding|chunk_text|\b(UPDATE|DELETE|INSERT)\b/i.test(q)));
+    return { value: columnValue(row, parent, scope), problem: row.column?.problem };
+  };
+  z.prefs.set('zotseek.indexNotes', false);
+  assert.equal((await get()).value, 'N0');
+  await run();
+  assert.equal((await get()).value, 'N3');
+  const summary = request();
+  z.prefs.set('zotseek.indexNotes', true);
+  assert.equal((await get()).value, 'N6-searchable', 'T43');
+  await run();
+  z.prefs.set('zotseek.indexingMode', 'full');
+  assert.equal((await get()).value, 'N6-searchable', 'T35');
+  assert.equal((await get({ ...request(), modelId: 'other' })).value, 'N0');
+  assert.equal(state.pdfReads, 0);
+  await run();
+  const missing = { sourceType: 'pdf', reason: 'missing' };
+  assert.deepEqual(await get(), { value: 'N2', problem: missing });
+  assert.equal((await get(summary)).problem, undefined);
+  await store.reconnect();
+  assert.deepEqual(await get(), { value: 'N2', problem: undefined });
+  await run();
+  assert.deepEqual(await get(), { value: 'N2', problem: missing });
+  pdf.online = true;
+  await run();
+  assert.deepEqual(await get(), { value: 'N3', problem: undefined });
+  parent.title = 'New title without a notification';
+  assert.equal((await get()).value, 'N6-searchable');
+  pdf.online = false;
+  await run();
+  assert.deepEqual(await get(), { value: 'N7-searchable', problem: missing });
+  await store.reconnect();
+  assert.deepEqual(await get(), { value: 'N7-searchable', problem: undefined });
+  pdf.online = true;
+  await run();
+  assert.deepEqual(await get(), { value: 'N3', problem: undefined });
+});
+
+test('T98–T100 retain the earlier display without recording success for an unverified extension', async t => {
+  const { parent, request, store, run, z, db } = fixture(t);
+  parent.attachments = [];
+  parent.notes = [];
+  z.prefs.set('zotseek.indexNotes', false);
+  await run();
+  const check = async () => {
+    const scope = request();
+    const [row] = await store.getRequestStatus(scope, [id], { complete: true, forColumn: true });
+    assert.equal(row.covered, false);
+    assert.equal(row.indexedAt, null);
+    return columnValue(row, parent, scope);
+  };
+  z.prefs.set('zotseek.indexingMode', 'full');
+  assert.equal(await check(), 'N3-previous');
+  z.prefs.set('zotseek.indexNotes', true);
+  await store.reconnect();
+  assert.equal(await check(), 'N3-previous');
+  assert.equal(db.prepare('SELECT * FROM item_models').all().length, 1);
+  parent.notes = [99];
+  assert.equal(await check(), 'UNKNOWN', 'unresolved child');
+  parent.notes = [2];
+  assert.equal(await check(), 'N6-searchable');
+  parent.notes = [];
+  await run();
+  assert.equal(db.prepare('SELECT * FROM item_models').all().length, 2);
+  const [verified] = await store.getRequestStatus(request(), [id], { complete: true, forColumn: true });
+  assert.equal(columnValue(verified, parent, request()), 'N3');
+});
+
 test('#231 model completion rechecks known invalid vectors despite the same source fingerprint', async t => {
   const { parent, read, run, request, store, db, state } = fixture(t);
   assert.equal((await run()).recorded, 1);
   const stored = (await store.getStats()).totalChunks;
   assert.ok(stored > 1);
   const plan = () => countRequest(store, request(), selectedParents([parent as any]), countFilters());
+  const status = async () => columnValue((await store.getRequestStatus(request(), [id],
+    { complete: true, forColumn: true }))[0], parent, request());
+  let changes = 0;
+  const unsubscribe = store.watchStatusEvidence(() => changes++);
+  t.after(() => unsubscribe());
+  assert.equal(await status(), 'N3');
   db.exec("UPDATE chunks SET embedding='invalid' WHERE source_type='note'");
   await store.getAllCached();
+  assert.ok(changes > 0);
+  assert.equal(await status(), 'UNKNOWN');
   const partial = await plan();
   assert.deepEqual(partial.targets, [parent]);
   assert.equal(partial.counts.searchable, 1);
@@ -87,10 +169,12 @@ test('#231 model completion rechecks known invalid vectors despite the same sour
   db.exec("UPDATE chunks SET embedding='invalid'");
   assert.equal((await store.getAllCached()).length, 0);
   assert.equal((await plan()).counts.ready, false);
+  assert.equal(await status(), 'UNKNOWN');
   assert.equal((await store.getStats()).totalChunks, stored);
   assert.equal((await run({ kind: 'repair' })).recorded, 1);
   assert.equal((await read()).chunks.length, stored);
   assert.equal((await plan()).counts.ready, true);
+  assert.equal(await status(), 'N3');
 });
 
 test('T92/T128 use the same decision before embedding and on SQLite, T96 detects a missing passage', async t => {
@@ -125,19 +209,24 @@ test('T92/T128 use the same decision before embedding and on SQLite, T96 detects
 });
 
 test('T101 keeps a verified title and links through read and embedding failures, T77 removes only confirmed keys', async t => {
-  const { parent, read, run, notes, state, store } = fixture(t);
+  const { parent, read, run, notes, state, store, request } = fixture(t);
+  const diagnosis = async () => (await store.getRequestStatus(request(), [id],
+    { complete: true, forColumn: true }))[0].column?.problem;
   await run();
   const first = await read();
   parent.title = 'Revised title';
   notes[0].readable = false;
   await run();
+  assert.deepEqual(await diagnosis(), { sourceType: 'note', reason: 'unreadable' });
   await store.reconnect();
+  assert.equal(await diagnosis(), undefined);
   const retained = await read();
   assert.deepEqual(retained, { ...first, covered: false, needsRetry: true });
   notes[0].readable = true;
   state.reject = 'Rejected text';
   notes[0].text = state.reject;
   assert.equal((await run()).failed, 1);
+  assert.deepEqual(await diagnosis(), { sourceType: 'note', reason: 'embedding' });
   assert.deepEqual(await read(), retained);
   parent.notes = [2];
   await run();
@@ -149,6 +238,7 @@ test('T101 keeps a verified title and links through read and embedding failures,
   await run();
   assert.equal((await read()).title, parent.title);
   assert.equal((await read()).covered, true);
+  assert.equal(await diagnosis(), undefined);
 });
 
 test('#220 Summary can recover a note without waiting for Full text. T104 preserves the surviving key', async t => {
@@ -232,6 +322,42 @@ test('a relevant notification marks only affected requests while automation is o
   await listener.notify('delete', 'item', [2], { 2: { libraryID: 1, key: 'NOTE0002' } });
   assert.equal((await read(narrow)).needsUpdate, true);
   assert.equal(autoIndexManager.getStatus().pending, 0);
+});
+
+test('#253 metadata edits preserve success, title edits invalidate all models and manual indexing clears one', async t => {
+  const { z, store, parent, run, read, request, state } = fixture(t);
+  const second = { ...request(), modelId: 'other' };
+  await run();
+  const first = await read();
+  await store.commit(store.begin(second), [{ ...id, title: parent.title, abstract: parent.abstract,
+    indexedAt: first.indexedAt!, contentHash: first.contentHash!, success: true, chunks: first.chunks }]);
+  let listener!: { notify(event: string, type: string, ids: number[], data: unknown): Promise<void> };
+  z.Notifier = { registerObserver(value: typeof listener) { listener = value; return 'test'; }, unregisterObserver() {} };
+  autoIndexManager.setVectorStore(store);
+  autoIndexManager.start();
+  t.after(() => autoIndexManager.stop());
+  const modify = (fields: object) => listener.notify('modify', 'item', [parent.id], { 1: { changed: { fields } } });
+  state.inputs.length = 0;
+  await modify({ DOI: '10.1234/metadata' });
+  await modify({ itemTypeID: 2 });
+  await store.reconnect();
+  assert.equal((await read()).covered, true);
+  assert.equal((await read(second)).covered, true);
+  assert.equal((await run()).unchanged, 1);
+  assert.deepEqual(state.inputs, []);
+  assert.equal((await read()).indexedAt, first.indexedAt);
+  parent.title = 'Revised title';
+  await modify({ title: first.title });
+  await store.reconnect();
+  assert.equal((await read()).needsUpdate, true);
+  assert.equal((await read(second)).needsUpdate, true);
+  assert.equal((await run()).recorded, 1);
+  assert.equal((await read()).title, parent.title);
+  assert.equal((await read()).covered, true);
+  assert.equal((await read(second)).needsUpdate, true);
+  parent.abstract = 'Revised abstract';
+  await modify({ abstractNote: first.abstract });
+  assert.equal((await read()).needsUpdate, true);
 });
 
 test('a repeated partial pass reports zero new passages and no new successful item', async t => {

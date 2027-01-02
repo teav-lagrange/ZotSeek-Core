@@ -11,6 +11,23 @@ zotseek-menu-findRelated = Find Related Documents
 zotseek-toolbar-openZotSeek = Open ZotSeek
 zotseek-toolbar-findSimilar = Find Similar Documents
 
+## Index status column
+
+zotseek-column-notIndexed = Not yet indexed with these settings.
+zotseek-column-firstFailed = First indexing failed. No passages are searchable. Retry indexing.
+zotseek-column-firstIncomplete = First indexing incomplete. Some passages are searchable. Retry indexing to recover missing text.
+zotseek-column-indexed = All requested sources indexed.
+zotseek-column-limited = Passage limit reached. Raise the limit and repair the index to include more text.
+zotseek-column-empty = Indexing complete. No usable text found in any requested source.
+zotseek-column-updateNeeded = Index update needed. No passages are searchable.
+zotseek-column-updateNeededSearchable = Index update needed. Some passages are searchable.
+zotseek-column-updateFailed = Index update or repair incomplete. No passages are searchable. Check the sources and try again.
+zotseek-column-updateFailedSearchable = Index update or repair incomplete. Some passages are searchable. Check the sources and try again.
+zotseek-column-excluded = Indexing suspended by the exclusion tag. Remove the tag to resume.
+zotseek-column-unknown = Index status unverified. Update the index to check.
+zotseek-column-loading = Checking index status…
+zotseek-column-previous = This result reflects the previous settings. No new sources were found. The next pass will verify the new settings.
+
 ## Preference pane
 
 zotseek-pref-title = ZotSeek

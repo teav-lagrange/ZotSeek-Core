@@ -88,15 +88,21 @@ These counts overlap. Two papers with the same title and two unreadable PDFs can
 
 ## Indexing status column
 
-Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. This development build still has the earlier column. The [target symbols and tooltips](indexing/README.md#item-states) are tracked in [#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232).
+Use the column header menu in Zotero’s item list to show or hide **ZotSeek**. Each parent item shows its status for the active model, indexing mode and child-note setting. Hover over the cell, even when blank, for details. Notes and attachments have no separate indicator.
 
 | Symbol | Meaning and next step |
 | --- | --- |
-| ✓ | ZotSeek recorded coverage for this model and request. |
+| ✓ | All requested sources were indexed. |
 | ◐ | A passage limit left some text out. For long documents, raise **Max chunks per paper** and run **Verify and Repair Index**. Notes have a separate limit. |
-| ↻ | The parent item changed after indexing. ZotSeek compares the timestamps in UTC. Run **Update Entire Library** to check for changes. |
-| ⊘ | The configured exclusion tag applies, even if earlier passages are still stored. |
-| Blank | No recorded coverage for this model, or a child row. A partially indexed paper may already appear in search. |
+| ↻ | Indexed content changed or the new settings added sources. Run **Index Selected Items**. Changing only the DOI leaves the result unchanged. |
+| ◌ | First indexing is incomplete. Some passages are searchable. Check the missing sources and retry. |
+| ⚠︎ | First indexing failed with no searchable text, or an update or repair failed after an earlier success. The tooltip distinguishes the two and reports whether passages are searchable. Check the source and retry. |
+| ⊘ | The exclusion tag suspends indexing. Removing it reveals the underlying status. |
+| Blank | The tooltip distinguishes an unindexed item, a verified empty read, a check in progress and an unverified result. Run indexing again to verify an uncertain result. |
+
+For example, switching from Summary to Full text adds work when a PDF is attached. If the file is unavailable, the summary can remain searchable (◌). A later failure **after Full text succeeded** shows ⚠︎. A further failed attempt keeps that warning.
+
+If enabling notes or Full text adds no sources, the tooltip identifies the previous verified result until the next pass checks the new settings. After a restart, ZotSeek can still show an incident, but it no longer knows which source caused it. See the [state diagram](indexing/README.md#item-states).
 
 ## Adjust search and passage limits
 

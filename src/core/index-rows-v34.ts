@@ -4,6 +4,11 @@ import type { IndexConnection } from './index-schema-v34';
 import type { TextSourceType } from './text-source-type';
 
 export type Source = 'summary' | 'html' | 'pdf' | 'note';
+/** One confirmed cause for the current session. Never written to SQLite. */
+export interface IndexProblem {
+  sourceType: Source | 'attachment';
+  reason: 'missing' | 'unreadable' | 'unverified' | 'embedding';
+}
 export interface Scope {
   modelId: string;
   dimensions: number;
@@ -31,6 +36,7 @@ export interface Attempt extends StableIdentity {
   chunks: readonly Passage[];
   /** A success with no chunks requires a verified empty read of the whole request. */
   success: boolean;
+  problem?: IndexProblem;
   indexedAt?: string;
   contentHash?: string;
   wasTruncated?: boolean;

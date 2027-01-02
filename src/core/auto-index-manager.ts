@@ -7,6 +7,7 @@ import { identityFromNotifierData } from './notifier-identity';
 import { Logger } from '../utils/logger';
 import { identityFromItem, libraryKeyFromLocalID, localItemIDFromIdentity } from './identity-resolver';
 import { itemTitle } from '../utils/item-metadata';
+import { readSummary } from './sources-v34';
 
 declare const Zotero: any;
 
@@ -205,16 +206,21 @@ export class AutoIndexManager {
         } else {
           if (item.deleted || item.parentID || item.isAnnotation?.() || event === 'trash') continue;
           const fields = data?.changed?.fields ?? data?.changed;
-          if (event === 'modify' && (!fields || !Object.keys(fields).length)) {
+          // A type change can preserve the displayed title. Zotero can also
+          // send a fieldless parent modify for a child outside the request.
+          const typeEdit = fields && typeof fields === 'object' && ('itemType' in fields || 'itemTypeID' in fields);
+          if (event === 'modify' && (!fields || !Object.keys(fields).length || typeEdit)) {
             const id = identityFromItem(item);
-            if (id && await this.vectorStore?.v34?.summaryMatches(
-              id, itemTitle(item), item.getField('abstractNote') || null)) continue;
+            if (id) {
+              const { title, abstract } = readSummary(item);
+              if (await this.vectorStore?.v34?.summaryMatches(id, title, abstract)) continue;
+            }
           } else if (event === 'modify' && typeof fields === 'object' && !fields.primaryData?.deleted) {
             // Title is a base field. Case names, subjects and other mapped titles count too.
             const api = Zotero.ItemFields;
             const mapped = api?.getFieldIDFromTypeAndBase?.(item.itemTypeID, 'title');
             const title = mapped && api.getName?.(mapped);
-            if (!['deleted', 'itemType', 'itemTypeID', 'title', 'abstractNote', title].some(key => key && key in fields)) continue;
+            if (!['deleted', 'title', 'abstractNote', title].some(key => key && key in fields)) continue;
           }
         }
         await waitForLibraryItems([item.libraryID]);

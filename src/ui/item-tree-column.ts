@@ -1,66 +1,109 @@
-/**
- * ZotSeek index-status column for the Zotero item tree.
- *
- * Shows per-item indexing state so users can see at a glance which papers
- * are fully indexed, partially indexed (chunk limit hit), out of date, or
- * not indexed at all. Resolves issue #30 — silent truncation of long PDFs.
- *
- * Design:
- * - Registers ONE column via Zotero.ItemTreeManager.
- * - Status is computed from an in-memory cache keyed by item_id, hydrated
- *   in batches when getCellText() is called for unknown ids.
- * - Cache is invalidated whenever indexing writes happen (see invalidate()).
- * - "Outdated" detection is cheap: compares item.dateModified to indexed_at.
- */
-
+/** Synchronous item-tree rendering backed by batched v34 request reads. */
 import { hasExcludeTag } from '../core/index-settings';
+import { identityFromItem, type StableIdentity } from '../core/identity-resolver';
+import { identity, type Scope } from '../core/index-rows-v34';
+import { resolveItemAccess } from '../core/item-access';
+import { hasRequestedChildren, summaryChanged } from '../core/sources-v34';
+import { getScopeV34, type IVectorStore } from '../core/storage-factory';
+import type { RequestStatus } from '../core/storage-types';
 import { Logger } from '../utils/logger';
-import { IVectorStore, ItemIndexStatus } from '../core/storage-factory';
-import { identityFromItem, StableIdentity } from '../core/identity-resolver';
+import { getString } from '../utils/locale';
+import { indexStatusLabel, type IndexColumnState } from './index-status-label';
 import { itemsViewsOf } from './per-window-ui';
 
 declare const Zotero: any;
 
-export type IndexState =
-  | 'not-indexed'
-  | 'indexed'
-  | 'partial'   // wasTruncated === true
-  | 'outdated'  // item.dateModified > indexed_at
-  | 'excluded'; // tag-based exclusion
+const CACHE_TTL_MS = 60 * 1000;
+const BATCH_HYDRATE_SIZE = 200;
+const COLUMN_DATA_KEY = 'zotseek-index-status';
 
+// Zotero passes one string from the provider to the renderer. Keep the two
+// warnings and the blank states distinct even when the tree recycles rows.
+type CellValue = IndexColumnState | 'N6-searchable' | 'N7-searchable' |
+  'N3-previous' | 'N4-previous' | 'N5-previous' | '';
 interface CacheEntry {
-  state: IndexState;
-  // Raw status fields used to build the tooltip
-  status: ItemIndexStatus | null;
-  // Local timestamp for cache eviction
+  key: string;
+  modified: string;
+  value: string;
   cachedAt: number;
 }
 
-const CACHE_TTL_MS = 60 * 1000;        // Status cache stays warm for 1 minute
-const BATCH_HYDRATE_SIZE = 200;        // Max ids to hit the DB with at once
-const COLUMN_DATA_KEY = 'zotseek-index-status';
-
-// Zotero stores SQL dates in UTC. ISO timestamps may already include an offset.
-function utcTime(value: string): number {
-  const iso = value.replace(' ', 'T');
-  return Date.parse(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?$/.test(iso) ? iso + 'Z' : iso);
+/** Matrix P04–P14. Exclusion is evaluated live before reading the cache. */
+export function columnValue(row: RequestStatus, item: any, scope: Scope): CellValue {
+  const { indexedAt, searchable, needsRetry, needsUpdate, wasTruncated, covered, column } = row;
+  if (needsRetry) {
+    if (indexedAt) return searchable ? 'N7-searchable' : 'N7';
+    return searchable ? 'N2' : 'N1';
+  }
+  const update = searchable ? 'N6-searchable' : 'N6';
+  if (needsUpdate) return update;
+  if (indexedAt) {
+    // Compare the same fields read by manual indexing, even after a restart.
+    // The modification date alone says nothing about the inputs (#253).
+    const changed = column && summaryChanged(item, column);
+    if (changed) return update;
+    if (changed === undefined || !covered) return 'UNKNOWN';
+    if (!searchable) return wasTruncated ? 'UNKNOWN' : 'N5';
+    return wasTruncated ? 'N4' : 'N3';
+  }
+  const prior = column?.previous;
+  if (prior) {
+    const added = hasRequestedChildren(item, {
+      mode: scope.mode === 'full' && prior.mode === 'abstract' ? 'full' : 'abstract',
+      includeChildNotes: scope.includeChildNotes && !prior.includeChildNotes,
+    });
+    if (added === undefined) return 'UNKNOWN';
+    if (added) return update;
+    // T99–T100. Only a pure extension with no additional sources can
+    // display the earlier result. Never write or count a new success here.
+    const reduced = (prior.mode === 'full' && scope.mode !== 'full') ||
+      (prior.includeChildNotes && !scope.includeChildNotes);
+    if (!reduced && prior.current && summaryChanged(item, column) === false) {
+      if (!searchable) return prior.wasTruncated ? 'UNKNOWN' : 'N5-previous';
+      return prior.wasTruncated ? 'N4-previous' : 'N3-previous';
+    }
+  }
+  // Shared text alone cannot establish coverage for this configuration.
+  return searchable || wasTruncated ? 'UNKNOWN' : 'N0';
 }
 
-// Unicode status glyphs. An empty cell means no coverage under the active model.
-const GLYPHS: Record<IndexState, string> = {
-  'not-indexed': '',
-  'indexed': '✓',
-  'partial': '◐',
-  'outdated': '↻',
-  'excluded': '⊘',
-};
+function cellData(row: RequestStatus, item: any, scope: Scope) {
+  const value = columnValue(row, item, scope);
+  const problem = row.column?.problem;
+  if (!row.needsRetry || !problem) return value;
+  const source = getString('indexing-source-' + problem.sourceType);
+  return value + '\n' + source + ' — ' + getString('repair-detail-' + problem.reason);
+}
+
+function renderCell(_index: number, data: string, column: { className: string }, _first: boolean, doc: Document) {
+  const cell = doc.createElement('span');
+  cell.className = `cell ${column.className}`;
+  if (!data) return cell;
+  const [value, problem] = data.split('\n');
+  const [state, detail] = value.split('-') as [IndexColumnState, string?];
+  const { glyph, label: text } = indexStatusLabel(state, detail === 'searchable' || state === 'N2');
+  const extra = detail === 'previous' ? getString('column-previous') : problem;
+  const label = extra ? text + ' ' + extra : text;
+  cell.dataset.state = state;
+  cell.setAttribute('role', 'img');
+  cell.setAttribute('aria-label', label);
+  cell.title = label;
+  // Empty cells need a hover target too. Zotero removes the title from
+  // untruncated text cells, so keep the glyph in its own unstyled span.
+  cell.style.cssText = 'align-self: stretch; display: flex; align-items: center';
+  const symbol = doc.createElement('span');
+  symbol.textContent = glyph;
+  cell.append(symbol);
+  return cell;
+}
 
 export class ItemTreeIndexColumn {
   private logger = new Logger('IndexColumn');
   private cache = new Map<number, CacheEntry>();
   private pending = new Set<number>();
   private revision = 0;
-  private tagObserver?: symbol;
+  private observers: symbol[] = [];
+  private stopWatching?: () => void;
   private registeredKey: string | null = null;
   private vectorStore: IVectorStore | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -79,7 +122,8 @@ export class ItemTreeIndexColumn {
         dataKey: COLUMN_DATA_KEY,
         label: 'ZotSeek',
         pluginID: 'zotseek@zotero.org',
-        dataProvider: (item: any, _dataKey: string) => this.getCellText(item),
+        dataProvider: (item: any) => this.getCellData(item),
+        renderCell,
         zoteroPersist: ['width', 'hidden', 'sortDirection'],
         // Zotero expects a string width.
         width: '40',
@@ -96,7 +140,11 @@ export class ItemTreeIndexColumn {
         return;
       }
       this.registeredKey = key;
-      this.tagObserver = Zotero.Prefs.registerObserver?.('zotseek.excludeTag', () => this.refreshTree(), true);
+      this.stopWatching = vectorStore.v34?.watchStatusEvidence?.(() => this.invalidate());
+      for (const pref of ['embeddingModel', 'serverModels', 'indexingMode', 'indexNotes', 'excludeTag']) {
+        const observer = Zotero.Prefs.registerObserver?.('zotseek.' + pref, () => this.invalidate(), true);
+        if (observer != null) this.observers.push(observer);
+      }
       const pane = Zotero.getMainWindow()?.ZoteroPane;
       await this.onViewReady(pane, pane?.itemsView);
       this.logger.info(`Registered item-tree column "${COLUMN_DATA_KEY}"`);
@@ -115,10 +163,10 @@ export class ItemTreeIndexColumn {
     } catch (e: any) {
       this.logger.warn(`Failed to unregister column: ${e?.message || e}`);
     }
-    if (this.tagObserver) {
-      Zotero.Prefs.unregisterObserver(this.tagObserver);
-      this.tagObserver = undefined;
-    }
+    for (const observer of this.observers.splice(0)) Zotero.Prefs.unregisterObserver(observer);
+    this.stopWatching?.();
+    this.stopWatching = undefined;
+    this.vectorStore = null;
     this.registeredKey = null;
     this.cache.clear();
     this.pending.clear();
@@ -159,6 +207,7 @@ export class ItemTreeIndexColumn {
     this.revision++;
     if (!itemIds) {
       this.cache.clear();
+      this.pending.clear();
       // Force the tree to repaint
       this.refreshTree();
       return;
@@ -167,109 +216,84 @@ export class ItemTreeIndexColumn {
     this.refreshTree();
   }
 
-  /**
-   * Called synchronously by Zotero for every visible row.
-   * Must return a string immediately — async hydration happens in the
-   * background and the tree is refreshed when results arrive.
-   */
-  private getCellText(item: any): string {
-    if (!item || !item.id) return '';
-
-    // Regular items only — skip notes, attachments, annotations.
-    // These types don't get indexed, so an empty cell is the honest answer.
-    if (typeof item.isRegularItem === 'function' && !item.isRegularItem()) {
-      return '';
+  private getCellData(item: any): string {
+    if (!item?.id || item.deleted || !item.isRegularItem?.()) return '';
+    const id = identityFromItem(item);
+    if (!id) return '';
+    const access = resolveItemAccess(id);
+    if (access.state !== 'ready' || access.itemId !== item.id) {
+      this.cache.delete(item.id);
+      return access.state === 'wait' ? 'loading' : '';
     }
-
-    // A tag skips future indexing. It can mask existing coverage without deleting it.
-    if (hasExcludeTag(item)) return GLYPHS.excluded;
-
+    if (hasExcludeTag(item)) {
+      // Removing the tag must reveal the latest state, including new incidents.
+      this.cache.delete(item.id);
+      return 'N8';
+    }
     const cached = this.cache.get(item.id);
-    if (cached && (Date.now() - cached.cachedAt) < CACHE_TTL_MS) {
-      return this.renderState(cached.state, item, cached.status);
+    const same = cached?.key === identity(id);
+    if (same && cached.modified === item.dateModified && Date.now() - cached.cachedAt < CACHE_TTL_MS) {
+      return cached.value;
     }
-
-    // Not in cache — schedule a background hydration but return something now
     this.scheduleHydration(item.id);
-    return cached ? this.renderState(cached.state, item, cached.status) : '';
+    return same ? cached.value : 'loading';
   }
 
-  /**
-   * Background batch loader. Coalesces ids that arrive during the same
-   * tick into a single DB query.
-   */
   private scheduleHydration(itemId: number): void {
     const scheduled = this.pending.size > 0;
     this.pending.add(itemId);
     if (scheduled) return;
     void Promise.resolve().then(async () => {
+      if (!this.pending.size || !this.registeredKey) return;
       const ids = [...this.pending];
       this.pending.clear();
       const revision = this.revision;
-      for (let start = 0; start < ids.length && revision === this.revision; start += BATCH_HYDRATE_SIZE) {
-        await this.hydrateBatch(ids.slice(start, start + BATCH_HYDRATE_SIZE), revision);
+      try {
+        const scope = getScopeV34();
+        for (let start = 0; start < ids.length && revision === this.revision; start += BATCH_HYDRATE_SIZE) {
+          await this.hydrateBatch(ids.slice(start, start + BATCH_HYDRATE_SIZE), scope, revision);
+        }
+        this.refreshTree();
+      } catch (error) {
+        this.logger.error('Could not load the index column', error);
       }
-      this.refreshTree();
     });
   }
 
-  private async hydrateBatch(ids: number[], revision: number): Promise<void> {
-    if (!this.vectorStore || ids.length === 0) return;
+  private async hydrateBatch(ids: number[], scope: Scope, revision: number): Promise<void> {
+    const store = this.vectorStore;
+    if (!store?.getRequestStatus) return;
+    const batch = new Map<number, StableIdentity>();
     try {
-      // Resolve items and their stable identities up front. We do the
-      // identity resolution here (rather than letting the legacy id-keyed
-      // shim do it inside the store) so we only walk Zotero.Items.get()
-      // once per batch — meaningful on libraries with thousands of items.
-      const items = ids
-        .map((id) => Zotero.Items.get(id))
-        .filter((it: any) => !!it);
-
-      const identities: StableIdentity[] = items
-        .map((it: any) => identityFromItem(it))
-        .filter((i: StableIdentity | null): i is StableIdentity => i !== null);
-
-      const byIdentity = identities.length > 0
-        ? await this.vectorStore.getIndexStatusByIdentity(identities)
-        : new Map<string, ItemIndexStatus>();
-
-      // A clear, removal or write can commit while the batch is being read.
-      if (revision !== this.revision) return;
-      const now = Date.now();
-      // Build a per-item-id view that downstream cache lookups expect.
-      const seen = new Set<number>();
-      for (const item of items) {
-        const identity = identityFromItem(item);
-        const status = identity
-          ? (byIdentity.get(`${identity.libraryKey}|${identity.itemKey}`) || null)
-          : null;
-        const cacheStatus = status ? { ...status, itemId: item.id } : null;
-        this.cache.set(item.id, {
-          status: cacheStatus,
-          state: cacheStatus ? (cacheStatus.wasTruncated ? 'partial' : 'indexed') : 'not-indexed',
-          cachedAt: now,
-        });
-        seen.add(item.id);
-      }
-      // Any ids we couldn't resolve (deleted/feed/etc.) still need to be
-      // marked so we don't re-hydrate them every paint.
       for (const id of ids) {
-        if (seen.has(id)) continue;
-        this.cache.set(id, { status: null, state: 'not-indexed', cachedAt: now });
+        const key = identityFromItem(Zotero.Items.get(id));
+        if (key) batch.set(id, key);
       }
-    } catch (e: any) {
-      this.logger.error(`hydrateBatch failed: ${e?.message || e}`);
+      const rows = await store.getRequestStatus(scope, [...batch.values()], { complete: true, forColumn: true });
+      // A write or preference change can finish while this batch is in flight.
+      if (revision !== this.revision) return;
+      const byIdentity = new Map(rows.map(row => [identity(row), row]));
+      const cachedAt = Date.now();
+      for (const [id, stable] of batch) {
+        const item = Zotero.Items.get(id);
+        const key = identity(stable);
+        const row = byIdentity.get(key);
+        if (!row || !item) {
+          // Access changed during this read. Recheck when the item returns.
+          this.cache.delete(id);
+          continue;
+        }
+        this.cache.set(id, { key, modified: item.dateModified, value: cellData(row, item, scope), cachedAt });
+      }
+    } catch (error) {
+      // Do not turn a failed read into a success or a self-sustaining repaint.
+      if (revision !== this.revision) return;
+      this.logger.error('Could not read the index column', error);
+      for (const [id, stable] of batch) {
+        this.cache.set(id, { key: identity(stable), modified: Zotero.Items.get(id)?.dateModified,
+          value: 'UNKNOWN', cachedAt: Date.now() });
+      }
     }
-  }
-
-  /**
-   * Resolve the displayed glyph for an item, refining the cached state
-   * with the parent item’s current modification date.
-   */
-  private renderState(baseState: IndexState, item: any, status: ItemIndexStatus | null): string {
-    if (status?.indexedAt && item.dateModified && utcTime(item.dateModified) > utcTime(status.indexedAt)) {
-      return GLYPHS.outdated;
-    }
-    return GLYPHS[baseState];
   }
 
   /**

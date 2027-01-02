@@ -535,7 +535,7 @@ chunkDocumentWithPagesEx(...) → {
 }
 ```
 
-The column reads these values from `item_models` for the active model. See [Indexing Status Column](USER_GUIDE.md#indexing-status-column) for the glyphs.
+The [status column](USER_GUIDE.md#indexing-status-column) uses `item_models.was_truncated` for the active model, mode and note setting. The page totals are temporary. An unresolved incident takes precedence over a passage limit. See the [v34 display rules](indexing/status.md#zotero-status-column).
 
 To include more passages, raise **Max chunks per paper** and run **Verify and Repair Index**. Abstract mode reads title and abstract, plus child notes if enabled. A matching exclusion tag skips the whole item during indexing and leaves previously stored passages intact.
 

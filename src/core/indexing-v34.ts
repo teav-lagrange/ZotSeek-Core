@@ -120,8 +120,12 @@ function assemble(work: Work, result: EmbedChunksResult, request: FrozenRequest)
     }
   }
   const success = read.success && !result.failedItemIds.has(item.id);
+  const issue = read.issues.find(i => i.reason !== 'unknown');
+  const failed = !success && read.chunks.find((_, n) => result.failedChunkIds.has(chunkId(item.id, n)));
   return {
     ...id, title, abstract, success, removedSources,
+    problem: issue && issue.reason !== 'unknown' ? { sourceType: issue.sourceType, reason: issue.reason } :
+      failed ? { sourceType: failed.sourceType, reason: 'embedding' } : undefined,
     chunks: !success && previous.indexedAt ? [] : chunks,
     ...(success && { indexedAt: new Date().toISOString(), contentHash, wasTruncated }),
   };
