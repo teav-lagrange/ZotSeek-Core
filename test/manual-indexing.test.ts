@@ -28,6 +28,7 @@ async function fixture(extractor?: ConstructorParameters<typeof IndexingEngine>[
     getDisplayTitle(){return this.title;}, getField(){return this.abstract;},
     getNotes:()=>i === 0 ? [99] : [], getTags:()=>[], getAttachments:(): number[] => [],
   }));
+  for (const item of items) z.itemIds.set('1/' + item.key, item.id);
   z.Items.get = (id:number) => items[id-1];
   const pdf = { isAttachment: () => true, isPDFAttachment: () => true, attachmentMIMEType: 'application/pdf' };
   z.Items.getAsync = async (id:number) => id === 100 ? pdf : id === 99 ? note : items[id-1];
@@ -106,7 +107,7 @@ test('completed no-op jobs at 24 and 25 clear only their own marker, errors reta
 test('empty extraction preserves the last writing mode, duration and existing passages', async () => {
   const { ctx, engine, items, store, z, model } = await fixture({ async extractChunksFromItems() { return []; } });
   await store.put({
-    libraryKey:'user', itemKey:'PREV0001', title:'Existing', textSource:'content', chunkIndex:0,
+    libraryKey:'user', itemKey:items[1].key, title:'Existing', textSource:'content', chunkIndex:0,
     embedding:[1,0], modelId:model, contentHash:'old', indexedAt:'2026-01-01',
   });
   await store.setMetadata('indexingMode','full');
@@ -291,6 +292,7 @@ test('rebuilding one scope clears other libraries and models after preparation',
   const result = await runBulkIndex(ctx, [items[1]], scope, true, engine);
   assert.equal(result.status, 'completed');
   assert.equal((await store.getStats()).totalPapers, 1);
+  assert.equal(await store.getChunkCountByIdentity('group:42', row.itemKey), 0);
   assert.equal((await store.getItemChunksByIdentity('user', items[1].key)).length, 1);
 });
 

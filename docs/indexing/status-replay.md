@@ -51,7 +51,28 @@ Remove only the synthetic group locally. Confirm that Zotero no longer registers
 
 The unmatched-key fixture showed the same search and similarity split. Withhold an unresolved identity and flag incomplete counts until resolution. A lost group is outside scope. Neither observation establishes permanent deletion of an individual item.
 
+## Access checks for alpha-10
+
+[#275](https://github.com/teav-lagrange/ZotSeek-Core/issues/275) repeats the [access comparison](#access-and-identity) on the published alpha-9 XPI and a development snapshot built for production. Both use v33. The following observations apply to the snapshot.
+
+| Matrix case | Result in Zotero 11.0.1 |
+| --- | --- |
+| T105 and T106 | Hold the group in a loading state. Only the personal item is counted and returned. After loading, both items are available on the next request. |
+| T107 | Unload the group parent. It stays hidden until Zotero resolves it again, which can happen during a keyword search. A separate unmatched key stays hidden across restart. Settings reports incomplete counts until the key is restored. |
+| T108 | Remove the synthetic group locally. The personal item remains, coverage becomes (1, 1) and the scope is complete. Repeat and restart with the same result. Both original index entries retain their passages. |
+| Ranking and open windows | With a third, less similar personal paper and a limit of one, that paper replaces the inaccessible winner. The search window and both Find Similar windows clear stale lists and disable actions. A fresh search returns the available papers. |
+
+Find Similar rejects the inaccessible source and excludes it from candidates in the reverse direction. A stable key uses the existing missing-source error. Calling `api.findSimilar(id)` before Zotero loads the local object can reject with `UnloadedDataException`. Neither case returns stored details.
+
+**Client checks.** Six disposable profiles per XPI, 36 sessions in total. The JavaScript calls and the Zotero windows were checked separately from Node 26.15.1 HTTP fetch and MCP SDK 1.27.1 over Streamable HTTP (2025-06-18). All 1,128 REST/MCP response pairs agreed and passed payload validation. The snapshot accounted for 564 pairs, including 54 expected refusals. All 72 database quick checks passed. The development build also passed 18 internal checks. The suite deliberately skips the destructive `clear()` test.
+
+**Isolated v34 store.** A separate extension exercised the default [access check](../../src/core/item-access.ts) through [IndexStoreV34](../../src/core/index-store-v34.ts) on one disposable profile over four launches. All 109 assertions passed. The group’s passages, embeddings, timestamps and hashes survived two restarts after local removal. A confirmed trash operation removed only the test personal item. SQLite 3.53.2 integrity and foreign-key checks passed.
+
+This tests local group removal. Remote membership revocation remains unverified. [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229) activates v34 in the XPI. Repeat these client checks on that integrated build in [#276](https://github.com/teav-lagrange/ZotSeek-Core/issues/276).
+
 ## Executable checks
+
+- [Search and ranking](../../test/search-accuracy.test.ts), [live identity and v34](../../test/item-access.test.ts), [counts](../../test/access-counts.test.ts) and [open dialogs](../../test/search-dialog.test.ts) cover T105–T108.
 
 - [`npm test -- indexing-counts`](../../test/indexing-counts.test.ts) checks A6 and A7 on synthetic inventories derived from the agreed matrix cases. [T102 remains a rejected transaction](baseline.md).
 - [`npm test -- index-status-baseline`](../../test/index-status-baseline.test.ts) checks the v33 SQLite reader, semantic results, model completion and direct REST/MCP handlers. Change these baseline assertions deliberately when introducing the versioned status contract.

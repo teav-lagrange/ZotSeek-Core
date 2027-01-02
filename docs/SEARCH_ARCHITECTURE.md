@@ -72,8 +72,9 @@ of the vector cache.
 
 `src/core/search-service.ts` uses one `HybridSearchEngine` backed by the same
 semantic `SearchEngine` that scores similar documents. Keyword-only queries
-can start without loading a model. A dialog can reuse its last displayed
-results only while its query, settings, model and index generation still match.
+can start without loading a model. A dialog coalesces identical requests in
+flight. Repeating a completed request rechecks access even when the query,
+settings, model and index generation are unchanged.
 HTTP callers retain their own result limit and response schema.
 
 Passage numbers are local to one item and embedding model. Scoring and excerpt
@@ -1063,6 +1064,17 @@ Core identifies an item by its Zotero key and library scope (`user` or
 [identity resolver](../src/core/identity-resolver.ts) maps these stable
 keys to local Zotero IDs at runtime. Within the index, `item_pk` links
 the item to its passages and coverage.
+
+[Item access](../src/core/item-access.ts) checks library readiness and verifies
+the stable pair against the current local item in both directions. Each search
+checks parents before ranking, including on a warm cache. Find Similar also
+checks its source before reading passages. If access changes while branches
+are running, the service can retry the request before returning results.
+
+Open windows recheck the displayed items on activation, on relevant Zotero
+notifications and before acting on results. A stale list is cleared. A new
+search can fill every slot with available items. See the [access replay](indexing/status-replay.md#access-checks-for-alpha-10)
+for loading, temporary loss of identity and group removal.
 
 ### Per-Model Embeddings
 

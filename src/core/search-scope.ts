@@ -1,10 +1,21 @@
+import { resolveItemAccess } from './item-access';
+import { IndexChangedError } from './index-revision';
 import type { CandidateFilter, SearchEngine } from './search-engine';
 import type { HybridSearchOptions } from './hybrid-search';
 import { ZoteroAPI } from '../utils/zotero-api';
-import { waitForLibraryItems } from '../utils/library-items';
+import { prepareSearchLibrary } from '../utils/library-items';
 
 declare const Zotero: any;
 const api = new ZoteroAPI();
+
+/** Membership can change during scoring, a parallel query or a snippet read.
+ * Retry the whole request so a stale winner cannot consume a slot. */
+export function checkResultAccess(rows: readonly { libraryKey?: string; itemKey: string; itemId?: number }[]) {
+  for (const row of rows) {
+    const access = resolveItemAccess({ libraryKey: row.libraryKey ?? '', itemKey: row.itemKey });
+    if (access.state !== 'ready' || row.itemId !== access.itemId) throw new IndexChangedError();
+  }
+}
 
 export function excludeBooks(): boolean {
   return Zotero.Prefs.get('zotseek.excludeBooks', true) ?? true;
@@ -59,10 +70,10 @@ async function keywordLibraries(engine: SearchEngine, libraryId?: number): Promi
  * too, so notes, annotations and PDF text can be credited to their owner. */
 export async function* keywordMatches(
   engine: SearchEngine, query: string, opts: HybridSearchOptions
-): AsyncGenerator<number[]> {
+): AsyncGenerator<{ libraryId: number; ids: number[] }> {
   const ids = await keywordLibraries(engine, opts.libraryId);
   for (const id of ids) {
-    await waitForLibraryItems([id]);
+    if (!await prepareSearchLibrary(id)) continue;
     const search = new Zotero.Search();
     search.libraryID = id;
     if (opts.collectionId !== undefined) {
@@ -71,6 +82,6 @@ export async function* keywordMatches(
       search.addCondition('recursive', 'true');
     }
     search.addCondition('quicksearch-everything', 'contains', query);
-    yield await search.search();
+    yield { libraryId: id, ids: await search.search() };
   }
 }

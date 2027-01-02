@@ -468,6 +468,7 @@ test('scoped keyset pages cross a large paper without repeating or skipping rows
 
 test('coverage and per-model statistics distinguish partial items and missing chunks', async () => {
   const { store, zotero } = await openTestStore();
+  zotero.itemIds.set('1/FULL0001', 1).set('1/PART0001', 2).set('1/FULL0002', 3);
   await store.putBatch([
     paper('FULL0001'), paper('FULL0001', { chunkIndex: 1 }),
     paper('PART0001'), paper('FULL0002', { modelId: 'model-b' }),

@@ -141,6 +141,7 @@ export class MaintenancePreferences {
     try {
       const stats = await Z.ZotSeek.getStats();
 
+      setText('zotseek-stat-scope', stats.scopeComplete === false ? getString('pref-incompleteScope') : '');
       // Update all statistics
       setText('zotseek-stat-papers', stats.indexedPapers.toLocaleString());
       setText('zotseek-stat-chunks', stats.totalChunks.toLocaleString());

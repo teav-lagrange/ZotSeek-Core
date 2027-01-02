@@ -6,6 +6,7 @@ import { dialogURL } from './dialog-url';
 import { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
 import { itemTitle } from '../utils/item-metadata';
+import { identityFromItem } from '../core/identity-resolver';
 
 class SimilarDocumentsWrapper {
   private logger: Logger;
@@ -16,8 +17,8 @@ class SimilarDocumentsWrapper {
 
   /**
    * Open the similar documents dialog for a given item.
-   * Passes only the item ID (a primitive) to avoid cross-window
-   * XPCOM dead wrapper issues. The dialog re-fetches the item.
+   * Pass the stable identity as primitives so the dialog can recheck the
+   * local ID without holding a cross-window reference to a Zotero item.
    */
   open(sourceItem: any, owner?: Window | null): void {
     const Z = getZotero();
@@ -27,7 +28,10 @@ class SimilarDocumentsWrapper {
     }
 
     try {
+      const identity = identityFromItem(sourceItem);
+      if (!identity) return;
       const windowArgs = {
+        ...identity,
         sourceItemId: sourceItem.id,
         sourceTitle: itemTitle(sourceItem),
       };

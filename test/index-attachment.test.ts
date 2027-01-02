@@ -1,5 +1,6 @@
 import { barrier, fixture } from './helpers/store-shutdown';
 import { sqlite } from './helpers/sqlite-db';
+import { installAccessibleItems } from './helpers/accessible-items';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
@@ -22,9 +23,7 @@ async function setup(t: TestContext) {
   const f = fixture(t);
   const { store, z } = f;
   const [a, b, c] = ['AAAA1111', 'BBBB2222', 'CCCC3333'].map(article);
-  const keys = [a.itemKey, b.itemKey, c.itemKey];
-  z.Libraries.userLibraryID = 1;
-  z.Items.getIDFromLibraryAndKey = (_: number, key: string) => keys.indexOf(key) + 1;
+  installAccessibleItems(z, new Map([a, b, c].map((row, i) => ['1/' + row.itemKey, i + 1])));
   z.Prefs.set('zotseek.excludeBooks', false);
   await store.putBatch([a, b]);
   const peer = new VectorStoreSQLite();

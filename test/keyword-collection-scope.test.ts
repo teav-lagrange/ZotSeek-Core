@@ -45,7 +45,7 @@ function installSearchRecorder(stub: ZoteroStub): void {
   searches = [];
   const built = searches;
 
-  stub.Libraries = { userLibraryID: 1 };
+  stub.Libraries = { userLibraryID: 1, get: (libraryID: number) => ({ libraryID }) };
   stub.Items = { getAsync: async () => [] };
   stub.Search = class {
     libraryID: number | undefined;

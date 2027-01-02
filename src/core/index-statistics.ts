@@ -3,6 +3,7 @@ import type { Logger } from '../utils/logger';
 import { getZotero } from '../utils/zotero-helper';
 
 export interface IndexStatistics {
+  scopeComplete: boolean;
   indexedPapers: number;
   totalChunks: number;
   avgChunksPerPaper: number;
@@ -51,6 +52,7 @@ function databasePath(store?: StatsStore): string {
 
 function unavailable(failed: boolean): IndexStatistics {
   return {
+    scopeComplete: false,
     indexedPapers: 0, totalChunks: 0, avgChunksPerPaper: 0,
     modelId: failed ? 'Error' : 'none',
     storageSize: failed ? 'Error' : '0 KB',
@@ -87,11 +89,13 @@ export async function getIndexStatistics(ready: () => Promise<StatsStore | null>
       logger.warn('getStats(): vectorStore is null');
       return unavailable(false);
     }
-    const stats = await store.getStats();
+    const scope = { complete: true };
+    const stats = await store.getStats(scope);
     // Older clears and removal of the final item can leave stale run metadata.
     const indexedWithMode = stats.indexedPapers ? modeLabel(await metadata(store, 'indexingMode', logger)) : undefined;
     const ms = stats.indexedPapers ? parseInt(await metadata(store, 'lastIndexDurationMs', logger) || '', 10) : NaN;
     return {
+      scopeComplete: scope.complete,
       indexedPapers: stats.indexedPapers,
       totalChunks: stats.totalChunks,
       avgChunksPerPaper: stats.avgChunksPerPaper,

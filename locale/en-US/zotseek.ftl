@@ -15,6 +15,7 @@ zotseek-toolbar-findSimilar = Find Similar Documents
 
 zotseek-pref-title = ZotSeek
 zotseek-pref-indexStatistics = Index Statistics
+zotseek-pref-incompleteScope = Counts are incomplete. Some libraries or items are temporarily unavailable. Refresh to check again.
 zotseek-pref-papersIndexed = Papers Indexed
 zotseek-pref-totalChunks = Total Chunks
 zotseek-pref-storageUsed = Storage Used
@@ -311,6 +312,7 @@ zotseek-notesBackfill-confirmMsg = { $count } indexed item(s) have notes that ar
 # "Verify and Repair Index": re-reads every indexed item the way it was indexed and
 # rewrites only the items whose index is incomplete or out of date (#52, #53, #68).
 zotseek-repair-title = ZotSeek - Verify and Repair Index
+zotseek-repair-incompleteScope = Only accessible items can be checked. Run repair again when the other items are available.
 zotseek-repair-confirmMsg = ZotSeek will re-read the { $count } items indexed with the current model and rewrite only the ones whose index is incomplete or out of date.
 
     Each item keeps the mode it was indexed in, and its notes only if it already had them. Unchanged items are not touched, and unchanged passages are not embedded again.

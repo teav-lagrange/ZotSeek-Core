@@ -10,7 +10,7 @@ Local HTTP and MCP interface. Enable AI Agent Access in Zotero settings before c
 
 `GET /zotseek/search`
 
-Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. Read source to see which engines found the item. A keyword hit can receive a semanticScore later.
+Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. Read source to see which engines found the item. A keyword hit can receive a semanticScore later. Only items currently accessible in Zotero compete for result slots.
 
 - `q` · string · required · Natural-language search query
 - `topK` · integer · optional · 1–100 · default `10` · Maximum number of results to return, counted as papers or passages according to granularity.
@@ -73,7 +73,7 @@ curl 'http://localhost:23119/zotseek/search?q=wetlands'
 
 `GET /zotseek/similar`
 
-Find papers similar to a known library item, using its stored embeddings. Returns one row per paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.
+Find papers similar to an indexed item. Zotero must be able to resolve both the source and each candidate in their respective libraries. Returns one row per paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.
 
 - `itemKey` · string · required · 8-character Zotero item key of the source paper (must be indexed)
 - `libraryKey` · string · optional · default `user` · Source library (`user` or `group:<groupID>`). Results can come from other libraries.
@@ -105,7 +105,7 @@ curl 'http://localhost:23119/zotseek/similar?itemKey=BOOK1234'
 
 `GET /zotseek/stats`
 
-Report paper and passage counts, active-model coverage and last indexing time. Ready means at least one paper is covered by the active model. Check coverage for completeness and modelLoaded for pipeline state.
+Report paper and passage counts, active-model coverage and last indexing time for items currently accessible in Zotero. Counts can change as libraries load. Ready means at least one paper is covered by the active model. Check modelLoaded for pipeline state.
 
 ```sh
 curl 'http://localhost:23119/zotseek/stats'

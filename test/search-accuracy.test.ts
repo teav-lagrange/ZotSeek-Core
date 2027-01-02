@@ -260,3 +260,74 @@ test('opposing keyword and semantic ranks follow the selected weight and RRF con
     assert.equal(results[0].rrfScore, .1);
   }
 });
+
+test('T105–T108 with warm vectors, a stale keyword hit and a one-result budget', async () => {
+  const { api, z, store } = await fixture([
+    { title: 'atlas', scores: [1, .95], group: true },
+    { title: 'atlas', scores: [.87] },
+    { title: 'atlas', scores: [.72] },
+  ]);
+  const group = z.Libraries.get(4);
+  const hits = async () => (await api.search('atlas', { topK: 1 })).map(row => row.itemId);
+  const similar = async () => (await api.findSimilar(2, { topK: 1 })).map(row => row.itemId);
+  const source = () => api.findSimilarByIdentity('group:34', 'DOC00001', { topK: 1 });
+  const hidden = async () => {
+    const seen = new Set<number>();
+    const rows = await api.search('atlas', {
+      topK: 1, returnAllChunks: true,
+      candidateFilter(row) { seen.add(row.itemId!); return true; },
+    });
+    assert.deepEqual([...seen].sort(), [2, 3]);
+    assert.deepEqual(rows.map(row => row.itemId), [2]);
+    assert.deepEqual(await hits(), [2]);
+    assert.deepEqual(await similar(), [3]);
+    await assert.rejects(source(), /not indexed/);
+    for (const mode of ['semantic', 'hybrid', 'keyword'] as const) {
+      for (const queries of [['atlas'], ['atlas', 'atlas']]) {
+        const { raw } = await api.searchQueries(queries, { mode, finalTopK: 1 });
+        assert.deepEqual(raw.map(hit => hit.itemId), [2]);
+        assert.equal('libraryKey' in raw[0], false);
+      }
+      const scoped = await api.searchQueries(['atlas'], { mode, libraryId: 4 });
+      assert.deepEqual(scoped.results, []);
+    }
+  };
+  assert.deepEqual(await hits(), [1]);
+  assert.deepEqual(await similar(), [1]);
+  assert.equal((await source())[0].itemId, 2);
+  const cache = await store.getAllCached(undefined, getActiveModelId());
+  group.getDataLoaded = () => null;
+  group.getDataLoadedPromise = () => new Promise(() => {});
+  group.waitForDataLoad = () => assert.fail('already loading');
+  await hidden();
+  group.getDataLoaded = () => true;
+  assert.deepEqual(await hits(), [1]);
+  z.itemIds.delete('4/DOC00001');
+  await hidden();
+  z.itemIds.set('4/DOC00001', 1);
+  assert.deepEqual(await similar(), [1]);
+  z.Groups.get = () => false;
+  z.Libraries.getAll = () => [z.Libraries.get(1)];
+  await hidden();
+  await hidden();
+  assert.equal(await store.getAllCached(undefined, getActiveModelId()), cache);
+  assert.equal(await store.getChunkCountByIdentity('group:34', 'DOC00001'), 2);
+});
+
+test('a change during ranking retries with the same vector and refills the top slot', async () => {
+  const { api, z, queries } = await fixture([
+    { title: 'best', scores: [1], group: true }, { title: 'second', scores: [.8] },
+  ]);
+  let retries = 0;
+  const rows = await api.search('atlas', {
+    topK: 1,
+    candidateFilter(row) {
+      if (row.libraryKey === 'group:34') z.itemIds.delete('4/DOC00001');
+      return true;
+    },
+    onRetry: () => { retries++; },
+  });
+  assert.equal(retries, 1);
+  assert.deepEqual(queries, ['atlas']);
+  assert.deepEqual(rows.map(row => row.itemId), [2]);
+});

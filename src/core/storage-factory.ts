@@ -12,7 +12,7 @@
  */
 
 import { vectorStoreSQLite } from './vector-store-sqlite';
-import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
+import type { IndexedInput, BatchOptions, StoredDocument, PaperEmbedding, VectorStoreStats, ItemIndexStatus, ReadScope } from './storage-types';
 
 export type { PaperEmbedding, VectorStoreStats, ItemIndexStatus } from './storage-types';
 
@@ -25,8 +25,8 @@ export interface IVectorStore {
   // Identity-keyed methods (preferred)
   putBatch(embeddings: PaperEmbedding[], options?: BatchOptions): Promise<void>;
   getItemChunkProfile(libraryKey: string, itemKey: string, modelId: string): Promise<import('./index-integrity').StoredItemProfile | null>;
-  listIndexedIdentities(modelId: string, includePartial?: boolean): Promise<Array<{ libraryKey: string; itemKey: string }>>;
-  countIndexedItems(modelId: string, includePartial?: boolean): Promise<number>;
+  listIndexedIdentities(modelId: string, includePartial?: boolean, scope?: ReadScope): Promise<Array<{ libraryKey: string; itemKey: string }>>;
+  countIndexedItems(modelId: string, includePartial?: boolean, scope?: ReadScope): Promise<number>;
   countIndexedItemsWithDocumentText(modelId: string): Promise<number>;
   put(embedding: PaperEmbedding): Promise<void>;
   getByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding | undefined>;
@@ -58,7 +58,7 @@ export interface IVectorStore {
   getChunkTextsContaining(itemPks: number[], terms: string[], modelId?: string): Promise<Map<string, string>>;
   getChunkTexts(pairs: Array<{ itemPk: number; chunkIndex: number }>, modelId?: string): Promise<Map<string, string>>;
   getAllCached(libraryId?: number, modelId?: string, generation?: number): Promise<import('./embedding-cache').CachedEmbedding[]>;
-  getItemsMissingModel(modelId: string): Promise<Array<{ libraryKey: string; itemKey: string }>>;
+  getItemsMissingModel(modelId: string, scope?: ReadScope): Promise<Array<{ libraryKey: string; itemKey: string }>>;
   deleteModelEmbeddings(modelId: string): Promise<number>;
   getCoverage(modelId: string): Promise<{ covered: number; total: number }>;
   getPerModelStats(): Promise<Array<{ modelId: string; items: number; chunks: number; storageBytes: number }>>;
@@ -72,7 +72,7 @@ export interface IVectorStore {
   invalidateCache(): void;
   getReclaimableBytes(): Promise<number>;
   compactDatabase(): Promise<{ beforeBytes: number; afterBytes: number }>;
-  getStats(): Promise<VectorStoreStats>;
+  getStats(scope?: ReadScope): Promise<VectorStoreStats>;
   getMetadata(key: string): Promise<any>;
   setMetadata(key: string, value: any): Promise<void>;
   isReady(): boolean;

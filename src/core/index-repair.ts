@@ -40,16 +40,17 @@ class RepairStopped extends Error {}
  *
  *
  * Returns completed: false when cancelled or when the active model is not the
- * one the run is for; the caller records the model as done only on completion.
+ * one the run is for. A finished subset cannot certify a whole model.
  */
 export async function runIndexRepair(
   ctx: RepairContext, invalidate: (ids: number[]) => void, engine = indexingEngine,
-): Promise<{ summary: RepairSummary; completed: boolean }> {
+): Promise<{ summary: RepairSummary; completed: boolean; scopeComplete: boolean }> {
   const { store, logger, modelId, progress } = ctx;
   const summary = emptyRepairSummary();
+  const scope = { complete: !ctx.items };
   if (!canRunRepair(modelId, getActiveModelId())) {
     logger.warn(`Repair for ${modelId} not started: the active model is ${getActiveModelId()}`);
-    return { summary, completed: false };
+    return { summary, completed: false, scopeComplete: false };
   }
 
   let items: any[];
@@ -57,7 +58,7 @@ export async function runIndexRepair(
     items = ctx.items;
     await waitForLibraryItems(items.map(item => item?.libraryID));
   } else {
-    const identities = await store.listIndexedIdentities(modelId, true);
+    const identities = await store.listIndexedIdentities(modelId, true, scope);
     await waitForLibraryItems(identities.map(id => localLibraryIDFromKey(id.libraryKey)));
     items = identities.map((identity) => {
       const id = localItemIDFromIdentity(identity);
@@ -217,7 +218,7 @@ export async function runIndexRepair(
       logger.info(`Repair stopped: ${e.message}`);
       // An explicit stop is the user's choice (or a model switch): no resume prompt.
       clearMarker();
-      return { summary, completed: false };
+      return { summary, completed: false, scopeComplete: false };
     }
     // Anything else leaves the marker, so the next start can offer to resume.
     throw e;
@@ -231,5 +232,5 @@ export async function runIndexRepair(
     `${summary.skippedMissing} missing, ${summary.skippedUnreadable} unreadable, ` +
     `${summary.keptUnreachable} kept (document unavailable), ${summary.retryLater} to retry`
   );
-  return { summary, completed: true };
+  return { summary, completed: true, scopeComplete: scope.complete };
 }

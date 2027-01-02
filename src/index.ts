@@ -31,6 +31,7 @@ import { registerMenus } from './ui/native-menus';
 import { PerWindowUI } from './ui/per-window-ui';
 import { itemTreeIndexColumn } from './ui/item-tree-column';
 import { preferencesManager } from './ui/preferences';
+import { resolveItemAccess } from './core/item-access';
 import { identityFromItem } from './core/identity-resolver';
 import { getActiveModelId } from './core/model-registry';
 import {
@@ -129,8 +130,9 @@ async function maybeOfferRepair(
   const modelId = getActiveModelId();
   const done = parseVersionMap(Zotero.Prefs.get(REPAIR_DONE_PREF, true));
   const offered = parseVersionMap(Zotero.Prefs.get(REPAIR_OFFERED_PREF, true));
-  const indexedCount = await store.countIndexedItems(modelId, true);
-  if (indexingEngine.stopped) return 'nothing';
+  const scope = { complete: true };
+  const indexedCount = await store.countIndexedItems(modelId, true, scope);
+  if (!scope.complete || indexingEngine.stopped) return 'nothing';
   const decision = decideRepairOffer({ done, offered, modelId, indexedCount });
 
   if (decision === 'mark-done') {
@@ -468,10 +470,11 @@ class ZotSeekPlugin {
       if (el) el.textContent = value;
     };
 
-      setText('zotseek-stat-papers', getString('indexing-loading'));
+    setText('zotseek-stat-papers', getString('indexing-loading'));
 
     try {
       const stats = await this.getStats();
+      setText('zotseek-stat-scope', stats.scopeComplete ? '' : getString('pref-incompleteScope'));
       setText('zotseek-stat-papers', stats.indexedPapers.toLocaleString());
       setText('zotseek-stat-chunks', stats.totalChunks.toLocaleString());
       setText('zotseek-stat-avgchunks', stats.avgChunksPerPaper.toString());
@@ -729,9 +732,10 @@ class ZotSeekPlugin {
     if (!this.vectorStore) return;
 
     const modelId = getActiveModelId();
-    const count = await this.vectorStore.countIndexedItems(modelId, true);
+    const scope = { complete: true };
+    const count = await this.vectorStore.countIndexedItems(modelId, true, scope);
     if (count === 0) {
-      this.showAlert(getString('repair-none'));
+      this.showAlert(getString(scope.complete ? 'repair-none' : 'pref-incompleteScope'));
       return;
     }
     const estimate = await repairEstimateArgs(this.vectorStore, modelId, count);
@@ -739,7 +743,8 @@ class ZotSeekPlugin {
     const confirmed = Services.prompt.confirm(
       Z.getMainWindow(),
       getString('repair-title'),
-      getString('repair-confirmMsg', { count, ...estimate })
+      (scope.complete ? '' : getString('repair-incompleteScope') + '\n\n') +
+        getString('repair-confirmMsg', { count, ...estimate })
     );
     if (!confirmed) return;
     await this.repairItems(modelId);
@@ -801,11 +806,11 @@ class ZotSeekPlugin {
     });
     try {
       progress.updateProgress(getString('repair-starting'), null);
-      const { summary, completed } = await runIndexRepair({
+      const { summary, completed, scopeComplete } = await runIndexRepair({
         store: this.vectorStore, logger: this.logger, modelId, progress, items,
       }, invalidateItems);
       if (indexingEngine.stopped) return;
-      recordRepairDone(modelId, completed && !items);
+      recordRepairDone(modelId, completed && scopeComplete);
       if (!completed) {
         if (progress.isCancelled()) {
           showQuickNotification(getString('repair-cancelled'), 'default', 3000);
@@ -817,6 +822,7 @@ class ZotSeekPlugin {
 
       const tick = 'success';
       progress.setHeadline(getString('repair-complete'));
+      if (!items && !scopeComplete) progress.addLine(getString('repair-incompleteScope'), 'warning');
       progress.addLine(getString('repair-summaryChecked', { checked: summary.checked, repaired: summary.repaired }), tick);
       if (summary.repaired > 0) {
         progress.addLine(getString('repair-summaryReasons', {
@@ -919,7 +925,12 @@ class ZotSeekPlugin {
     }
 
     const item = selectedItems[0];
-    const title = itemTitle(item);
+    const identity = identityFromItem(item);
+    const available = () => {
+      const access = identity && resolveItemAccess(identity);
+      return access?.state === 'ready' && access.itemId === item.id;
+    };
+    if (!available()) return;
     this.logger.info(`Finding papers similar to item ${item.id}`);
 
     try {
@@ -931,14 +942,16 @@ class ZotSeekPlugin {
       const isIndexed = await this.vectorStore!.isIndexed(item.id);
       this.logger.debug(`isIndexed result: ${isIndexed}`);
 
+      if (!available()) return;
       if (!isIndexed) {
+        const title = itemTitle(item);
         const indexNow = Services.prompt.confirm(
           Z.getMainWindow(),
           getString('indexing-missing'),
           getString('indexing-offer', { title })
         );
 
-        if (indexNow) {
+        if (indexNow && available()) {
           await this.indexItems([item]);
           if (!await this.vectorStore!.isIndexed(item.id)) return;
         } else {
@@ -947,7 +960,7 @@ class ZotSeekPlugin {
       }
 
       // Open the similar documents dialog
-      similarDocumentsWrapper.open(item, owner);
+      if (available()) similarDocumentsWrapper.open(item, owner);
 
     } catch (error) {
       this.logger.error(`Find similar failed: ${error}`);
@@ -1015,12 +1028,12 @@ class ZotSeekPlugin {
       await this.ensureStoreReady();
 
       // A model indexed from nothing by this version needs no repair pass.
-      const startedEmpty = (await this.vectorStore!.countIndexedItems(activeModelId)) === 0;
-
-      const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId);
+      const scope = { complete: true };
+      const count = await this.vectorStore!.countIndexedItems(activeModelId, false, scope);
+      const { missing, targets: zoteroItems } = await indexingEngine.missingCoverage(this.vectorStore!, activeModelId, scope);
+      const startedEmpty = scope.complete && count === 0;
       if (missing === 0) {
-
-        progressWin.complete(getString('model-covered'));
+        progressWin.complete(getString(scope.complete ? 'model-covered' : 'pref-incompleteScope'));
 
         return;
       }

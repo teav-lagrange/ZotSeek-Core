@@ -128,7 +128,7 @@ test('a failure report names a case by its name', () => {
 test('search results show a case with its name and the year it was decided', async () => {
   stub.Items = { getAsync: async (id: number) => (id === 1 ? donoghue() : null) };
   const engine = new HybridSearchEngine({} as any);
-  const result = { itemId: 1 } as HybridSearchResult;
+  const result = { itemId: 1, itemKey: donoghue().key } as HybridSearchResult;
 
   await (engine as any).populateItemMetadata([result]);
 

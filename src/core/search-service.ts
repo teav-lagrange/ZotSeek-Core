@@ -1,7 +1,7 @@
 import { boundedSetting } from './index-settings';
 import { searchEngine, type SearchOptions } from './search-engine';
 import { HybridSearchEngine, type HybridSearchOptions, type HybridSearchResult, type SearchDetails } from './hybrid-search';
-import { excludeBooks } from './search-scope';
+import { checkResultAccess, excludeBooks } from './search-scope';
 import { withConsistentSearch, type SearchControl } from './search-recovery';
 import { getActiveModelId } from './model-registry';
 
@@ -142,12 +142,15 @@ export function createSearchService(
           ? hybrid.smartSearch(query, perQuery, vectors, defer)
           : hybrid.search(query, perQuery, vectors, defer);
       }));
+      if (multi) groups.forEach(checkResultAccess);
       const selected = multi ? combine(groups, { ...opts, operator, andFormula }) : [];
       await Promise.all(details.map((load, i) => load?.(
         selected.filter(hit => hit.group === i).map(hit => hit.best),
       )));
       const matches = multi ? selected.map(({ best, scores }) => ({ ...best, ...scores })) : groups[0] ?? [];
-      const raw = opts.excludeItemId === undefined ? matches : matches.filter(row => row.itemId !== opts.excludeItemId);
+      checkResultAccess(matches);
+      const raw = matches.filter(row => row.itemId !== opts.excludeItemId)
+        .map(({ libraryKey, ...row }) => row);
       return { raw, results: opts.returnAllChunks ? raw : byItem(raw) };
     }, opts.mode === 'keyword');
   }

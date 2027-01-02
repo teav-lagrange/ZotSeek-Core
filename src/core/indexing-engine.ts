@@ -11,6 +11,7 @@ import {
 import { writeIndexBatch, type BatchPipeline, type BatchWrite, type EmbedChunksResult } from './indexing-batch';
 import { withSearchPaused } from './search-activity';
 import { getVectorStore, type IVectorStore } from './storage-factory';
+import type { ReadScope } from './storage-types';
 import type { IndexingMode } from '../utils/chunker';
 
 declare const Zotero: any;
@@ -245,8 +246,8 @@ export class IndexingEngine {
     return { targets, removed, excluded, updates: undefined, unchanged: 0 };
   }
 
-  async missingCoverage(store: IVectorStore, modelId: string) {
-    const missing = await store.getItemsMissingModel(modelId);
+  async missingCoverage(store: IVectorStore, modelId: string, scope?: ReadScope) {
+    const missing = await store.getItemsMissingModel(modelId, scope);
     await waitForLibraryItems(missing.map(id => localLibraryIDFromKey(id.libraryKey)));
     const items = missing.map(identity => {
       const id = localItemIDFromIdentity(identity);

@@ -131,7 +131,7 @@ async function fixture(t: TestContext, kind: 'snapshot' | 'pdf') {
   const coverage = () => store.getCoverage(modelId);
   const hits = () => search.search('Bee survey', { queryEmbedding: new Float32Array([0, 1]), returnAllChunks: true });
   return { item, control, source, warnings, search, bulk, auto, repair, fillModel, rows, body, prefs: z.prefs,
-    coverage, hits, store, note, later, inputs, queueAuto, db };
+    coverage, hits, store, note, later, inputs, queueAuto, db, ids: z.itemIds };
 }
 
 for (const path of ['manual', 'auto', 'backfill'] as const) {
@@ -841,4 +841,22 @@ test('Update retries an initially missing PDF and preserves complete metadata on
     assert.ok(inputs.length - before <= 1, 'Reuses every unaffected vector');
     assert.equal((await bulk()).status, 'unchanged');
   }
+});
+
+test('#275 repair checks accessible items without marking the entire model done during WAIT', async t => {
+  const { bulk, control, ids, repair, rows } = await fixture(t, 'snapshot');
+  await bulk();
+  const original = await rows(control);
+  assert.ok(original.length > 0);
+  ids.delete('1/' + control.key);
+  const subset = await repair(true);
+  assert.equal(subset.completed, true);
+  assert.equal(subset.scopeComplete, false);
+  assert.equal(subset.summary.checked, 1);
+  ids.set('1/' + control.key, control.id);
+  assert.deepEqual(await rows(control), original);
+  const full = await repair(true);
+  assert.equal(full.scopeComplete, true);
+  assert.equal(full.summary.checked, 2);
+  assert.equal((await repair()).scopeComplete, false);
 });

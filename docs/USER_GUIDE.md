@@ -40,6 +40,8 @@ The **Section** column estimates what a PDF passage is about. For pages read dir
 
 Right-click a paper and choose **Find Similar Documents**. To search from the reader, select text in a PDF and choose **Find Related Documents**. The selection replaces the current query, clears extra fields and excludes its source paper. Editing the first field or choosing a recent search removes that exclusion.
 
+If a library is still loading or Zotero cannot locate a paper, ZotSeek temporarily leaves it out of results and flags incomplete counts in Settings. Repeat the search after loading. If a group becomes inaccessible, ZotSeek clears any open result list containing its papers. Run the search again to see the remaining papers. The group's index data stays on disk.
+
 ### Save a set of results
 
 Choose **Save Results as Collection** to save the listed papers. For a subset, select the rows, right-click and choose **Add to Collection → New collection…**. If several libraries appear, choose the destination library. ZotSeek creates a collection at its root and reports items skipped from other libraries.
@@ -121,6 +123,8 @@ The server receives the text to embed, including queries and passages. Saved key
 If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, choose full-text indexing and run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. If the first pass saved no passages at all, use **Update Index**. Repair checks only items already in the index. A blank page read successfully does not prompt a retry.
 
 Once ZotSeek has indexed pages from a PDF, it keeps using that attachment even if a supplement moves to the top of the list. If the PDF or its page information is unavailable, ZotSeek warns you and keeps the searchable passages and their page links. Restore access and run **Update Index** again. If only the file contents changed, run **Verify and Repair Index**.
+
+If a paper is temporarily unavailable, manual repair can still check other accessible papers. Run repair again when the missing paper returns.
 
 If Zotero cannot identify a paper’s attachments or notes, repair keeps its passages and leaves incomplete coverage pending. The same applies when note indexing is on and a required note cannot be read. With note indexing off, repair can recover PDF pages using the previously saved note passages. Run **Verify and Repair Index** again once any missing data is available.
 

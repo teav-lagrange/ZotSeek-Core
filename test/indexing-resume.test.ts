@@ -121,6 +121,11 @@ test('repair can resume when every indexed item has only partial passages', asyn
   assert.equal(await store.countIndexedItems(modelId), 0);
   const scope: BulkScope = { type: 'repair', modelId };
   rememberScope(scope, summaries.length, f.ctx.logger);
+  // An unresolved library must not consume the marker as an empty repair.
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.pending(), JSON.stringify(scope));
+  summaries.forEach((row, i) => zotero.itemIds.set('1/' + row.itemKey, i + 1));
   await checkAndOfferResume(f.ctx);
   assert.deepEqual(f.calls, ['prompt', 'repair:' + modelId]);
 });

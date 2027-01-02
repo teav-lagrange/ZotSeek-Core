@@ -106,7 +106,7 @@ interface SearchResult {
 }
 ```
 
-Use `(libraryKey, itemKey)` together to identify a paper across machines. Different libraries can share the same item key. Keep `itemPk` local to the index and numeric Zotero IDs local to the profile. Only use a positive `itemId` for a local lookup. An unresolved ID may be absent or `-1`.
+Use `(libraryKey, itemKey)` together to identify a paper across machines. Different libraries can share the same item key. Keep `itemPk` local to the index and numeric Zotero IDs local to the profile. Only use a positive `itemId` for a local lookup. Search withholds unresolved items. A subsequent request rechecks access, including for cached vectors. Older builds could return a missing ID or `-1`.
 
 The title and abstract come from item metadata and have no PDF location.
 For a body passage, use `pageNumber` to navigate only when `attachmentKey` resolves
@@ -125,7 +125,7 @@ Results are ranked by similarity (descending). When `returnAllChunks` is `false`
 
 ### `findSimilar(itemId, options?)`
 
-`findSimilar` resolves the source from a local Zotero item ID. With a known library and item key, call `findSimilarByIdentity(libraryKey, itemKey, options?)` directly. Both methods require usable source passages indexed with the active model. They reject the promise if the source cannot be found or has no usable vectors.
+`findSimilar` resolves the source from a local Zotero item ID. With a known library and item key, call `findSimilarByIdentity(libraryKey, itemKey, options?)` directly. Both methods require a source accessible in Zotero with usable passages indexed by the active model. The same access check applies to candidates before ranking. They reject the promise if the source cannot be found or has no usable vectors.
 
 ```js
 const similar = await Zotero.ZotSeek.api.findSimilar(item.id, { topK: 10 });
@@ -200,7 +200,9 @@ Inspect `result.status` for this call. Coverage counts span the index, so they c
 
 Read the index without loading the embedding pipeline. The promise rejects if the store cannot be opened or queried.
 
-`totalPapers` counts distinct non-orphan items known to the ZotSeek index. The index can cover only part of the Zotero library. An item can remain in the index after its last model is removed. `indexedPapers` counts items with at least one stored passage across all models. `totalChunks` includes passages from all models and `avgChunksPerPaper` uses `indexedPapers` as its denominator.
+Paper, passage and coverage counts include only parents currently accessible in Zotero. While a library is loading or a key is unresolved, Settings flags the incomplete scope. Check again after loading. Leaving a group removes its items from all these counts. The index retains the rows, so `storageUsedBytes` still includes their space.
+
+`totalPapers` counts distinct accessible items known to the ZotSeek index. The index can cover only part of the Zotero library. An item can remain in the index after its last model is removed. `indexedPapers` counts items with at least one stored passage across all models. `totalChunks` includes passages from all models and `avgChunksPerPaper` uses `indexedPapers` as its denominator.
 
 `coverage.total` equals `totalPapers`. `coverage.covered` counts parents with an `item_models` row for `activeModel`. A partial first pass can leave searchable passages without that row. A failed refresh can leave a row with old passages. Neither the marker nor the count of stored passages establishes which items a filtered search will return.
 

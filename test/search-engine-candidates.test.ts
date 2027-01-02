@@ -6,12 +6,13 @@
  */
 
 import { installZoteroStub } from './helpers/zotero-stub'; // must come first
+import { installAccessibleItems } from './helpers/accessible-items';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SearchEngine } from '../src/core/search-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 
-installZoteroStub({ 'zotseek.excludeBooks': false });
+const z = installZoteroStub({ 'zotseek.excludeBooks': false });
 
 /** A unit vector whose similarity to the query [1, 0] is `score`. */
 const scoring = (score: number) => new Float32Array([score, Math.sqrt(1 - score * score)]);
@@ -30,6 +31,7 @@ const rows = [
   row(5, 'content', new Float32Array(0)),
 ];
 
+installAccessibleItems(z, new Map(rows.map(r => ['1/' + r.itemKey, r.itemId])));
 const pipeline = { isReady: () => true, embedQuery: async () => ({ embedding: [1, 0], modelId: getActiveModelId() }) };
 const engine = new SearchEngine(pipeline as any, { isReady: () => true, getAllCached: async (_library: number | undefined, model: string) => rows.filter(r => r.modelId === model) } as any);
 

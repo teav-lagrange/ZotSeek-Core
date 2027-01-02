@@ -10,7 +10,8 @@ import { formatDuration, getIndexStatistics } from '../src/core/index-statistics
 const logger = { debug() {}, error() {}, warn() {} };
 
 test('statistics read scalar metadata, including legacy modes and numeric durations', async () => {
-  const { store } = await openTestStore();
+  const { store, zotero } = await openTestStore();
+  zotero.itemIds.set('1/TEST0001', 1);
   await store.put(passage('TEST0001'));
   assert.equal(await store.getMetadata('missing'), undefined);
   for (const [mode, label] of [['hybrid', 'Full Paper'], ['fulltext', 'Full Paper'],
@@ -29,7 +30,8 @@ test('statistics read scalar metadata, including legacy modes and numeric durati
 });
 
 test('missing metadata does not hide the rest of the statistics', async () => {
-  const { store } = await openTestStore();
+  const { store, zotero } = await openTestStore();
+  zotero.itemIds.set('1/TEST0001', 1);
   await store.put(passage('TEST0001'));
   const stats = await getIndexStatistics(async () => ({
     getStats: () => store.getStats(),
@@ -62,7 +64,8 @@ function passage(itemKey: string, modelId = getActiveModelId(), chunkIndex = 0):
 
 test('live papers, passages and coverage use one snapshot across models and ignore orphans', async () => {
   const reads: string[] = [];
-  const { store } = await openTestStore({}, sql => { reads.push(sql); });
+  const { store, zotero } = await openTestStore({}, sql => { reads.push(sql); });
+  zotero.itemIds.set('1/AAAA1111', 1).set('2/AAAA1111', 2);
   await store.put({ ...passage('AAAA1111'), libraryKey:'orphan', pageNumber:4, indexedAt:'2026-02-01' });
   assert.equal((await store.getStats()).totalPapers,0);
   await store.put(passage('AAAA1111','m'));
@@ -70,7 +73,7 @@ test('live papers, passages and coverage use one snapshot across models and igno
   assert.deepEqual([first.totalPapers, first.indexedPapers, first.totalChunks], [1,1,1]);
   await store.putBatch([
     { ...passage('AAAA1111','m',1), pageNumber:2 },
-    passage('AAAA1111'), { ...passage('AAAA1111'), libraryKey:'group:7' },
+    passage('AAAA1111'), { ...passage('AAAA1111'), libraryKey:'group:42' },
   ]);
   reads.length = 0;
   const stats = await store.getStats();
@@ -79,7 +82,7 @@ test('live papers, passages and coverage use one snapshot across models and igno
   assert.deepEqual([stats.chunksWithLocation,stats.locationCoveragePercent], [1,25]);
   assert.equal(stats.lastIndexed?.toISOString(),'2026-01-02T00:00:00.000Z');
   assert.deepEqual(stats.coverage, {covered:2,total:2});
-  await store.deleteChunksForItem('group:7','AAAA1111');
+  await store.deleteChunksForItem('group:42','AAAA1111');
   const remaining = await store.getStats();
   assert.deepEqual([remaining.totalPapers, remaining.indexedPapers, remaining.totalChunks], [2,1,3]);
   assert.deepEqual(remaining.coverage, await store.getCoverage(getActiveModelId()));
@@ -87,6 +90,7 @@ test('live papers, passages and coverage use one snapshot across models and igno
 
 test('semantic readiness follows active-model coverage from empty through partial to full and back', async () => {
   const { store, zotero } = await openTestStore();
+  zotero.itemIds.set('1/AAAA1111', 1).set('1/BBBB2222', 2);
   const first = getActiveModelId(), second = 'multilingual-e5-base';
   let loaded = true;
   zotero.ZotSeek = { api: { isReady: () => loaded } };
@@ -119,7 +123,8 @@ test('semantic readiness follows active-model coverage from empty through partia
 });
 
 test('registering a colliding model keeps the original vectors reachable by their existing ID', async () => {
-  const { store } = await openTestStore();
+  const { store, zotero } = await openTestStore();
+  zotero.itemIds.set('1/AAAA1111', 1);
   const register = (name: string) => addServerModel({
     id:sanitizeServerModelId(name), baseUrl:'http://127.0.0.1:1234', serverModelName:name,
     dimensions:3, label:name, queryPrefix:'', docPrefix:'',
@@ -144,7 +149,8 @@ test('a failed SQL read rejects instead of reporting an empty index', async () =
 });
 
 test('clearing an index removes run metadata in the same transaction and preserves schema history', async () => {
-  const { store, db } = await openTestStore();
+  const { store, db, zotero } = await openTestStore();
+  zotero.itemIds.set('1/TEST0001', 1);
   await store.put(passage('TEST0001'));
   assert.equal(await store.getMetadata('schema_version'), SCHEMA_VERSION);
   await store.setMetadata('v8_migration_matched', '19');

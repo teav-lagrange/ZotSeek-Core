@@ -72,6 +72,7 @@ export class ZotSeekDialogWithVTable {
         // window has focus. Zotero ships a helper for this whose macOS branch
         // drops to ctypes to force the activation; feature-detected because it
         // is an internal API.
+        this.window.searchDialogVTable?.checkAccess?.();
         raiseWindow(this.window);
 
         if (initialQuery) {

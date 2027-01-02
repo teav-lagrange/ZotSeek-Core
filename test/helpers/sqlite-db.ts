@@ -7,6 +7,7 @@
 
 import './zotero-stub';  // must come before the store, which builds a singleton on import
 import { installZoteroStub, ZoteroStub } from './zotero-stub';
+import { installAccessibleItems } from './accessible-items';
 import { VectorStoreSQLite } from '../../src/core/vector-store-sqlite';
 
 /** What is used of node:sqlite: the installed Node types predate the module. */
@@ -104,9 +105,7 @@ export async function openTestStore(
   const zotero = installZoteroStub(prefs);
   zotero.itemIds = new Map<string, number>();
   zotero.DB = makeDB(db, afterStatement);
-  zotero.Libraries.userLibraryID = 1;
-  zotero.Items.getIDFromLibraryAndKey = (libraryID: number, key: string) =>
-    zotero.itemIds.get(`${libraryID}/${key}`) ?? false;
+  installAccessibleItems(zotero, zotero.itemIds);
 
   const secondStore = () => new MemoryStore();
   const store = secondStore();

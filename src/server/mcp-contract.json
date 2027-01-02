@@ -7,7 +7,7 @@
   "tools": [
     {
       "name": "search",
-      "description": "Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. Read source to see which engines found the item. A keyword hit can receive a semanticScore later.",
+      "description": "Search Zotero by meaning, keywords or both. Returns ranked results with text excerpts and page numbers where available. Use links.select for the item. Only use links.openPdf when supplied for a specific PDF page or annotation. A page flagged pageIsEstimate is approximate. If your client does not render zotero:// URIs as clickable links, use links.selectHttp / links.openPdfHttp instead (same action via a local HTTP launcher). Results can contain full passages. Hybrid scores rank hits within this response using RRF. Semantic scores are cosine similarities. Read source to see which engines found the item. A keyword hit can receive a semanticScore later. Only items currently accessible in Zotero compete for result slots.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -60,7 +60,7 @@
     },
     {
       "name": "find_similar",
-      "description": "Find papers similar to a known library item, using its stored embeddings. Returns one row per paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.",
+      "description": "Find papers similar to an indexed item. Zotero must be able to resolve both the source and each candidate in their respective libraries. Returns one row per paper with cosine at least 0.3 and no excerpt. Use links.select for the paper or links.selectHttp for clients that only linkify HTTP URLs.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -89,7 +89,7 @@
     },
     {
       "name": "index_status",
-      "description": "Report paper and passage counts, active-model coverage and last indexing time. Ready means at least one paper is covered by the active model. Check coverage for completeness and modelLoaded for pipeline state.",
+      "description": "Report paper and passage counts, active-model coverage and last indexing time for items currently accessible in Zotero. Counts can change as libraries load. Ready means at least one paper is covered by the active model. Check modelLoaded for pipeline state.",
       "inputSchema": {
         "type": "object",
         "properties": {}

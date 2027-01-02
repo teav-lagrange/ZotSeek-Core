@@ -2,6 +2,7 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { fixture as diskFixture } from './helpers/store-shutdown';
 import assert from 'node:assert/strict';
+import { installAccessibleItems } from './helpers/accessible-items';
 import { test, type TestContext } from 'node:test';
 import { getActiveModelId, setActiveModelId } from '../src/core/model-registry';
 import { SearchEngine } from '../src/core/search-engine';
@@ -78,7 +79,8 @@ test('v33 T114–T115: one same-title parent recovers while both stay searchable
 
 test('v33 REST and MCP serialize the status reader unchanged across both readiness mismatches', async t => {
   // The endpoint singletons use the disposable attached database, as a second store would.
-  const { store, db } = diskFixture(t);
+  const { store, db, z } = diskFixture(t);
+  installAccessibleItems(z, new Map([['1/ITEM0001', 1]]));
   const first = summary('ITEM0001');
   const compare = async (ready: boolean) => {
     const expected = JSON.parse(JSON.stringify(await runIndexStatusTool(store)));

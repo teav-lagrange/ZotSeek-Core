@@ -2,7 +2,7 @@
  * Self-test suite for Task 10: housekeeping methods in vector-store-sqlite.
  *
  * Exercises the v8-schema-aware versions of:
- *  - getStats: totals exclude orphan rows
+ *  - getStats: totals include resolved parents only
  *  - getCount: chunk count excluding orphan-owned chunks
  *  - getItemCount: item count excluding orphans
  *
@@ -13,6 +13,7 @@
 
 import { selfTest, scenario, assertEq, assertTrue, Scenario } from '../self-test';
 import { vectorStoreSQLite } from '../../core/vector-store-sqlite';
+import { resolveItemAccess } from '../../core/item-access';
 
 declare const Zotero: any;
 
@@ -50,21 +51,26 @@ async function countOrphanItems(): Promise<number> {
 
 selfTest.register('task-10-housekeeping', async () => {
   return [
-    await scenario('getStats returns correct indexedPapers (excluding orphans)', async () => {
-      const expected = await countItemsExcludingOrphans();
+    await scenario('getStats counts resolved parents and their passages only', async () => {
+      let total = 0, indexed = 0, chunks = 0;
+      await Zotero.DB.queryAsync(
+        `SELECT i.library_key, i.item_key, COUNT(c.item_pk) FROM ${DB}.items i
+         LEFT JOIN ${DB}.chunks c ON c.item_pk = i.item_pk
+         WHERE i.library_key != 'orphan' GROUP BY i.item_pk`, [], {
+          onRow(row: any) {
+            const libraryKey = row.getResultByIndex(0), itemKey = row.getResultByIndex(1);
+            if (resolveItemAccess({ libraryKey, itemKey }).state !== 'ready') return;
+            const count = Number(row.getResultByIndex(2));
+            total++;
+            if (count) indexed++;
+            chunks += count;
+          },
+        });
       const stats = await vectorStoreSQLite.getStats();
-      assertEq(stats.totalPapers, expected, 'totalPapers must exclude orphans');
-      const withChunks = await Zotero.DB.valueQueryAsync(
-        `SELECT COUNT(DISTINCT i.item_pk) FROM ${DB}.items i
-         JOIN ${DB}.chunks c ON c.item_pk = i.item_pk WHERE i.library_key != 'orphan'`);
-      assertEq(stats.indexedPapers, Number(withChunks), 'indexedPapers counts items with passages once');
+      assertEq(stats.totalPapers, total, 'totalPapers');
+      assertEq(stats.indexedPapers, indexed, 'indexedPapers counts items with passages once');
+      assertEq(stats.totalChunks, chunks, 'totalChunks');
       assertEq(stats.coverage.total, stats.totalPapers, 'coverage uses the same denominator');
-    }),
-
-    await scenario('getStats returns correct totalChunks (live only)', async () => {
-      const expected = await countLiveChunks();
-      const stats = await vectorStoreSQLite.getStats();
-      assertEq(stats.totalChunks, expected, 'totalChunks must exclude orphan-owned chunks');
     }),
 
     await scenario('getStats storage size is plausible', async () => {

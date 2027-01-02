@@ -82,10 +82,16 @@ export interface ItemIndexStatus {
   chunkCount: number;
 }
 
+/** Optional per-read signal for Zotero. A missing group falls outside the
+ * scope. A library still loading or an unresolved identity leaves it incomplete. */
+export interface ReadScope {
+  complete: boolean;
+}
+
 export interface VectorStoreStats {
-  /** Non-orphan identities in this index, including those awaiting reindexing. */
+  /** Resolved identities in this index, including those awaiting reindexing. */
   totalPapers: number;
-  /** Distinct non-orphan items with passages under at least one model. */
+  /** Distinct resolved items with passages under at least one model. */
   indexedPapers: number;
   activeModel: string;
   coverage: { covered: number; total: number };

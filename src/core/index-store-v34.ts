@@ -1,4 +1,5 @@
 /** Transactional storage for the v34 pipeline. The active v33 writer switches in #229. */
+import { resolveItemAccess } from './item-access';
 import { localLibraryIDFromKey, type StableIdentity } from './identity-resolver';
 import { openIndexV34, type IndexConnection } from './index-schema-v34';
 import { decode, headers, identity, includes, modelKey, passages, validateScope,
@@ -54,7 +55,7 @@ export class IndexStoreV34 {
   private readonly empty = new Set<string>();
 
   constructor(private readonly open = openIndexV34,
-    private readonly accessible: (id: StableIdentity) => boolean = () => true) {
+    private readonly accessible: (id: StableIdentity) => boolean = id => resolveItemAccess(id).state === 'ready') {
     handles++;
   }
 
