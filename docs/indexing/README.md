@@ -2,9 +2,9 @@
 
 **Target behavior · Matrix v0.8 · 2027-01-02**
 
-[Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv)
+[Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv) · [Alpha-9 baseline and replay](baseline.md)
 
-This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. [SQLite v34](../database/v34.md) targets a fresh index with no migration or automatic v10 import. The functional decisions are complete. Native Zotero 11 verification remains open.
+This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. [SQLite v34](../database/v34.md) targets a fresh index with no migration or automatic v10 import. The [executable expectations](../../test/indexing-matrix.test.ts) describe the target. Native verification of the new pipeline remains open.
 
 ## A changed PDF and a successful repair
 
@@ -227,6 +227,6 @@ OUT, WAIT and UNKNOWN are internal results with no new column symbols. After res
 
 ## Native verification and maintenance
 
-Use the released alpha-8 v33 build and fixtures identified in [#225](https://github.com/teav-lagrange/ZotSeek-Core/issues/225) in a disposable Zotero 11 profile. Record the observed baseline separately from the target. Repeat after restart and one unchanged pass. Include reordered supplements, blank pages, an inaccessible file that returns unchanged, both empty snapshot histories, failed note embeddings and the two same-title items in T114–T115. Check the same scope in search, Find Similar, JavaScript, REST and MCP.
+Use the [alpha-9 v33 observations and replay plan](baseline.md) for the comparison in [#233](https://github.com/teav-lagrange/ZotSeek-Core/issues/233). Keep alpha-8 as a separate historical comparison. Repeat after restart and one unchanged pass. Check the same scope in search, Find Similar, JavaScript, REST and MCP.
 
 When a decision changes, update the matrix first. Keep case IDs stable. Export the case fields in CSV header order, joining issue numbers with a comma and space. Check the rule and outcome for each case, then compare the `views` lists and `first_full_text_example` with the diagrams and walkthrough. Keep the matrix revision and date aligned.
