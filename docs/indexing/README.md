@@ -2,7 +2,7 @@
 
 **Target behavior · Matrix v0.8 · 2027-01-02**
 
-[Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv) · [Alpha-9 baseline and replay](baseline.md)
+[Alpha-10 XPI acceptance](alpha-10-acceptance.md) · [Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv) · [Alpha-9 baseline and replay](baseline.md)
 
 The [alpha-10 pipeline](../../src/core/indexing-v34.ts) implements [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) on [SQLite v34](../database/v34.md). It supports Summary and Full text with optional child notes. The matrix also specifies Intermediate and the [status display](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). [Executable matrix expectations](../../test/indexing-matrix.test.ts) and [writer tests](../../test/indexing-v34.test.ts) cover different layers. See the [integration replay](activation.md) for what the XPI exercises.
 

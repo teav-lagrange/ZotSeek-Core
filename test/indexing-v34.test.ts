@@ -360,6 +360,57 @@ test('#253 metadata edits preserve success, title edits invalidate all models an
   assert.equal((await read()).needsUpdate, true);
 });
 
+test('T65 a recovered page survives a different embedding failure exactly once', async t => {
+  const { z, pdf, state, run, read, store } = fixture(t);
+  z.prefs.set('zotseek.indexingMode', 'full');
+  z.prefs.set('zotseek.indexNotes', false);
+  pdf.online = true;
+  let readable = false;
+  z.Fulltext.getPages = async () => ({ total: 3 });
+  z.PDFWorker.getFullText = async (_id: number, [page]: number[]) => {
+    if (page === 1 && !readable) throw Error('Missing second page');
+    return { text: 'Article page number ' + page };
+  };
+  state.reject = 'Article page number 2';
+  const links = async () => (await read()).chunks.filter(c => c.attachmentKey)
+    .map(c => [c.attachmentKey, c.pageNumber]);
+  await run();
+  assert.deepEqual(await links(), [[pdf.key, 1]]);
+  readable = true;
+  const progress = await run();
+  assert.deepEqual([progress.chunks, progress.failed, progress.recorded], [1, 1, 0]);
+  await store.reconnect();
+  assert.equal((await run()).chunks, 0);
+  assert.deepEqual(await links(), [[pdf.key, 1], [pdf.key, 2]]);
+  const partial = await read();
+  assert.deepEqual([partial.needsRetry, partial.indexedAt, partial.contentHash], [true, null, null]);
+  state.reject = '';
+  await run();
+  assert.equal((await read()).covered, true);
+  assert.deepEqual(await links(), [[pdf.key, 1], [pdf.key, 2], [pdf.key, 3]]);
+});
+
+test('T78 an unresolved child key cannot authorize removal or a split refresh', async t => {
+  const { z, pdf, parent, notes, run, read, store } = fixture(t);
+  z.prefs.set('zotseek.indexingMode', 'full');
+  pdf.online = true;
+  await run();
+  const verified = await read();
+  const key = notes[0].key;
+  assert.ok(verified.chunks.some(c => c.noteKey === key));
+  notes[0].key = '';
+  parent.title = 'Revised title';
+  await run();
+  await store.reconnect();
+  assert.deepEqual(await read(), { ...verified, covered: false, needsRetry: true });
+  notes[0].key = key;
+  await run();
+  const fixed = await read();
+  assert.equal(fixed.title, parent.title);
+  assert.equal(fixed.covered, true);
+  assert.equal(fixed.chunks.filter(c => c.noteKey === key).length, 1);
+});
+
 test('a repeated partial pass reports zero new passages and no new successful item', async t => {
   const { z, run, state } = fixture(t);
   z.prefs.set('zotseek.indexingMode', 'full');

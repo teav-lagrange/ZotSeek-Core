@@ -15,6 +15,7 @@ import './helpers/zotero-stub';
 import { installZoteroStub } from './helpers/zotero-stub';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import type { RequestStatus } from '../src/core/storage-types';
 import { ItemTreeIndexColumn } from '../src/ui/item-tree-column';
 import matrix from '../docs/indexing/matrix.json';
@@ -114,42 +115,81 @@ async function columnFixture() {
   return { z, column, item, row, cell, read, prefs: z.prefs, observers };
 }
 
-test('the installed provider and renderer map the alpha-10 matrix facts to the expected cells', async t => {
+test('alpha-10 renders both ends of 109 direct and 15 adapted matrix cases', async t => {
   const { z, item, column, row, prefs, read } = await columnFixture();
   t.after(() => column.unregister());
-  const profiles: Record<string, typeof matrix.profiles.new> = matrix.profiles;
-  const effects: Record<string, { set: Partial<typeof matrix.profiles.new> }> = matrix.effects;
-  Object.assign(item, { getAttachments: () => [2], getNotes: () => [3] });
+  type Facts = typeof matrix.profiles.new;
+  const profiles: Record<string, Facts> = matrix.profiles;
+  const effects: Record<string, { set: Partial<Facts> }> = matrix.effects;
   z.Items.get = (id: number) => id === 1 ? item : {
-    id, key: 'CHILD00' + id, parentID: 1, isPDFAttachment: () => false,
+    id, key: 'CHILD00' + id, parentID: 1, isPDFAttachment: () => id === 4,
     isSnapshotAttachment: () => id === 2, isNote: () => id === 3,
   };
-  let tested = 0;
-  // Replay display decisions, independently of the source and writer tests.
-  for (const c of matrix.cases) {
-    if (c.status !== 'agreed' || ['T34', 'T39', 'T40'].includes(c.id)) continue;
-    const before = profiles[c.target_profile];
-    const blocked = before.X && matrix.blocked_effects_when_excluded.includes(c.effect);
-    const f = blocked ? before : { ...before, ...effects[c.effect].set };
-    // Full text exercises the HTML cases without exposing Intermediate.
-    prefs.set('zotseek.indexingMode', c.effective_request.includes(':R') ? 'abstract' : 'full');
-    prefs.set('zotseek.indexNotes', c.effective_request.endsWith('+'));
+  // Supply facts independently for each request. The source and transaction
+  // tests exercise how these facts arise. A matching cell cannot prove T101.
+  async function check(id: string, request: string, f: Facts, state: string, previous = false) {
+    assert.match(request, /^[AB]:[RT][+-]$/, id);
+    prefs.set('zotseek.embeddingModel', request.startsWith('A:') ? 'nomic-embed-text-v1.5' : 'bge-m3');
+    prefs.set('zotseek.indexingMode', request.includes(':R') ? 'abstract' : 'full');
+    prefs.set('zotseek.indexNotes', request.endsWith('+'));
     item.tag = f.X ? 'zotseek-exclude' : '';
     item.isRegularItem = () => !['child', 'removed', 'access_lost'].includes(f.context);
     z.Items.getIDFromLibraryAndKey = () => ['loading', 'unresolved'].includes(f.context) ? false : item.id;
     Object.assign(row, {
       needsUpdate: !!f.U, needsRetry: !!f.R, searchable: !!f.P, wasTruncated: !!f.L,
-      indexedAt: f.H ? '2027-01-02' : null, covered: !!(f.K && f.H && (f.P || f.V) && !f.U && !f.R),
+      indexedAt: f.H && !previous ? '2027-01-02' : null,
+      covered: !!(!previous && f.K && f.H && (f.P || f.V) && !f.U && !f.R),
     });
-    row.column!.previous = f.E ? { mode: 'abstract', includeChildNotes: false, wasTruncated: false, current: true }
+    row.column!.previous = f.E || previous
+      ? { mode: id === 'T100' ? 'full' : 'abstract', includeChildNotes: false, wasTruncated: false, current: true }
       : undefined;
     column.invalidate([item.id]);
     const result = await read();
-    const expected = c.expected === 'WAIT' ? 'loading' : c.expected === 'OUT' ? undefined : c.expected;
-    assert.equal(result.dataset.state, expected, c.id);
-    tested++;
+    const expected = state === 'WAIT' ? 'loading' : state === 'OUT' ? undefined : state;
+    assert.equal(result.dataset.state, expected, id + ' ' + request);
+    assert.equal(result.title?.includes('zotseek-column-previous') ?? false, previous, id);
   }
-  assert.equal(tested, 124);
+  const [header, ...plan] = readFileSync('docs/indexing/alpha-10-cases.csv', 'utf8').trimEnd().split(/\r?\n/);
+  assert.equal(header, 'id,scope,start,selected,native_check');
+  assert.equal(plan.length, matrix.cases.length);
+  const totals = { direct: 0, adapted: 0, deferred: 0, rejected: 0 };
+  const pendingSelection: Record<string, string> = { T99: 'A:T-', T100: 'A:T+' };
+  for (const [i, c] of matrix.cases.entries()) {
+    const [id, scope, start, selected, evidence, ...extra] = plan[i].split(',');
+    assert.equal(id, c.id);
+    assert.equal(extra.length, 0, id);
+    assert.match(evidence, /^(storage|column|requests|sources|counts|access)?$/, id);
+    const deferred = ['T34', 'T39', 'T40'].includes(id);
+    const adapted = c.effective_request.includes(':I') || id === 'T99';
+    const kind = c.status === 'rejected' ? 'rejected'
+      : deferred ? 'deferred' : adapted ? 'adapted' : 'direct';
+    assert.equal(scope, kind, id);
+    totals[kind]++;
+    if (deferred) {
+      assert.deepEqual([start, selected, evidence], ['', '', ''], id);
+      continue;
+    }
+    if (kind === 'rejected') {
+      assert.equal(id, 'T102');
+      continue;
+    }
+
+    // T84 needs a mode that excludes PDFs. T99 and T100 select a new
+    // preference while the earlier request remains the only verified one.
+    const project = (r: string) => r.replace(':I', id === 'T84' ? ':R' : ':T');
+    assert.equal(start, project(c.initial_request), id);
+    assert.equal(selected, pendingSelection[id] ?? project(c.effective_request), id);
+    Object.assign(item, {
+      getAttachments: () => ['T98', 'T99'].includes(id) ? [] : id === 'T84' ? [4] : [2],
+      getNotes: () => id === 'T100' ? [] : [3],
+    });
+    await check(id, start, profiles[c.initial_profile], c.initial_state);
+    const before = profiles[c.target_profile];
+    const blocked = before.X && matrix.blocked_effects_when_excluded.includes(c.effect);
+    const after = blocked ? before : { ...before, ...effects[c.effect].set };
+    await check(id, selected, after, c.expected, id in pendingSelection);
+  }
+  assert.deepEqual(totals, { direct: 109, adapted: 15, deferred: 3, rejected: 1 });
 });
 
 test('T105–T107 a temporarily unresolved item resumes without waiting for cache expiry', async t => {
