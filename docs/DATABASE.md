@@ -11,7 +11,9 @@ below belong to that file. For an existing index, see
 [Column dictionary (CSV)](v33-columns.csv) · [ER diagram](#relationships) ·
 [Merise model](#logical-data-model)
 
-[SQLite schema v34](database/v34.md) has an isolated initializer for a fresh test index. Core continues to use v33.
+[SQLite v34](database/v34.md) has an isolated store for a fresh test index.
+The [transaction checks](database/v34.md#transaction-checks-in-zotero-11) exercise
+it separately. The running plugin uses v33 until [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229).
 
 | Table | What one row represents |
 | --- | --- |
