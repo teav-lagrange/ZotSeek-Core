@@ -16,7 +16,8 @@ export interface IVectorStore {
   shutdown(): Promise<void>;
   getDatabasePath(): string;
 
-  listIndexedIdentities(modelId: string, includePartial?: boolean, scope?: ReadScope): Promise<StableIdentity[]>;
+  listIndexedIdentities(modelId: string, includePartial?: boolean, scope?: ReadScope,
+    selection?: readonly StableIdentity[]): Promise<StableIdentity[]>;
   countIndexedItems(modelId: string, includePartial?: boolean, scope?: ReadScope): Promise<number>;
   countIndexedItemsWithDocumentText(modelId: string): Promise<number>;
   getItemChunksByIdentity(libraryKey: string, itemKey: string): Promise<PaperEmbedding[]>;

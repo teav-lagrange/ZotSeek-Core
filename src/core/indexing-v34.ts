@@ -2,7 +2,8 @@
 import { identityFromItem, type StableIdentity } from './identity-resolver';
 import { identity, type Attempt, type Passage, type Source } from './index-rows-v34';
 import type { IndexStoreV34, Snapshot } from './index-store-v34';
-import { embedChunks, type BatchPipeline, type EmbedChunksResult } from './indexing-batch';
+import type { WriteResult } from './index-write-v34';
+import { embedChunks, validVector, type BatchPipeline, type EmbedChunksResult } from './indexing-batch';
 import { getScopeV34 } from './storage-factory';
 import { hasExcludeTag } from './index-settings';
 import { readSources, type SourceRead } from './sources-v34';
@@ -20,10 +21,6 @@ type Committed = {
   recordedItemIds: number[];
   partialItemIds: number[];
   chunkCount: number;
-  retries: number;
-  changed: number;
-  differentCount: number;
-  repaired: number;
 };
 
 export function freezeRequest(modelId: string) {
@@ -46,6 +43,8 @@ export interface IndexingOptions {
   onEmbedding?(batch: Batch, total: number): void;
   onProgress?(batch: Batch, processed: number, total: number): void;
   onSaving?(batch: Batch, embedded: EmbedChunksResult): void;
+  /** Report only after the checkpoint has committed. */
+  onVerified?(previous: Snapshot, read: SourceRead, failed: SourceRead['chunks'], result: WriteResult): void;
   onCommit?(batch: Batch, commit: Committed): void;
   checkpoint?(): Promise<void>;
 }
@@ -90,15 +89,16 @@ async function embedBatch(
     for (const [index, chunk] of read.chunks.entries()) {
       const id = chunkId(item.id, index);
       const vector = vectors.get(chunk.chunkText);
-      if (vector) reused.set(id, { embedding: vector.slice(), modelId: options.request.modelId });
-      else inputs.push({ id, text: chunk.chunkText, title: read.title });
+      if (vector && validVector(vector, options.request.dimensions)) {
+        reused.set(id, { embedding: vector.slice(), modelId: options.request.modelId });
+      } else inputs.push({ id, text: chunk.chunkText, title: read.title });
     }
   }
   options.onEmbedding?.(batch, inputs.length);
   const embedded = await embedChunks(inputs, async processed => {
     await checkpoint();
     options.onProgress?.(batch, processed, inputs.length);
-  }, pipeline);
+  }, pipeline, options.request.dimensions);
   for (const [id, vector] of reused) embedded.embeddings.set(id, vector);
   embedded.reused = reused.size;
   return embedded;
@@ -163,12 +163,12 @@ export async function processV34(
         stats.deferred++;
         continue;
       }
-      const read = await readSources(item, pass, previous, request.limits);
+      const read = await readSources(item, pass, previous, request.limits, kind === 'repair' ? checkpoint : undefined);
       options.onExtract?.(batch, { current: index + 1, total: group.length, currentTitle: read.title,
         status: read.success ? 'done' : 'error', skipped: stats.skipped });
       const decision = decideItem(previous, read, kind === 'repair');
       if (decision === 'unchanged' && !pass.confirmReduction) { stats.unchanged++; continue; }
-      if (!read.success) {
+      if (!read.success && kind !== 'repair') {
         const failures = read.issues.map(i => [i.sourceType, i.key, i.pages?.join(',')].filter(Boolean).join(' '));
         logger.warn(`Item ${item.id} needs retry after reading ${failures.join(', ')}`);
         if (previous.indexedAt && read.issues.some(i => i.sourceType === 'pdf')) stats.retainedPdfs++;
@@ -184,22 +184,18 @@ export async function processV34(
     options.onSaving?.(batch, embedded);
     await checkpoint();
     const outcomes = await store.commit(pass, attempts);
-    const commit: Committed = { recordedItemIds: [], partialItemIds: [], chunkCount: 0, retries: 0,
-      changed: 0, differentCount: 0, repaired: 0 };
-    outcomes.forEach(({ outcome, inserted }, index) => {
+    const commit: Committed = { recordedItemIds: [], partialItemIds: [], chunkCount: 0 };
+    outcomes.forEach((result, index) => {
+      const { outcome, inserted } = result;
       const { item, previous, read } = work[index];
+      options.onVerified?.(previous, read,
+        read.chunks.filter((_, n) => embedded.failedChunkIds.has(chunkId(item.id, n))), result);
       if (outcome === 'deferred') { stats.deferred++; return; }
       if (outcome === 'unchanged') { stats.unchanged++; return; }
       if (outcome === 'retry') {
-        commit.retries++;
         if (inserted) commit.partialItemIds.push(item.id);
       } else {
         commit.recordedItemIds.push(item.id);
-        const changed = previous.contentHash !== read.contentHash;
-        const count = previous.chunks.length !== read.chunks.length;
-        if (changed) commit.changed++;
-        if (count) commit.differentCount++;
-        if (changed || count || previous.needsRetry || previous.needsUpdate) commit.repaired++;
         if (read.wasTruncated) stats.truncated.push(read.title);
       }
       commit.chunkCount += inserted;

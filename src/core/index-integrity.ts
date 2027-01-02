@@ -210,11 +210,11 @@ export interface RepairSummary {
   untouched: number;
   /** Deleted or trashed since the run was planned. */
   skippedMissing: number;
-  /** Extraction returned nothing. */
+  /** At least one requested source could not be verified. */
   skippedUnreadable: number;
-  /** PDF unreachable: document chunks kept rather than replaced by a summary. */
+  /** A failed refresh kept the last verified result. */
   keptUnreachable: number;
-  /** A chunk failed to embed: old chunks kept, retried on the next run. */
+  /** Items with an unresolved read or embedding failure. */
   retryLater: number;
   reasons: Record<RepairReason, number>;
   chunksEmbedded: number;

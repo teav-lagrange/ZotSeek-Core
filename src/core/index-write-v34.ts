@@ -10,7 +10,7 @@ export interface Request extends Scope {
 }
 
 export type Outcome = 'success' | 'retry' | 'unchanged' | 'deferred';
-export interface WriteResult { outcome: Outcome; inserted: number }
+export interface WriteResult { outcome: Outcome; inserted: number; pending?: boolean }
 
 export function checkCancelled(request: Request) {
   if (request.signal?.aborted) throw new Error('Indexing cancelled');
@@ -188,7 +188,8 @@ async function record(db: IndexConnection, request: Request, item: number, model
 
 /** Run under BEGIN IMMEDIATE. Resolve every numeric identity inside this transaction. */
 export async function writeBatch(db: IndexConnection, request: Request, batch: Attempt[],
-  changedDuringPass: (id: StableIdentity) => boolean): Promise<WriteResult[]> {
+  changedDuringPass: (id: StableIdentity) => boolean, verifiedEmpty: (id: StableIdentity) => boolean,
+): Promise<WriteResult[]> {
   const model = (await modelKey(db, request, true))!;
   const rows = await headers(db, request, model, batch);
   const work = batch.map(attempt => {
@@ -218,7 +219,18 @@ export async function writeBatch(db: IndexConnection, request: Request, batch: A
     const { pk, sameCard } = await itemKey(db, request, model, attempt, old);
     const previous = (stored.get(pk) ?? []).filter(p => !drop.includes(p.sourceType));
     const inserted = await writePassages(db, request, attempt, pk, model, old, previous, sameCard);
-    await record(db, request, pk, model, attempt, changedDuringPass(attempt));
+    const pending = changedDuringPass(attempt);
+    // Repair compares stored text, links and vectors under lock before skipping
+    // a marker update. Re-establish empty-read evidence after a restart.
+    if (request.kind === 'repair' && attempt.success && old?.indexedAt && !pending &&
+        !drop.length && !inserted && previous.length === attempt.chunks.length &&
+        (previous.length || verifiedEmpty(attempt)) && !old.needsRetry && !old.needsUpdate &&
+        old.title === attempt.title && old.abstract === attempt.abstract &&
+        old.contentHash === attempt.contentHash && old.wasTruncated === !!attempt.wasTruncated) {
+      results.push({ outcome: 'unchanged', inserted: 0 });
+      continue;
+    }
+    await record(db, request, pk, model, attempt, pending);
     results.push({ outcome: attempt.success ? 'success' : 'retry', inserted });
   }
   return results;

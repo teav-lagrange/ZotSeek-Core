@@ -2,9 +2,9 @@
 import { prepareSearchLibrary } from '../utils/library-items';
 import { EmbeddingCache, type CachedEmbedding } from './embedding-cache';
 import { identityFromItem, libraryKeyFromLocalID, localLibraryIDFromKey, type StableIdentity } from './identity-resolver';
-import { candidates, countDocumentParents, modelStats, snippets, summaries, visible } from './index-reader-v34';
+import { candidates, countDocumentParents, modelStats, repairCandidates, snippets, summaries, visible } from './index-reader-v34';
 import { checkGeneration, indexGeneration, withIndexWrite } from './index-revision';
-import { validateScope, type Scope } from './index-rows-v34';
+import { identity as identityKey, validateScope, type Scope } from './index-rows-v34';
 import { getIndexPathV34, type IndexConnection } from './index-schema-v34';
 import { getIndexingMode } from './index-settings';
 import { IndexStoreV34 } from './index-store-v34';
@@ -156,8 +156,10 @@ export class VectorStoreV34 extends IndexStoreV34 {
   }
 
   async isIndexedByIdentity(libraryKey: string, itemKey: string) {
-    const [row] = await this.status(getScopeV34(), undefined, [{ libraryKey, itemKey }]);
-    return !!row?.chunks;
+    // A single-item action requires a usable vector. Keep bulk statistics
+    // independent of decoding every embedding in the library.
+    const [row] = await this.read(getScopeV34(), [{ libraryKey, itemKey }]);
+    return !!row?.chunks.length;
   }
 
   async isIndexed(itemId: number) {
@@ -165,9 +167,14 @@ export class VectorStoreV34 extends IndexStoreV34 {
     return !!id && this.isIndexedByIdentity(id.libraryKey, id.itemKey);
   }
 
-  async listIndexedIdentities(modelId: string, includePartial = false, read?: ReadScope) {
-    const rows = await this.status(getScopeV34(modelId), read);
-    return rows.filter(r => includePartial ? r.attempted || r.chunks : r.covered).map(identity);
+  async listIndexedIdentities(modelId: string, includePartial = false, read?: ReadScope,
+    selection?: readonly StableIdentity[]) {
+    if (selection?.length === 0) return [];
+    const scope = getScopeV34(modelId);
+    const ids = selection && [...new Map(selection.map(id => [identityKey(id), identity(id)])).values()];
+    if (includePartial) return this.access(db => repairCandidates(db, scope, read, ids));
+    const rows = await this.status(scope, read, ids);
+    return rows.filter(r => r.covered).map(identity);
   }
 
   async countIndexedItems(modelId: string, includePartial = false, read?: ReadScope) {

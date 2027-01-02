@@ -117,10 +117,15 @@ The server receives the text to embed, including queries and passages. Saved key
 | Goal | Action |
 | --- | --- |
 | Add papers or refresh edited titles, abstracts and enabled notes | Choose **Update Entire Library** in the ZotSeek submenu or **Update Index** in Settings. The pass checks the selected sources and skips unchanged, complete items after reading them. |
-| Check a replaced PDF, restore page links or retry incomplete coverage | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. Confirm the current model, mode and note setting. Repair rechecks the full request, including missing passages, across the accessible index for this model. |
+| Check a replaced PDF, a missing passage or a broken page link | Select the affected papers. Right-click and choose **ZotSeek → Verify and Repair Selected Items**. |
+| Check all accessible papers already attempted with this model | Right-click a paper and choose **ZotSeek → Verify and Repair Index**. |
 | Clear every model and start over in the selected libraries | Review the scope and the warning below before using **Rebuild Index** in Settings. |
 
-If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, choose full-text indexing and run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. If the first pass saved no passages at all, use **Update Index**. Repair checks only items already in the index. A blank page read successfully does not prompt a retry.
+For either repair command, choose **Abstract only** or **Full paper**. To include child notes, first enable note indexing in Settings, then leave **Include child notes** checked in the dialog. The choice applies to this repair. Search still follows your preferences. For example, you can restore PDF links with **Full paper** while keeping **Abstract only** as your usual search scope. ZotSeek asks again before removing passages outside the chosen scope.
+
+The results window identifies the request, the papers checked and the number repaired. Expand the window or scroll through the details to find a source key, affected pages when known and the next action. A limit means that only part of the text was requested. Raise **Max chunks per paper** and repair again if needed. If a vector could not be calculated, check the selected model or server before retrying. Close the window when finished. ZotSeek keeps no per-source failure history.
+
+If only part of a PDF can be read on the first pass, you can still search the summary and the readable pages. If the PDF and its cache are unavailable, the summary alone can be searched. Once the PDF is readable, choose full-text indexing and run **Update Index** or **Verify and Repair Index** to complete the item. No title edit is needed. Repair includes failed attempts with no passages. Use **Index Selected Items** or **Update Index** for papers never attempted with this model. A blank page read successfully does not prompt a retry.
 
 If a refresh fails, ZotSeek keeps the earlier title, passages and page links together. It remembers the last success and marks the paper for retry. A readable supplement cannot replace a missing main PDF. A confirmed deletion still removes the deleted source’s passages. Zotero may temporarily be unable to resolve a child or library. Restore access and run **Update Index** or **Verify and Repair Index** to check the whole paper again.
 
@@ -140,7 +145,9 @@ If you quit Zotero or disable Core during a library or collection job, the initi
 | 24 or fewer | Start the update again yourself. ZotSeek skips unchanged, complete items. |
 | 25 or more | ZotSeek can save the scope of the job. At startup it asks you to confirm the settings before rechecking the current items from the beginning. |
 
-Resuming a rebuild never clears the index again. Adding note text and repairing the index use the same threshold. A resumed repair rechecks the indexed items for the same model. **Index Selected Items** and [JavaScript requests](API.md#retry-an-interrupted-call) have no startup offer.
+Adding note text uses the same threshold. Resuming a rebuild never clears the index again. **Index Selected Items** and [JavaScript requests](API.md#retry-an-interrupted-call) have no startup offer.
+
+**Repair can resume even for one paper.** At startup confirm the original model, mode, note setting and scope. ZotSeek rechecks the selected papers or the accessible index from the beginning with the current passage limits. It skips rewriting verified, unchanged results. If necessary, switch back to the original model, restore library access or re-enable notes before restarting. Beginning a different repair can replace a pending request only after confirmation.
 
 ## Back up or upgrade an index
 

@@ -116,10 +116,10 @@ A batch of up to ten parents shares one transaction. Only a committed batch
 advances progress. The writer also rechecks access inside the transaction.
 
 The [resume handler](../src/core/indexing-resume.ts) can save a v34 scope for
-a library, collection, notes backfill or repair job starting with at least
-25 items. It asks for confirmation of the settings before rechecking the
-current items from the beginning. A resumed rebuild never clears the index
-again. Repair keeps its original model. [API callers](API.md#retry-an-interrupted-call)
+a library, collection or notes backfill job starting with at least 25 items.
+It asks for confirmation before rechecking the current items from the beginning.
+A resumed rebuild never clears the index again. [Repair](#index-repair-verify-and-repair-index)
+has a separate marker even for one item. [API callers](API.md#retry-an-interrupted-call)
 retry their own requests.
 
 When Zotero grants a quit, Core stops the writer before progress windows
@@ -600,11 +600,18 @@ a failed refresh and a restart.
 
 ### Index Repair (Verify and Repair Index)
 
-[Repair](../src/core/index-repair.ts) uses the same pipeline and rechecks
-all sources even with an unchanged fingerprint. This detects a single lost
-passage in an otherwise searchable paper. Each success updates the date and
-fingerprint together. Read the [command and retry rules](indexing/operations.md)
-and [alpha-9 comparison](indexing/baseline.md) for the old behavior.
+[Repair](../src/core/index-repair.ts) lists accessible items with a configuration or
+passages for the active model. The selection command restricts this list to stable
+library and item keys. Both commands recheck the full confirmed request even
+when the fingerprint matches. The writer compares stored text, locations and
+vectors inside the transaction. An unchanged valid result keeps its original
+date. An invalid vector is excluded from reuse and search until replaced.
+
+The [report](../src/core/repair-diagnostics.ts) uses evidence from committed
+checkpoints. Only the request and optional selection go into
+`zotseek.v34.repair.pendingScope`. The [resume handler](../src/core/indexing-resume.ts)
+rechecks permissions and asks for confirmation. See the [repair replay](indexing/repair.md)
+for recovery, limits and tested cases.
 
 ---
 

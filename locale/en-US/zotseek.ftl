@@ -297,33 +297,56 @@ zotseek-notesBackfill-confirmMsg = ZotSeek will recheck the selected sources for
 
 zotseek-repair-title = ZotSeek - Verify and Repair Index
 zotseek-repair-incompleteScope = Only accessible items can be checked. Run repair again when the other items are available.
-zotseek-repair-confirmMsg = ZotSeek will recheck all selected sources for { $count } indexed items. It will reuse embeddings of identical passages and ask before removing excluded sources.
+zotseek-repair-confirmMsg = ZotSeek will recheck the selected sources. Indexed items in scope · { $count }. It will reuse embeddings of identical passages and ask before removing excluded sources.
 
     This takes about { $hours ->
         [0] { $minutes } min
        *[other] { $hours } h
     }, longer on a slower computer. It runs in the background: you can keep working, pause or cancel it, or quit Zotero and continue at the next start. Continue?
+zotseek-repair-selected = Selected indexed items only
+zotseek-repair-entire = All accessible items in this index
+zotseek-repair-noneSelected = This selection has no indexed items for the active model. Use Index Selected Items first.
+zotseek-repair-model = Choose the mode for this repair with model { $model }. Your preferences will stay the same.
+zotseek-repair-full = { zotseek-pref-fullPaper }
+zotseek-repair-summary = { zotseek-pref-abstractOnly }
+zotseek-repair-notes = Include child notes
+zotseek-repair-notesOff = Child notes are disabled. Enable them in settings to repair their passages.
+zotseek-repair-incomplete = Verification incomplete
+zotseek-repair-excluded = Excluded by tag ({ $count }). Remove the exclusion tag to check these items.
+zotseek-repair-pages = p. { $pages }
+zotseek-repair-summaryRetry = Items to retry after resolving the issues below · { $retry }
+zotseek-repair-detail-missing = Source unavailable. Restore the file and retry.
+zotseek-repair-detail-unreadable = Read failed. Check the source in Zotero and retry.
+zotseek-repair-detail-unverified = Text could not be verified. Restore the original or refresh its text cache and retry.
+zotseek-repair-detail-unknown = Source or page count uncertain. Check the original and retry after Zotero finishes loading.
+zotseek-repair-detail-history = No reliable record of previous coverage for this request.
+zotseek-repair-detail-missingPassage = Missing passage restored.
+zotseek-repair-detail-damagedPassage = Inconsistent text or link corrected.
+zotseek-repair-detail-changed = Indexed content updated.
+zotseek-repair-detail-invalidVector = Invalid stored vector. Retry after restoring the source.
+zotseek-repair-detail-embedding = Embedding failed. Check the model and retry.
+zotseek-repair-detail-limited = Passage limit reached. Raise the limit and repair again to include more text.
+zotseek-repair-detail-removed = Source key no longer attached. Removed the corresponding passages.
+zotseek-repair-detail-concurrent = Changed during verification. Run Update again.
+zotseek-repair-detail-reduction = Removal needs confirmation. Review the scope and retry.
+zotseek-repair-detail-retained = Refresh deferred. Previously verified passages kept where available.
+zotseek-repair-detail-partial = Incomplete first pass. Kept the verified passages.
+zotseek-indexing-source-summary = Bibliographic record
+zotseek-indexing-source-attachment = Attachment
+zotseek-repair-replaceIntent = Another repair is waiting to resume. Replace that request with this one? The previous repair will no longer be offered at startup.
+zotseek-repair-detail-rebuiltVector = Replaced invalid stored vector.
 zotseek-repair-none = Nothing is indexed with the current embedding model yet, so there is nothing to verify.
 zotseek-repair-starting = Preparing the check...
 zotseek-repair-checking = Checking item { $current } of { $total }
-zotseek-repair-complete = Index verified
+zotseek-repair-complete = Requested scope verified
 zotseek-repair-summaryChecked = { $checked } { $checked ->
     [one] item
    *[other] items
 } checked, { $repaired } repaired
-zotseek-repair-summaryReasons = Changed text: { $changed } · missing passages: { $missing } · note links: { $notes }
 zotseek-repair-summaryChunks = { $embedded } { $embedded ->
     [one] passage
    *[other] passages
 } embedded, { $reused } reused
-zotseek-repair-summarySkipped = { $count } { $count ->
-    [one] item
-   *[other] items
-} skipped (deleted, unreadable, or file not on this computer)
-zotseek-repair-summaryRetry = { $retry ->
-    [one] 1 item had a passage that failed to embed; it will be retried on the next run
-   *[other] { $retry } items had a passage that failed to embed; they will be retried on the next run
-}
 zotseek-repair-cancelled = Index check cancelled
 zotseek-repair-modelChanged = The embedding model changed, so the check stopped. Run it again from the menu.
 zotseek-repair-failed = Index check failed: { $error }
@@ -338,7 +361,7 @@ zotseek-repair-offer-message = ZotSeek can recheck your current index for missin
     You can also run it later from the ZotSeek menu: Verify and Repair Index.
 zotseek-repair-offer-checkNow = Check Now
 zotseek-repair-offer-later = Later
-zotseek-repair-resumeMessage = A Verify and Repair Index run was interrupted. Check the { $count } indexed items again now?
+zotseek-repair-resumeMessage = A repair was interrupted. Check the same scope again now? Indexed items in scope · { $count }.
 
     Items already repaired are not rewritten.
 zotseek-indexing-noItemsSelected = No items selected

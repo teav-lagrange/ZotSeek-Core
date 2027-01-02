@@ -15,7 +15,8 @@ import { embeddingPipeline } from './core/embedding-pipeline';
 import { searchService } from './core/search-service';
 import { indexingEngine, PENDING_INDEX_SCOPE } from './core/indexing-engine';
 import { hasExcludeTag } from './core/index-settings';
-import { runIndexRepair } from './core/index-repair';
+import { repairSelection, runIndexRepair } from './core/index-repair';
+import { chooseRepair, showRepairReport } from './ui/repair-dialog';
 import { ZoteroAPI } from './utils/zotero-api';
 import { freezeRequest, describeRequest, ReductionDeclined, type FrozenRequest } from './core/indexing-v34';
 import { getZotero } from './utils/zotero-helper';
@@ -32,7 +33,7 @@ import { PerWindowUI } from './ui/per-window-ui';
 import { itemTreeIndexColumn } from './ui/item-tree-column';
 import { preferencesManager } from './ui/preferences';
 import { resolveItemAccess } from './core/item-access';
-import { identityFromItem } from './core/identity-resolver';
+import { identityFromItem, type StableIdentity } from './core/identity-resolver';
 import { getActiveModelId } from './core/model-registry';
 import {
   parseVersionMap, recordRepairOutcome, estimateRepairMinutes,
@@ -40,7 +41,7 @@ import {
 } from './core/index-integrity';
 import { PluginLifecycle, type PluginInfo } from './plugin-lifecycle';
 import { getIndexStatistics, formatDuration, type IndexStatistics } from './core/index-statistics';
-import { checkAndOfferResume, type BulkScope } from './core/indexing-resume';
+import { checkAndOfferResume, PENDING_REPAIR_SCOPE, type BulkScope } from './core/indexing-resume';
 import { runBulkIndex, runLibraryIndex } from './ui/bulk-index-controller';
 import { runAutoIndex } from './ui/auto-index-controller';
 import type { IndexingContext } from './ui/indexing-context';
@@ -214,7 +215,7 @@ class ZotSeekPlugin {
         indexCollection: collections => this.onIndexCollection(collections),
         updateLibrary: () => this.onIndexLibrary(),
         backfillNotes: () => this.onBackfillNotes(),
-        repairIndex: () => this.onRepairIndex(),
+        repairIndex: items => this.onRepairIndex(items),
         remove: items => this.onRemoveFromIndex(items),
       }),
       store: () => this.vectorStore ?? getVectorStore(),
@@ -249,7 +250,7 @@ class ZotSeekPlugin {
       api: this.zoteroAPI,
       backfill: makeNoteBackfillDeps,
       confirm: (title, message) => Services.prompt.confirm(getZotero().getMainWindow(), title, message),
-      repair: (modelId, request) => this.runRepairWithProgress(modelId, undefined, request),
+      repair: (modelId, request, selection) => this.runRepairWithProgress(modelId, undefined, request, selection),
       index: (items, scope, request) => this.indexItems(items, scope, false, request),
       logger: this.logger,
     });
@@ -715,39 +716,36 @@ class ZotSeekPlugin {
    * Verify and Repair Index (menu): confirm, then check every item indexed
    * with the active model and rewrite the ones that no longer match.
    */
-  public async onRepairIndex(): Promise<void> {
+  public async onRepairIndex(items?: any[]): Promise<void> {
     if (this.indexing) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
-    return indexingEngine.run(() => this.confirmAndRepair());
+    return indexingEngine.run(() => this.confirmAndRepair(items));
   }
 
-  private async confirmAndRepair(): Promise<void> {
+  private async confirmAndRepair(items?: any[]): Promise<void> {
     const Z = getZotero();
     if (!Z) return;
     await this.ensureStoreReady();
     if (!this.vectorStore) return;
 
     const modelId = getActiveModelId();
-    const request = freezeRequest(modelId);
+    const current = freezeRequest(modelId);
+    const selection = items && repairSelection(items);
     const scope = { complete: true };
-    const count = await this.vectorStore.countIndexedItems(modelId, true, scope);
-    if (count === 0) {
-      this.showAlert(getString(scope.complete ? 'repair-none' : 'pref-incompleteScope'));
+    const ids = await this.vectorStore.listIndexedIdentities(modelId, true, scope, selection);
+    const count = ids.length;
+    if (!count) {
+      this.showAlert(getString(!scope.complete ? 'pref-incompleteScope' : selection ? 'repair-noneSelected' : 'repair-none'));
       return;
     }
-    const estimate = await repairEstimateArgs(this.vectorStore, modelId, count);
+    const estimate = selection
+      ? repairDurationArgs(estimateRepairMinutes({ fullText: count, other: 0 }))
+      : await repairEstimateArgs(this.vectorStore, modelId, count);
     if (indexingEngine.stopped) return;
-    const confirmed = Services.prompt.confirm(
-      Z.getMainWindow(),
-      getString('repair-title'),
-      (scope.complete ? '' : getString('repair-incompleteScope') + '\n\n') +
-        describeRequest(request) + '\n\n' +
-        getString('repair-confirmMsg', { count, ...estimate })
-    );
-    if (!confirmed) return;
-    await this.repairItems(modelId, undefined, request);
+    const request = chooseRepair(current, !!selection, scope.complete, { count, ...estimate });
+    if (request) await this.repairItems(modelId, selection && ids, request, { ids, complete: scope.complete });
   }
 
   /**
@@ -761,7 +759,7 @@ class ZotSeekPlugin {
     const Z = getZotero();
     if (!Z) return;
     try {
-      if (Z.Prefs.get(PENDING_INDEX_SCOPE, true)) {
+      if (Z.Prefs.get(PENDING_INDEX_SCOPE, true) || Z.Prefs.get(PENDING_REPAIR_SCOPE, true)) {
         this.lastRepairOffer = 'skipped: a run is pending';
         return;
       }
@@ -788,15 +786,17 @@ class ZotSeekPlugin {
    * @param items Check only these items (diagnostics); a partial run never
    *   marks the model as done.
    */
-  public async runRepairWithProgress(modelId: string, items?: any[], request = freezeRequest(modelId)): Promise<void> {
+  public async runRepairWithProgress(modelId: string, items?: any[], request = freezeRequest(modelId),
+    selection = items && repairSelection(items)): Promise<void> {
     if (this.indexing) {
       this.showAlert(getString('indexing-alreadyInProgress'));
       return;
     }
-    return indexingEngine.run(() => this.repairItems(modelId, items, request));
+    return indexingEngine.run(() => this.repairItems(modelId, selection, request));
   }
 
-  private async repairItems(modelId: string, items?: any[], request = freezeRequest(modelId)): Promise<void> {
+  private async repairItems(modelId: string, selection: StableIdentity[] | undefined, request: FrozenRequest,
+    confirmed?: { ids: StableIdentity[]; complete: boolean }): Promise<void> {
     await this.ensureStoreReady();
     if (!this.vectorStore) return;
     const startedAt = Date.now();
@@ -806,41 +806,24 @@ class ZotSeekPlugin {
     });
     try {
       progress.updateProgress(getString('repair-starting'), null);
-      const { summary, completed, scopeComplete, cancelled } = await runIndexRepair({
-        store: this.vectorStore, logger: this.logger, modelId, progress, items, request,
+      const { summary, completed, scopeComplete, stopped } = await runIndexRepair({
+        store: this.vectorStore, logger: this.logger, modelId, progress, selection, request, confirmed,
+        confirmReplacement: () => Services.prompt.confirm(Zotero.getMainWindow(),
+          getString('repair-title'), getString('repair-replaceIntent')),
       }, invalidateItems);
       if (indexingEngine.stopped) return;
       recordRepairDone(modelId, completed && scopeComplete);
       if (!completed) {
-        if (cancelled || progress.isCancelled()) {
+        if (stopped === 'cancelled' || progress.isCancelled()) {
+          progress.close();
           showQuickNotification(getString('repair-cancelled'), 'default', 3000);
         } else {
-          progress.error(getString('repair-modelChanged'), true);
+          progress.error(getString(stopped === 'notes' ? 'repair-notesOff' : 'repair-modelChanged'));
         }
         return;
       }
 
-      const tick = 'success';
-      progress.setHeadline(getString('repair-complete'));
-      if (!items && !scopeComplete) progress.addLine(getString('repair-incompleteScope'), 'warning');
-      progress.addLine(getString('repair-summaryChecked', { checked: summary.checked, repaired: summary.repaired }), tick);
-      if (summary.repaired > 0) {
-        progress.addLine(getString('repair-summaryReasons', {
-          changed: summary.reasons['content-changed'],
-          missing: summary.reasons['chunk-count-differs'],
-          notes: summary.reasons['note-links-missing'],
-        }));
-        progress.addLine(getString('repair-summaryChunks', { embedded: summary.chunksEmbedded, reused: summary.chunksReused }));
-      }
-      const skipped = summary.skippedMissing + summary.skippedUnreadable + summary.keptUnreachable;
-      if (skipped > 0) {
-        progress.addLine(getString('repair-summarySkipped', { count: skipped }));
-      }
-      if (summary.retryLater > 0) {
-        progress.addLine(getString('repair-summaryRetry', { retry: summary.retryLater }), 'warning');
-      }
-      progress.addLine(getString('indexing-completeDuration', { duration: formatDuration(Date.now() - startedAt) }), tick);
-      progress.complete(getString('repair-complete'), true);
+      showRepairReport(progress, request, summary, formatDuration(Date.now() - startedAt));
     } catch (error: any) {
       if (indexingEngine.stopped) return;
       const message = error?.message || String(error);

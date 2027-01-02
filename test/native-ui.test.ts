@@ -16,7 +16,7 @@ test('native commands use their own menu context and unregister once', async () 
     async similar(items, win) { seen.push(items, win); },
     async indexSelected(items) { seen.push(items); },
     async indexCollection(collections) { seen.push(collections); },
-    async updateLibrary() {}, async backfillNotes() {}, async repairIndex() {}, async remove() {},
+    async updateLibrary() {}, async backfillNotes() {}, async repairIndex(items) { seen.push(items); }, async remove() {},
   });
   assert.equal(targets.size, 3);
   const win = {};
@@ -28,11 +28,13 @@ test('native commands use their own menu context and unregister once', async () 
   const [collections] = targets.get('main/library/collection')!;
   await similar.onCommand({}, ctx);
   await submenu.menus[1].onCommand({}, ctx);
+  await submenu.menus.find((m: any) => m.l10nID === 'zotseek-menu-repairSelected').onCommand({}, ctx);
+  await submenu.menus.find((m: any) => m.l10nID === 'zotseek-menu-repairIndex').onCommand({}, ctx);
   ctx.items.length = 0;
   collections.onShowing({}, ctx);
   await collections.menus[1].onCommand({}, ctx);
   collections.onShowing({}, { ...ctx, collectionTreeRows: [] });
-  assert.deepEqual(seen, [[7,9], win, [7,9], true, [1,2], false]);
+  assert.deepEqual(seen, [[7,9], win, [7,9], [7,9], undefined, true, [1,2], false]);
   stop();
   stop();
   assert.deepEqual(removed, [...targets.keys()]);

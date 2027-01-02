@@ -40,6 +40,7 @@ export interface Attempt extends StableIdentity {
 
 export type StoredPassage = Omit<Passage, 'embedding'> & { chunkIndex: number; embedding: string };
 export interface Header extends StableIdentity {
+  hasHistory: boolean;
   itemPk: number;
   title: string;
   abstract: string | null;
@@ -93,7 +94,8 @@ export async function headers(db: IndexConnection, scope: Scope, model: number |
     const batch = ids.slice(start, start + 400);
     const rows = await db.execute(`SELECT i.library_key, i.item_key, i.item_pk, i.title, i.abstract,
         im.indexed_at, im.content_hash, im.was_truncated, im.needs_update, im.needs_retry,
-        (SELECT group_concat(DISTINCT source_type) FROM chunks WHERE item_pk=i.item_pk AND model_pk=?)
+        (SELECT group_concat(DISTINCT source_type) FROM chunks WHERE item_pk=i.item_pk AND model_pk=?),
+        im.item_pk IS NOT NULL AS has_history
       FROM items i LEFT JOIN item_models im ON im.item_pk=i.item_pk AND im.model_pk=?
         AND im.indexing_mode=? AND im.include_child_notes=?
       WHERE (i.library_key, i.item_key) IN (VALUES ${batch.map(() => '(?,?)').join(',')})`,
@@ -105,7 +107,7 @@ export async function headers(db: IndexConnection, scope: Scope, model: number |
         ...id, itemPk: Number(col(2)), title: String(col(3)), abstract: col(4) as string | null,
         indexedAt: col(5) as string | null, contentHash: col(6) as string | null,
         wasTruncated: !!col(7), needsUpdate: !!col(8), needsRetry: !!col(9),
-        sources: col(10) ? String(col(10)).split(',') as Source[] : [],
+        sources: col(10) ? String(col(10)).split(',') as Source[] : [], hasHistory: !!col(11),
       });
     }
   }
@@ -148,10 +150,23 @@ export function encode(p: Passage, chunkIndex: number, scope: Scope): StoredPass
   return { ...p, chunkIndex, embedding: btoa(bytes) };
 }
 
-export function decode(p: StoredPassage, dimensions: number): Passage & { chunkIndex: number } {
-  const binary = atob(p.embedding);
-  if (binary.length !== dimensions * 4) throw new Error('Wrong stored embedding dimensions');
+/** v34 stores Base64 Float32 bytes. Reject other encodings before invoking
+ * the shared search decoder, which can also read historical JSON vectors. */
+export function validEncoding(encoded: string, dimensions: number) {
+  const size = dimensions * 4;
+  if (encoded.length !== 4 * Math.ceil(size / 3) || encoded.startsWith('[')) return false;
+  const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+  return padding === (3 - size % 3) % 3;
+}
+
+/** One bad vector must not prevent a full repair or hide healthy passages. */
+export function decode(p: StoredPassage, dimensions: number): (Passage & { chunkIndex: number }) | null {
+  if (!validEncoding(p.embedding, dimensions)) return null;
+  let binary: string;
+  try { binary = atob(p.embedding); }
+  catch { return null; }
+  if (binary.length !== dimensions * 4) return null;
   const vector = new Float32Array(Uint8Array.from(binary, ch => ch.charCodeAt(0)).buffer);
-  if (!vector.every(Number.isFinite)) throw new Error('Invalid stored embedding');
+  if (!vector.every(Number.isFinite)) return null;
   return { ...p, embedding: Array.from(vector) };
 }

@@ -1,11 +1,13 @@
 import { freezeRequest, ReductionDeclined, type FrozenRequest } from './indexing-v34';
 import { waitForLibraryItems } from '../utils/library-items';
 import { indexingEngine } from './indexing-engine';
-import { rememberScope } from './indexing-resume';
+import { rememberRepair } from './indexing-resume';
 import type { IVectorStore } from './storage-factory';
 import { getActiveModelId } from './model-registry';
-import { localItemIDFromIdentity, localLibraryIDFromKey } from './identity-resolver';
-import { canRunRepair, emptyRepairSummary, type RepairSummary } from './index-integrity';
+import { identityFromItem, localLibraryIDFromKey, type StableIdentity } from './identity-resolver';
+import { resolveItemAccess } from './item-access';
+import { canRunRepair } from './index-integrity';
+import { recordVerification, repairReport, type RepairReport } from './repair-diagnostics';
 import { getString } from '../utils/locale';
 import type { StableProgressWindow } from '../utils/stable-progress';
 
@@ -15,58 +17,63 @@ export interface RepairContext {
   store: IVectorStore;
   logger: { info(...a: any[]): void; warn(...a: any[]): void; debug(...a: any[]): void };
   modelId: string;
-  /** Candidates; null entries count as vanished. Omitted: every indexed item. */
+  /** A missing selection means the whole model. An empty selection never does. */
   items?: any[];
+  selection?: StableIdentity[];
+  /** Pin candidates before showing the dialog. Recheck live access after it closes. */
+  confirmed?: { ids: StableIdentity[]; complete: boolean };
+  confirmReplacement?: () => boolean;
   progress?: StableProgressWindow;
   request?: FrozenRequest;
 }
 
-/** Thrown from progress callbacks to stop a repair; never escapes runIndexRepair. */
-class RepairStopped extends Error {}
+export function repairSelection(items: any[]): StableIdentity[] {
+  return items.filter(item => item?.isRegularItem?.() && !item.deleted)
+    .map(identityFromItem).filter((id): id is StableIdentity => !!id);
+}
+
+class RepairStopped extends Error {
+  constructor(readonly reason: 'cancelled' | 'model' | 'notes') { super(reason); }
+}
 
 /** Repair checks every requested source, even on an exact fingerprint match. */
 export async function runIndexRepair(
   ctx: RepairContext, invalidate: (ids: number[]) => void, engine = indexingEngine,
-): Promise<{ summary: RepairSummary; completed: boolean; scopeComplete: boolean; cancelled?: boolean }> {
+): Promise<{ summary: RepairReport; completed: boolean; scopeComplete: boolean; stopped?: RepairStopped['reason'] }> {
   const { store, logger, modelId, progress } = ctx;
-  const summary = emptyRepairSummary();
-  const scope = { complete: !ctx.items };
-  if (!canRunRepair(modelId, getActiveModelId())) {
-    logger.warn(`Repair for ${modelId} not started: the active model is ${getActiveModelId()}`);
-    return { summary, completed: false, scopeComplete: false };
-  }
-
+  const summary = repairReport();
+  const stopped = (reason: RepairStopped['reason']) =>
+    ({ summary, completed: false, scopeComplete: false, stopped: reason });
+  if (!canRunRepair(modelId, getActiveModelId())) return stopped('model');
   const request = ctx.request ?? freezeRequest(modelId);
-  let items: any[];
-  if (ctx.items) {
-    items = ctx.items;
-    await waitForLibraryItems(items.map(item => item?.libraryID));
-  } else {
-    const identities = await store.listIndexedIdentities(modelId, true, scope);
-    await waitForLibraryItems(identities.map(id => localLibraryIDFromKey(id.libraryKey)));
-    items = identities.map((identity) => {
-      const id = localItemIDFromIdentity(identity);
-      return id != null ? Zotero.Items.get(id) || null : null;
-    });
-  }
-
-  engine.checkRunning();
-  const clearMarker = rememberScope(ctx.items ? undefined : { type: 'repair', modelId }, items.length, logger);
-
+  if (request.modelId !== modelId || request.mode === 'intermediate') throw new Error('Invalid repair request');
   const checkpoint = async () => {
     engine.checkRunning();
     if (progress) {
       await progress.waitIfPaused();
-      if (progress.isCancelled()) throw new RepairStopped('Cancelled by user');
+      if (progress.isCancelled()) throw new RepairStopped('cancelled');
     }
-    if (!canRunRepair(modelId, getActiveModelId())) {
-      throw new RepairStopped(`the active model changed to ${getActiveModelId()}`);
-    }
+    if (!canRunRepair(modelId, getActiveModelId())) throw new RepairStopped('model');
+    if (request.includeChildNotes && !Zotero.Prefs.get('zotseek.indexNotes', true)) throw new RepairStopped('notes');
   };
 
+  const selection = ctx.selection ?? (ctx.items && repairSelection(ctx.items));
+  const scope = { complete: true };
+  const ids = ctx.confirmed?.ids ?? await store.listIndexedIdentities(modelId, true, scope, selection);
+  summary.incompleteAccess = !(ctx.confirmed?.complete ?? scope.complete);
+  await waitForLibraryItems(ids.map(id => localLibraryIDFromKey(id.libraryKey)));
+  const items = ids.map(id => {
+    const access = resolveItemAccess(id);
+    return access.state === 'ready' ? Zotero.Items.get(access.itemId) : null;
+  });
+  engine.checkRunning();
+  const clearMarker = rememberRepair(request, selection, ctx.confirmReplacement);
+  if (!clearMarker) return stopped('cancelled');
   try {
-    const { targets, removed } = await engine.select(store, items, 'model', checkpoint);
+    await checkpoint();
+    const { targets, removed, excluded } = await engine.select(store, items, 'model', checkpoint);
     summary.skippedMissing = removed;
+    summary.excluded = excluded;
     const result = await engine.process(store, logger, targets, modelId, {
       kind: 'repair', request, checkpoint,
       onExtract(batch, row) {
@@ -80,35 +87,23 @@ export async function runIndexRepair(
         summary.chunksReused += embedded.reused;
         summary.chunksEmbedded += embedded.embeddings.size - embedded.reused;
       },
-      onCommit(_, commit) {
-        summary.retryLater += commit.retries;
-        summary.repaired += commit.repaired;
-        summary.untouched += commit.recordedItemIds.length - commit.repaired;
-        summary.reasons['content-changed'] += commit.changed;
-        summary.reasons['chunk-count-differs'] += commit.differentCount;
-      },
+      onVerified: (...args) => recordVerification(summary, ...args),
     }, invalidate);
     summary.skippedMissing += result.removed;
-    summary.keptUnreachable = result.retainedPdfs + result.retainedSnapshots;
-    if (result.removed || removed || result.deferred || summary.retryLater) scope.complete = false;
-  } catch (e: any) {
-    if (e instanceof RepairStopped || e instanceof ReductionDeclined) {
-      logger.info(`Repair stopped: ${e.message}`);
-      // An explicit stop is the user's choice (or a model switch): no resume prompt.
-      clearMarker();
-      return { summary, completed: false, scopeComplete: false, cancelled: e instanceof ReductionDeclined };
+  } catch (e: unknown) {
+    if (e instanceof ReductionDeclined || e instanceof RepairStopped) {
+      const reason = e instanceof RepairStopped ? e.reason : 'cancelled';
+      // A revoked permission suspends the original request. Explicit cancellation ends it.
+      if (reason === 'cancelled') clearMarker();
+      return stopped(reason);
     }
-    // Anything else leaves the marker, so the next start can offer to resume.
+    // Unexpected interruptions leave the intent for a confirmed restart.
     throw e;
   }
-
   clearMarker();
-  logger.info(
-    `Repair of ${modelId}: ${summary.checked} checked, ${summary.repaired} repaired ` +
-    `(${JSON.stringify(summary.reasons)}), ${summary.untouched} untouched, ` +
-    `${summary.chunksEmbedded} embedded, ${summary.chunksReused} reused, ` +
-    `${summary.skippedMissing} missing, ${summary.skippedUnreadable} unreadable, ` +
-    `${summary.keptUnreachable} kept (document unavailable), ${summary.retryLater} to retry`
-  );
-  return { summary, completed: true, scopeComplete: scope.complete };
+  const scopeComplete = !selection && !summary.incompleteAccess && !summary.skippedMissing && !summary.excluded &&
+    !summary.pending && !summary.deferred && !summary.retryLater;
+  logger.info(`Repair of ${modelId}: ${summary.checked} checked, ${summary.repaired} repaired, ` +
+    `${summary.untouched} unchanged, ${summary.retryLater} to retry`);
+  return { summary, completed: true, scopeComplete };
 }

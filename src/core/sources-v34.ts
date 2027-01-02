@@ -7,14 +7,21 @@ import { itemTitle } from '../utils/item-metadata';
 import { noteHtmlToText } from '../utils/note-text';
 import {
   chunkAttachmentPages, chunkNotesEx, chunkSummary, getChunkOptionsFromPrefs,
-  type ChunkOptions, type NoteSource, type PageText,
+  type ChunkOptions, type PageText,
 } from '../utils/chunker';
 
 declare const Zotero: any;
 
 type TextPassage = Omit<Passage, 'embedding' | 'chunkText'> & { chunkText: string };
 type Child = { sourceType: Exclude<Source, 'summary'>; key: string; item: any };
-type Issue = { sourceType: Source | 'attachment'; key?: string; pages?: number[] };
+type PreviousSources = {
+  title: string | null;
+  chunks: readonly Pick<Passage, 'sourceType' | 'attachmentKey' | 'noteKey' | 'chunkText' | 'pageNumber'>[];
+};
+export type SourceLocation = { sourceType: Source | 'attachment'; key?: string; pages?: number[] };
+export type SourceIssue = SourceLocation & {
+  reason: 'missing' | 'unreadable' | 'unverified' | 'unknown';
+};
 const api = new ZoteroAPI();
 const sourceOrder = { html: 0, pdf: 1, note: 2 };
 
@@ -27,7 +34,9 @@ export interface SourceRead {
   wasTruncated: boolean;
   removedSources: NonNullable<Attempt['removedSources']>;
   /** Transient evidence only. Keep the durable incident at request level. */
-  issues: Issue[];
+  issues: SourceIssue[];
+  /** The first omitted physical page, when known, for each capped source. */
+  truncatedSources: SourceLocation[];
 }
 
 function attachmentType(item: any): 'html' | 'pdf' | undefined {
@@ -44,12 +53,12 @@ function bodyPrefix(title: string): string {
 
 /** An incomplete list cannot establish that an old attachment or note disappeared.
  * Keep the two inventories independent so a note failure cannot hide a PDF removal. */
-async function observeChildren(item: any, scope: Scope, previous: Snapshot, issues: Issue[]) {
+async function observeChildren(item: any, scope: Scope, previous: PreviousSources, issues: SourceIssue[]) {
   const sources: Child[] = [];
   const removedSources: { sourceType: Child['sourceType']; key: string }[] = [];
   for (const notes of [false, true]) {
     if (notes ? !scope.includeChildNotes : scope.mode !== 'full') continue;
-    const unknown: Issue = { sourceType: notes ? 'note' : 'attachment' };
+    const unknown: SourceIssue = { sourceType: notes ? 'note' : 'attachment', reason: 'unknown' };
     let ids: number[];
     try {
       ids = notes ? item.getNotes() : item.getAttachments();
@@ -72,8 +81,10 @@ async function observeChildren(item: any, scope: Scope, previous: Snapshot, issu
         if (child.deleted) continue;
         const sourceType = notes ? 'note' : attachmentType(child);
         if (!sourceType) {
-          if (previous.chunks.some(c => c.attachmentKey === child.key)) {
-            throw new Error('Unconfirmed change of attachment type');
+          const prior = previous.chunks.find(c => c.attachmentKey === child.key);
+          if (prior) {
+            complete = false;
+            issues.push({ sourceType: prior.sourceType, key: child.key, reason: 'unknown' });
           }
           continue;
         }
@@ -101,7 +112,7 @@ async function observeChildren(item: any, scope: Scope, previous: Snapshot, issu
 
 /** A cache shorter than one earlier passage could be incomplete (#208).
  * Check the local snapshot only in that case. No HTML is rendered or executed. */
-async function confirmsSnapshot(item: any, text: string, previous: Snapshot): Promise<boolean> {
+async function confirmsSnapshot(item: any, text: string, previous: PreviousSources): Promise<boolean> {
   const normalize = (s: string) => s.replace(/\s+/g, ' ').trim();
   const prefix = bodyPrefix(previous.title ?? '') + '\n\n';
   const cached = normalize(text);
@@ -121,29 +132,40 @@ async function confirmsSnapshot(item: any, text: string, previous: Snapshot): Pr
 /** A PDF cache provides searchable text but cannot attest to physical page locations.
  * An empty snapshot cache is inconclusive, even when the file is present. */
 async function readAttachment(
-  child: Child, previous: Snapshot, issues: Issue[],
+  child: Child, previous: PreviousSources, issues: SourceIssue[],
 ): Promise<{ pages: PageText[]; physical: boolean }> {
   const { item, sourceType, key } = child;
   let online = false;
-  try { online = !item.fileExists || await item.fileExists(); }
-  catch { /* The individual cache may still be readable. */ }
-  if (sourceType === 'pdf') {
-    const result = online ? await api.readPdfPages(item) : null;
-    if (result && result.attachmentKey !== key) throw new Error('PDF identity changed');
-    if (result?.failedPages.length) issues.push({ sourceType, key, pages: result.failedPages });
-    else if (!result?.totalPages) issues.push({ sourceType, key });
+  try {
+    const exists = item.fileExists ? await item.fileExists() : true;
+    online = exists === true;
+    if (!online) issues.push({ sourceType, key, reason: exists === false ? 'missing' : 'unknown' });
+  } catch {
+    issues.push({ sourceType, key, reason: 'unreadable' });
+  }
+  if (sourceType === 'pdf' && online) {
+    const result = await api.readPdfPages(item);
+    if (result && result.attachmentKey !== key) {
+      issues.push({ sourceType, key, reason: 'unknown' });
+      return { pages: [], physical: false };
+    }
+    if (result?.failedPages.length) {
+      issues.push({ sourceType, key, reason: 'unreadable', pages: result.failedPages });
+    } else if (!result?.totalPages) issues.push({ sourceType, key, reason: 'unknown' });
     if (result && (result.pages.length || !result.failedPages.length)) {
-      if (!result.pages.length && previous.chunks.some(c => c.attachmentKey === key)) {
-        issues.push({ sourceType, key });
+      if (!result.pages.length) {
+        const earlier = previous.chunks.filter(c => c.attachmentKey === key);
+        const pages = [...new Set(earlier.flatMap(c => c.pageNumber ? [c.pageNumber] : []))];
+        if (earlier.length) issues.push({ sourceType, key, reason: 'unverified', ...(pages.length && { pages }) });
       }
       return { pages: result.pages, physical: true };
     }
   }
   const text = (await item.attachmentText)?.trim();
-  if (sourceType === 'html' && (!text || !online ||
+  if (sourceType === 'html' && online && (!text ||
       (Zotero.Fulltext?.isFullyIndexed && !await Zotero.Fulltext.isFullyIndexed(item)) ||
       !await confirmsSnapshot(item, text, previous))) {
-    issues.push({ sourceType, key });
+    issues.push({ sourceType, key, reason: 'unverified' });
   }
   // The chunker treats the entire cache as one text block. Drop its synthetic location.
   return { pages: text ? [{ text, pageNumber: 1 }] : [], physical: false };
@@ -167,59 +189,76 @@ async function fingerprint(
 
 export async function readSources(
   item: any, scope: Scope, previous: Snapshot, options: ChunkOptions = getChunkOptionsFromPrefs(Zotero),
+  checkpoint?: () => Promise<void>,
 ): Promise<SourceRead> {
   if (scope.mode !== 'abstract' && scope.mode !== 'full') throw new Error('Unsupported indexing mode');
-  const issues: Issue[] = [];
+  const issues: SourceIssue[] = [];
+  const truncatedSources: SourceLocation[] = [];
+  // Corrupt vectors cannot be reused, but the original locations still establish
+  // that an unexpectedly empty source needs verification before replacement.
+  const stored: PreviousSources = {
+    title: previous.title,
+    chunks: previous.invalidVectors?.length ? [...previous.chunks, ...previous.invalidVectors] : previous.chunks,
+  };
   const chunks: TextPassage[] = [];
   let title = previous.title ?? '';
   let abstract = previous.abstract;
-  let wasTruncated = false;
   try {
     title = itemTitle(item);
     abstract = item.getField('abstractNote') || null;
     const summary = chunkSummary(title, abstract, options);
-    wasTruncated = summary.wasTruncated;
+    if (summary.wasTruncated) truncatedSources.push({ sourceType: 'summary' });
     for (const c of summary.chunks) {
       chunks.push({ sourceType: 'summary', textSource: 'summary', chunkText: c.text });
     }
   } catch {
-    issues.push({ sourceType: 'summary' });
+    issues.push({ sourceType: 'summary', reason: 'unreadable' });
   }
 
-  const { sources, removedSources } = await observeChildren(item, scope, previous, issues);
+  const { sources, removedSources } = await observeChildren(item, scope, stored, issues);
   const maxChunks = options.maxChunks ?? NUMBER_SETTINGS.maxChunksPerPaper.initial;
-  const notes: NoteSource[] = [];
+  let noteBudget = maxChunks;
   for (const child of sources) {
+    // A long PDF read can outlive permission to read the next child note.
+    if (checkpoint) await checkpoint();
     const { sourceType, key } = child;
     const issueCount = issues.length;
     try {
       if (sourceType === 'note') {
         const html = child.item.getNote();
         if (typeof html !== 'string') throw new Error('Unreadable note');
-        notes.push({ key, text: noteHtmlToText(html) });
+        const result = chunkNotesEx(title, [{ key, text: noteHtmlToText(html) }], { ...options, maxChunks: noteBudget });
+        if (result.wasTruncated) truncatedSources.push({ sourceType, key });
+        for (const c of result.chunks) {
+          chunks.push({ sourceType, noteKey: key, textSource: 'note', chunkText: c.text });
+        }
+        noteBudget -= result.chunks.length;
         continue;
       }
-      const { pages, physical } = await readAttachment(child, previous, issues);
+      const { pages, physical } = await readAttachment(child, stored, issues);
+      // Look one passage ahead so a cut inside a page can be distinguished from
+      // a cut between pages. Cache text never supplies a physical location.
+      const remaining = maxChunks - chunks.length;
       const result = chunkAttachmentPages(bodyPrefix(title), pages,
-        { ...options, maxChunks: maxChunks - chunks.length });
-      wasTruncated ||= result.wasTruncated;
-      for (const c of result.chunks) {
+        { ...options, maxChunks: remaining + 1 });
+      const omitted = result.chunks[remaining];
+      if (omitted || result.wasTruncated) {
+        const page = physical && omitted?.pageNumber;
+        truncatedSources.push({ sourceType, key, ...(page && { pages: [page] }) });
+      }
+      for (const c of result.chunks.slice(0, remaining)) {
         chunks.push({
           sourceType, attachmentKey: key, textSource: c.type, chunkText: c.text,
           ...(physical && { pageNumber: c.pageNumber, paragraphIndex: c.paragraphIndex }),
         });
       }
     } catch {
-      if (issues.length === issueCount) issues.push({ sourceType, key });
+      if (issues.length === issueCount) issues.push({ sourceType, key, reason: 'unreadable' });
     }
-  }
-  const noteResult = chunkNotesEx(title, notes, options);
-  for (const c of noteResult.chunks) {
-    chunks.push({ sourceType: 'note', noteKey: c.noteKey, textSource: 'note', chunkText: c.text });
   }
   return {
     title, abstract, chunks, removedSources, issues, success: !issues.length,
-    wasTruncated: wasTruncated || noteResult.wasTruncated,
+    truncatedSources, wasTruncated: truncatedSources.length > 0,
     contentHash: await fingerprint(title, abstract, sources, chunks),
   };
 }

@@ -2,7 +2,7 @@
 import type { CachedEmbedding } from './embedding-cache';
 import type { StableIdentity } from './identity-resolver';
 import type { IndexConnection } from './index-schema-v34';
-import { includes, modelKey, type Scope, type Source } from './index-rows-v34';
+import { includes, modelKey, validEncoding, type Scope, type Source } from './index-rows-v34';
 import { resolveItemAccess } from './item-access';
 import { escapeLikePattern } from './keyword-backfill';
 import type { ReadScope } from './storage-types';
@@ -36,6 +36,29 @@ export async function countDocumentParents(db: IndexConnection, scope: Scope) {
   return count;
 }
 
+/** Repair inspects the active model before applying the confirmed mode. A
+ * failed attempt can have no passages, and a damaged index can have passages
+ * without any attempt row. Neither the other models nor their access gaps count. */
+export async function repairCandidates(db: IndexConnection, scope: Scope, read?: ReadScope,
+  selection?: StableIdentity[]) {
+  const model = await modelKey(db, scope, false);
+  if (model === null) return [];
+  const parents: StableIdentity[] = [];
+  for (let start = 0; start < (selection?.length ?? 1); start += 400) {
+    const batch = selection?.slice(start, start + 400);
+    const rows = await db.execute(`SELECT i.library_key, i.item_key FROM items i WHERE
+        (EXISTS (SELECT 1 FROM item_models WHERE item_pk=i.item_pk AND model_pk=?)
+         OR EXISTS (SELECT 1 FROM chunks WHERE item_pk=i.item_pk AND model_pk=?))
+        ${batch ? `AND (i.library_key, i.item_key) IN (VALUES ${batch.map(() => '(?,?)').join(',')})` : ''}
+      ORDER BY i.item_pk`,
+      [model, model, ...(batch?.flatMap(id => [id.libraryKey, id.itemKey]) ?? [])]);
+    for (const row of rows) {
+      parents.push({ libraryKey: String(row.getResultByIndex(0)), itemKey: String(row.getResultByIndex(1)) });
+    }
+  }
+  return parents.filter(id => visible(id, read));
+}
+
 /** The exact configuration supplies coverage. Shared passages alone supply searchability. */
 export async function summaries(db: IndexConnection, scope: Scope, selection?: StableIdentity[], allModels = false) {
   const model = await modelKey(db, scope, false);
@@ -44,8 +67,7 @@ export async function summaries(db: IndexConnection, scope: Scope, selection?: S
     const batch = selection?.slice(start, start + 400);
     const rows = await db.execute(`SELECT i.library_key, i.item_key, im.indexed_at, im.was_truncated,
         im.needs_update, im.needs_retry, count(c.item_pk), count(c.page_number),
-        count(CASE WHEN c.model_pk=? THEN 1 END),
-        EXISTS (SELECT 1 FROM item_models WHERE item_pk=i.item_pk AND model_pk=?)
+        count(CASE WHEN c.model_pk=? THEN 1 END)
       FROM items i
       LEFT JOIN item_models im ON im.item_pk=i.item_pk AND im.model_pk=?
         AND im.indexing_mode=? AND im.include_child_notes=?
@@ -53,7 +75,7 @@ export async function summaries(db: IndexConnection, scope: Scope, selection?: S
         ${allModels ? '' : 'AND c.model_pk=?'}
       ${batch ? `WHERE (i.library_key, i.item_key) IN (VALUES ${batch.map(() => '(?,?)').join(',')})` : ''}
       GROUP BY i.item_pk`,
-      [model, model, model, scope.mode, Number(scope.includeChildNotes), ...(allModels ? [] : [model]),
+      [model, model, scope.mode, Number(scope.includeChildNotes), ...(allModels ? [] : [model]),
         ...(batch?.flatMap(id => [id.libraryKey, id.itemKey]) ?? [])]);
     for (const row of rows) {
       const col = (i: number) => row.getResultByIndex(i);
@@ -61,7 +83,6 @@ export async function summaries(db: IndexConnection, scope: Scope, selection?: S
         libraryKey: String(col(0)), itemKey: String(col(1)), indexedAt: col(2) as string | null,
         wasTruncated: !!col(3), needsUpdate: !!col(4), needsRetry: !!col(5),
         allChunks: Number(col(6)), withLocation: Number(col(7)), chunks: Number(col(8)),
-        attempted: !!col(9),
       });
     }
   }
@@ -104,11 +125,9 @@ export async function candidates(db: IndexConnection, scope: Scope, libraryKey?:
       const col = (i: number) => row.getResultByIndex(i);
       const optional = <T>(i: number) => (col(i) ?? undefined) as T | undefined;
       const encoded = String(col(10));
-      if (encoded.length !== 4 * Math.ceil(scope.dimensions * 4 / 3)) throw new Error('Wrong stored embedding length');
+      if (!validEncoding(encoded, scope.dimensions)) continue;
       const embedding = decoder.decode(encoded);
-      if (embedding.length !== scope.dimensions || !embedding.every(Number.isFinite)) {
-        throw new Error('Invalid stored embedding');
-      }
+      if (embedding.length !== scope.dimensions || !embedding.every(Number.isFinite)) continue;
       result.push({
         itemPk: Number(col(0)), chunkIndex: Number(col(1)), libraryKey: String(col(2)), itemKey: String(col(3)),
         title: String(col(4)), textSource: col(5) as CachedEmbedding['textSource'], modelId: scope.modelId,
@@ -117,8 +136,9 @@ export async function candidates(db: IndexConnection, scope: Scope, libraryKey?:
       });
     }
     if (rows.length < 512) return result;
-    const last = result[result.length - 1];
-    after = [last.itemPk, last.chunkIndex];
+    // Advance even if every vector on this SQL page was unreadable.
+    const last = rows[rows.length - 1];
+    after = [Number(last.getResultByIndex(0)), Number(last.getResultByIndex(1))];
   }
 }
 
