@@ -1,9 +1,9 @@
--- ZotSeek-Core | Proposed SQLite schema v34 | Fresh index only | Draft 2 | 2027-01-02
--- Design review for #219, #223 and #224. Core 2.1.0-alpha-9 stays on v33.
+-- ZotSeek-Core | Proposed SQLite schema v34 | Fresh index only | Draft 3 | 2027-01-02
+-- Target for #226 and #228. Core 2.1.0-alpha-9 stays on v33.
 -- Run from the directory containing this file. Both databases stay in memory.
 --   sqlite3 -bail :memory: "PRAGMA foreign_keys=ON" "PRAGMA foreign_keys" "ATTACH ':memory:' AS zotseek" "BEGIN" ".read v34.sql" "COMMIT" ".schema"
 --
--- Runtime contract for the connection owner (also exercised by verify.py):
+-- Runtime contract for the connection owner:
 --   1. Before BEGIN, enable enforcement on a dedicated connection. On a shared
 --      Zotero connection, coordinate this with the connection owner.
 --   2. Read PRAGMA foreign_keys on the actual connection. Require the value 1
@@ -16,7 +16,8 @@
 -- Do not apply this file to a v33 or a Zotero database.
 -- This reference only defines structure. The future initializer would write
 -- schema_version = '34' and schema_owner = 'zotseek-core' before committing.
--- No migration, ownership claim, runtime settings or seed data are included.
+-- Create a separate empty index. Leave v33 and v10 files and their sidecars
+-- intact. Do not migrate data or run the automatic v10 import for v34.
 -- Each @table or @index block describes one statement. Comments precede DDL.
 
 -- @table metadata One index-wide setting, version or ownership marker per key.
@@ -68,19 +69,23 @@ CREATE TABLE zotseek.items (
 -- @column indexing_mode Requested scope. abstract covers the summary. intermediate adds every attached HTML snapshot. full also adds all attached PDFs, including supplements.
 -- @column include_child_notes 1 adds every child note to the requested sources in any mode. 0 excludes notes. EPUB is outside all six configurations.
 -- @column indexed_at ISO 8601 UTC timestamp of the last successful coverage for this exact configuration. NULL until first success. A verified empty read (N5) is a success.
+-- @column content_hash Fingerprint of the last successful read for this exact configuration. NULL until first success. Keep it on failure or invalidation.
 -- @column was_truncated 1 records a configured passage limit. A limit alone is not a failure. The writer preserves the relevant result across an unsuccessful refresh.
 -- @column needs_update 1 marks pending work, including a change notification or the removal of passages this configuration required. It does not start indexing.
 -- @column needs_retry 1 records an unresolved incident for this configuration, including a failed first attempt. It can coexist with needs_update.
 -- @note Record every attempt, including a total failure. A row alone never proves success. Keep indexed_at on failure. Clear pending flags on success unless a concurrent change still requires work.
 -- @note A retry rechecks all requested sources. Per-source diagnostics are transient. Prefer exclusion, then needs_retry, then needs_update, then the established result when displaying status.
 -- @note With needs_retry set, a previous success means N7. Without a previous success, usable passages distinguish N2 from N1. A lack of passages alone never proves N5.
--- @note No success propagates automatically between configurations. The treatment of equivalent requests is an application decision.
+-- @note Write indexed_at and content_hash together on success. A matching fingerprint alone proves neither current coverage nor passage integrity.
+-- @note Include source types, stable child keys, ordered passages within each source and verified locations. Ignore attachment enumeration order. Preserve duplicates.
+-- @note Verify equivalent requests before recording a new success. Do not copy another configuration's timestamp or infer a verified empty read from its fingerprint.
 CREATE TABLE zotseek.item_models (
     item_pk             INTEGER NOT NULL,
     model_pk            INTEGER NOT NULL,
     indexing_mode       TEXT NOT NULL CHECK (indexing_mode IN ('abstract', 'intermediate', 'full')),
     include_child_notes INTEGER NOT NULL CHECK (include_child_notes IN (0, 1)),
     indexed_at          TEXT CHECK (indexed_at IS NULL OR length(trim(indexed_at)) > 0),
+    content_hash        TEXT CHECK (content_hash IS NULL OR length(trim(content_hash)) > 0),
     was_truncated       INTEGER NOT NULL DEFAULT 0 CHECK (was_truncated IN (0, 1)),
     needs_update        INTEGER NOT NULL DEFAULT 0 CHECK (needs_update IN (0, 1)),
     needs_retry         INTEGER NOT NULL DEFAULT 0 CHECK (needs_retry IN (0, 1)),
@@ -105,7 +110,7 @@ CREATE TABLE zotseek.item_models (
 -- @column note_key Zotero child note key. Required only for note passages. Resolve it in the parent library and verify ownership.
 -- @column attachment_key Zotero attachment key. Required for every html or pdf passage, including cached text. Extract and split each attachment separately.
 -- @note Source keys refer to Zotero through its API. Preserve verified passages on uncertain reads. No foreign key to a configuration is appropriate because one passage can serve several configurations.
--- @note When reducing scope, remove only excluded passage types for the targeted item and model. Disabling child notes removes note passages. Flag only configurations that lost required passages, in the same transaction.
+-- @note After a confirmed reduction, remove only excluded passage types for that item and model, including disabled notes. In the same transaction, flag only configurations that lost required passages. Preserve prior successes and incidents.
 -- @note Filter the four columns of a configuration key before joining it to chunks, or aggregate separately to avoid counting the same passage more than once.
 CREATE TABLE zotseek.chunks (
     item_pk         INTEGER NOT NULL,

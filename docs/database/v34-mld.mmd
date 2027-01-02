@@ -14,10 +14,11 @@ config:
 ---
 block-beta
   columns 63
-  %% Generated from schema/v34.sql (SHA-256 a254b303b81f302c92b9552c1fedef9937cd109b0cc64ae66a661e2d51fc2557).
+  %% Generated from schema/v34.sql (SHA-256 97165b92cd66b7009fa6ada146ed442fc7015770ad58f99f44c189f3a83ef4e2).
   banner["<b>Logical data model   /   MERISE</b>"]:63
-  version["<b>ZotSeek-Core   ·   No release assigned   /   Proposed SQLite schema v34   ·   Draft 2</b>"]:63
-  context["5 relations   ·   32 attributes   ·   4 foreign keys   /   SQL rev. a254b303   ·   Generated 2027-01-01 UTC"]:63
+  version["<b>ZotSeek-Core 2.1.0-alpha-9 uses v33   /   Proposed SQLite schema v34   ·   Draft 3</b>"]:63
+  scope["Fresh index only   ·   No migration or automatic v10 import"]:63
+  context["5 relations   ·   33 attributes   ·   4 foreign keys   /   SQL rev. 97165b92   ·   Generated 2027-01-02 UTC"]:63
   space:63
   table_item_models["<b>item_models</b>          Coverage by scope"]:19  space:3  table_items["<b>items</b>              Bibliographic items"]:19  space:3  table_chunks["<b>chunks</b>                 Shared passages"]:19
   item_models_item_pk["<b><u>#item_pk</u></b>             PK 1/4   <b>NOT NULL</b>"]:19  space:3  items_item_pk["<b><u>item_pk</u></b>              PK 1/1  <b>NOT NULL¹</b>"]:19  space:3  chunks_item_pk["<b><u>#item_pk</u></b>             PK 1/3   <b>NOT NULL</b>"]:19
@@ -25,14 +26,14 @@ block-beta
   item_models_indexing_mode["<b><u>indexing_mode</u></b>        PK 3/4   <b>NOT NULL</b>"]:19  space:3  items_item_key["item_key             U1       <b>NOT NULL</b>"]:19  space  bendR1((" "))  space  chunks_model_pk["<b><u>#model_pk</u></b>            PK 3/3   <b>NOT NULL</b>"]:19
   item_models_include_child_notes["<b><u>include_child_notes</u></b>  PK 4/4   <b>NOT NULL</b>"]:19  space:3  items_title["title                         <b>NOT NULL</b>"]:19  space:3  chunks_source_type["source_type                   <b>NOT NULL</b>"]:19
   item_models_indexed_at["indexed_at                        NULL"]:19  space:3  items_abstract["abstract                          NULL"]:19  space:3  chunks_chunk_text["chunk_text                        NULL"]:19
-  item_models_was_truncated["was_truncated                 <b>NOT NULL</b>"]:19  space:3  space:19  space:3  chunks_text_source["text_source                   <b>NOT NULL</b>"]:19
-  item_models_needs_update["needs_update                  <b>NOT NULL</b>"]:19  space:3  table_models["<b>models</b>                Embedding models"]:19  space:3  chunks_embedding["embedding                     <b>NOT NULL</b>"]:19
-  item_models_needs_retry["needs_retry                   <b>NOT NULL</b>"]:19  space  bendL2((" "))  space  models_model_pk["<b><u>model_pk</u></b>             PK 1/1  <b>NOT NULL¹</b>"]:19  space  bendR2((" "))  space  chunks_page_number["page_number                       NULL"]:19
-  space:19  space:3  models_model_id["model_id             UK       <b>NOT NULL</b>"]:19  space:3  chunks_paragraph_index["paragraph_index                   NULL"]:19
-  table_metadata["<b>metadata</b>                      Settings"]:19  space:3  models_dimensions["dimensions                    <b>NOT NULL</b>"]:19  space:3  chunks_start_char["start_char                        NULL"]:19
-  metadata_key["<b><u>key</u></b>                  PK 1/1   <b>NOT NULL</b>"]:19  space:3  space:19  space:3  chunks_end_char["end_char                          NULL"]:19
-  metadata_value["value                         <b>NOT NULL</b>"]:19  space:3  space:19  space:3  chunks_bbox["bbox                              NULL"]:19
-  space:19  space:3  space:19  space:3  chunks_note_key["note_key                         NULL²"]:19
+  item_models_content_hash["content_hash                      NULL"]:19  space:3  space:19  space:3  chunks_text_source["text_source                   <b>NOT NULL</b>"]:19
+  item_models_was_truncated["was_truncated                 <b>NOT NULL</b>"]:19  space:3  table_models["<b>models</b>                Embedding models"]:19  space:3  chunks_embedding["embedding                     <b>NOT NULL</b>"]:19
+  item_models_needs_update["needs_update                  <b>NOT NULL</b>"]:19  space  bendL2((" "))  space  models_model_pk["<b><u>model_pk</u></b>             PK 1/1  <b>NOT NULL¹</b>"]:19  space  bendR2((" "))  space  chunks_page_number["page_number                       NULL"]:19
+  item_models_needs_retry["needs_retry                   <b>NOT NULL</b>"]:19  space:3  models_model_id["model_id             UK       <b>NOT NULL</b>"]:19  space:3  chunks_paragraph_index["paragraph_index                   NULL"]:19
+  space:19  space:3  models_dimensions["dimensions                    <b>NOT NULL</b>"]:19  space:3  chunks_start_char["start_char                        NULL"]:19
+  table_metadata["<b>metadata</b>                      Settings"]:19  space:3  space:19  space:3  chunks_end_char["end_char                          NULL"]:19
+  metadata_key["<b><u>key</u></b>                  PK 1/1   <b>NOT NULL</b>"]:19  space:3  space:19  space:3  chunks_bbox["bbox                              NULL"]:19
+  metadata_value["value                         <b>NOT NULL</b>"]:19  space:3  space:19  space:3  chunks_note_key["note_key                         NULL²"]:19
   space:19  space:3  space:19  space:3  chunks_attachment_key["attachment_key                   NULL²"]:19
   space:63
   legend["<b>LEGEND</b>"]:63
@@ -68,13 +69,13 @@ block-beta
   classDef alt fill:#fff6e6,stroke:#ebdac4,color:#814017
   class items_library_key,items_item_key,models_model_id,key_uk alt
   classDef odd fill:#ffffff,stroke:#dae4e9,color:#102d41
-  class item_models_indexed_at,item_models_needs_update,items_abstract,models_dimensions,chunks_chunk_text,chunks_embedding,chunks_paragraph_index,chunks_end_char,chunks_note_key odd
+  class item_models_indexed_at,item_models_was_truncated,item_models_needs_retry,items_abstract,models_dimensions,chunks_chunk_text,chunks_embedding,chunks_paragraph_index,chunks_end_char,chunks_note_key odd
   classDef even fill:#f4f8fa,stroke:#dae4e9,color:#102d41
-  class item_models_was_truncated,item_models_needs_retry,metadata_value,items_title,chunks_source_type,chunks_text_source,chunks_page_number,chunks_start_char,chunks_bbox,chunks_attachment_key even
+  class item_models_content_hash,item_models_needs_update,metadata_value,items_title,chunks_source_type,chunks_text_source,chunks_page_number,chunks_start_char,chunks_bbox,chunks_attachment_key even
   classDef legendHead fill:#344e62,stroke:#344e62,color:#ffffff,font-size:16px
   class legend legendHead
   classDef link fill:#e3edf3,stroke:#d2e0e9,color:#19384c
-  class key_fk,key_nulls,key_auto,key_child,key_rules link
+  class scope,key_fk,key_nulls,key_auto,key_child,key_rules link
   classDef guide fill:#f4f7f9,stroke:#e6edf1,color:#19384c
   class meaning_pk,meaning_fk,meaning_uk,meaning_nulls,meaning_auto,meaning_child,meaning_rules guide
   classDef elbow fill:#006f66,stroke:#006f66,color:#006f66,font-size:1px

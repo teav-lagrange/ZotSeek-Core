@@ -1,16 +1,16 @@
 {
   "title": "ZotSeek-Core indexing behavior",
-  "revision": "0.6",
+  "revision": "0.7",
   "date": "2027-01-02",
   "status": "Target behavior for design review. No native Zotero 11 results are claimed.",
   "baseline": "SQLite v33 through 2.1.0-alpha-9. Use the released alpha-8 fixture specified in #225 for the baseline.",
-  "proposed_sql_revision": "a254b303",
+  "proposed_sql_revision": "97165b92",
   "issues": [
     265,
     219,
     223,
-    224,
-    226
+    226,
+    228
   ],
   "key": [
     "library_key",
@@ -28,10 +28,14 @@
     "notifications": "Flag affected existing configurations even when automation is off. Changes to preferences alone prove neither an indexing attempt nor a change to the sources.",
     "persistence": "On restart, restore committed facts and reassess external evidence. Keep no attempt log, persistent per-source diagnosis or source coverage ratio.",
     "counts": "Measure searchability, successful coverage, open incidents and pass results separately. Count once per library, item and model within an explicit request.",
-    "unknown": "A date and zero passages do not prove an empty read. Without evidence, withhold coverage and recheck the full request on the next useful pass."
+    "unknown": "A date and zero passages do not prove an empty read. Without evidence, withhold coverage and recheck the full request on the next useful pass.",
+    "storage": "Target SQLite v34 for a fresh index only, without migration or automatic v10 import. SQLite v33 remains in use through 2.1.0-alpha-9.",
+    "last_success": "Only item_models stores content_hash. Keep it and indexed_at NULL until this exact request first succeeds. Record the date and a nonempty fingerprint together on success, including a verified empty or limited read. Preserve both on failure or invalidation and keep needs_retry separate from needs_update. A newer change stays pending.",
+    "comparison": "Check the full title, abstract and effective limits. Fingerprint the requested sources in stable order by type and key, including passage text, provenance and verified locations. Preserve the order and multiplicity of passages within each source. A match alone proves neither complete storage nor a verified empty read.",
+    "reuse": "Skip writes for an already current request only after checking its fingerprint, flags, limits, passages, links and vector compatibility. A missing text value cannot prove a text match. Repair rereads the full request even with a matching fingerprint. Reuse valid vectors independently of whether the configuration or links need an update."
   },
   "decisions": {
-    "A2": "When no sources are added or removed, keep the verified result for the old request until a pass confirms equivalence, freshness, limits and model. Date that check for the new configuration and reuse verified vectors. A setting alone creates no success or pending work.",
+    "A2": "If a setting leaves the sources unchanged, keep the old result for the verified request only. Once a pass confirms equivalence, freshness, limits, model and integrity, record the date and fingerprint for the new configuration. Reuse verified passages and vectors. A preference change alone creates no success or pending work.",
     "A3": "During first coverage add verified passages without overwriting reliable shared content. On a failed refresh defer replacement of the item, except for confirmed removals. Retry the full request.",
     "A4": "Group notifications for the same change and allow one automatic attempt. Neither startup nor needs_retry retriggers an attempt. A new signal or explicit Update or Repair permits another read.",
     "A5": "Only a complete verified empty request earns N5. An empty cache alone proves nothing. If evidence is missing after restart, use UNKNOWN and recheck on the next useful pass.",
@@ -295,7 +299,7 @@
   "facts": {
     "context": "Evaluate parent items. Resolve row type and library access first.",
     "X": "Exclusion tag present.",
-    "H": "At least one successful read for this exact configuration. Proposed storage is indexed_at IS NOT NULL.",
+    "H": "At least one successful read for this exact configuration. In v34, indexed_at records that success alongside content_hash.",
     "R": "An incident remains open (needs_retry).",
     "U": "A relevant change is pending (needs_update).",
     "E": "An extension adds real work before the first attempt.",
@@ -782,7 +786,7 @@
         "E": 0,
         "K": 1
       },
-      "action": "For the unrestricted request in T98, date the successful verification and reuse the compatible vectors. Use capped or verified_empty for those outcomes instead."
+      "action": "For T98, write only the new configuration’s success date, content_hash and status. Reuse the verified passages and compatible vectors. Use capped or verified_empty for those outcomes when applicable."
     },
     "defer_replacement": {
       "set": {
@@ -2934,12 +2938,12 @@
       "initial_profile": "covered",
       "target_profile": "covered",
       "event": "Unchanged pass",
-      "condition": "No relevant change has occurred and no retry would help.",
+      "condition": "The same request has a matching content_hash, unchanged limits and no pending update or retry. The full title, abstract, passages, provenance and links match. The stored vectors are valid for this model.",
       "effect": "unchanged",
       "initial_state": "N3",
       "expected": "N3",
       "priority": "P12",
-      "check": "Avoid redundant vector computation and replacement."
+      "check": "Skip embedding and writing. Keep indexed_at and content_hash unchanged."
     },
     {
       "id": "T93",
@@ -3021,12 +3025,12 @@
       "initial_profile": "missing_passages",
       "target_profile": "missing_passages",
       "event": "Storage repair",
-      "condition": "No searchable passages remain. A targeted repair detects the loss and successfully rereads the entire request despite unchanged metadata.",
+      "condition": "No searchable passages remain. Repair rereads the whole request successfully. The source fingerprint matches the last success despite the loss.",
       "effect": "success",
       "initial_state": "N6",
       "expected": "N3",
       "priority": "P12",
-      "check": "Rebuild verified mappings. Check the active model and physical page links. A broken link alone does not establish missing text."
+      "check": "Restore missing passages, compatible vectors and verified page links. A matching content_hash cannot rule out damage. A broken link alone does not establish missing text."
     },
     {
       "id": "T97",
@@ -3063,12 +3067,12 @@
       "initial_profile": "covered",
       "target_profile": "new",
       "event": "Verified equivalence",
-      "condition": "After T99, a pass confirms that no snapshots are attached. Model, limits and source freshness match. No incident remains.",
+      "condition": "After T99, a pass confirms that no snapshots are attached. Model, limits and source freshness match. No incident remains. Shared passages, links and vectors are valid.",
       "effect": "confirm_equivalence",
       "initial_state": "N3",
       "expected": "N3",
       "priority": "P12",
-      "check": "Date the check for Intermediate and reuse verified vectors. Do not copy the Summary date. A later refresh failure can now yield N7."
+      "check": "Write only the Intermediate configuration with its own content_hash and verification time. Keep the Summary date intact. A later refresh failure can now yield N7."
     },
     {
       "id": "T99",
@@ -3132,7 +3136,7 @@
       "initial_state": "N6",
       "expected": "N7",
       "priority": "P05",
-      "check": "Keep the last verified text, vectors, keys and page links. Defer the summary replacement, preserve indexed_at and retry the entire request."
+      "check": "Keep the last verified text, vectors, keys and page links. Defer the summary replacement. Keep indexed_at and content_hash intact. Retry the entire request."
     },
     {
       "id": "T102",
@@ -3380,7 +3384,7 @@
       "initial_profile": "inconsistent",
       "target_profile": "inconsistent",
       "event": "Missing evidence",
-      "condition": "An old timestamp remains without passages or evidence of a verified empty read.",
+      "condition": "A previous success date and content_hash remain without passages or evidence of a verified empty read.",
       "effect": "context",
       "initial_state": "UNKNOWN",
       "expected": "UNKNOWN",
@@ -3619,7 +3623,7 @@
       "initial_state": "N5",
       "expected": "N5",
       "priority": "P10",
-      "check": "Preserve N5 only with evidence. Otherwise follow T113 until the next useful full read. A timestamp and zero passages alone are insufficient."
+      "check": "Preserve N5 only with evidence. Otherwise follow T113 until the next useful full read. A date, content_hash and zero passages alone are insufficient."
     },
     {
       "id": "T125",
@@ -3698,12 +3702,12 @@
       "initial_profile": "covered",
       "target_profile": "covered",
       "event": "Attachment order changed",
-      "condition": "The supplement and main PDF change order without any change to content or keys.",
+      "condition": "Only the order of the main PDF and supplement changes. Their keys, content, internal passage order, locations and limits are unchanged. Neither flag is set.",
       "effect": "unchanged",
       "initial_state": "N3",
       "expected": "N3",
       "priority": "P12",
-      "check": "After checking the sources, avoid both substitution and rewriting."
+      "check": "Order sources by type and key. Preserve duplicate passages and their verified links. Confirm the same content_hash and valid vectors for this model. Skip embedding and writing."
     }
   ]
 }
