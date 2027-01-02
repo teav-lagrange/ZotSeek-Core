@@ -1,0 +1,58 @@
+# Alpha-9 status and client replay
+
+[Issue #223](https://github.com/teav-lagrange/ZotSeek-Core/issues/223) · 2027-01-02 · [Matrix v0.8](README.md) · [Expected counts](status.md) · [Source replay for #219](baseline.md)
+
+The published [alpha-9 XPI](https://github.com/teav-lagrange/ZotSeek-Core/releases/tag/v2.1.0-alpha-9) uses schema v33. A partial write can leave a searchable summary while the clients report `ready=false`. Losing the last passage can produce the opposite result. Keep the existing fields stable until clients can opt into [request-specific counts](status.md#client-compatibility).
+
+## Reproduce the comparison
+
+1. Check the [release fingerprint](https://github.com/teav-lagrange/ZotSeek-Core/issues/225). Install the XPI in a disposable profile with synthetic data, sync disabled and a loopback-only server. Use a fresh profile for each history. Keep its data across restarts.
+2. Before searching, record active-model markers, passage counts, `api.getStats()`, `api.isReady()` and storage totals from the preferences provider. Compare `GET /zotseek/stats` with MCP `index_status`.
+3. Request semantic passages with minimum similarity 0 and a limit of 100. Compare `api.search`, `api.searchQueries`, REST `search` and MCP `search` by identity, source and page. For the mixed batch, unresolved key and group, check both directions of `findSimilarByIdentity`, REST `similar` and MCP `find_similar`. Record the column value, pass result and observed search results separately.
+4. Repeat unchanged requests and reopen the same profiles. Run SQLite `quick_check` on both databases after each session.
+
+**Native evidence.** Zotero 11.0.1 (build 20261230132535), SQLite 3.53.2, macOS arm64. Eleven profiles, 26 sessions, 69 checkpoints. Both databases passed all 26 checks. A separate Node 26.15.1 process used HTTP fetch and MCP SDK 1.27.1 over Streamable HTTP (protocol 2025-06-18), including initialization and tool discovery. The 186 decoded response pairs matched and passed [OpenAPI](../../api/openapi.yaml) payload checks. They comprise 69 status, 87 search (including three expected group errors) and 30 similarity pairs. Agreement between transports can reproduce the same defect.
+
+## What v33 returned
+
+Pairs below are `(coverage.covered, coverage.total)`. Column values come from the registered Zotero item-tree provider. Counts in the final column are **target expectations** in the order `(searchable, covered, pending)`.
+
+| History | Observed on alpha-9 | Target |
+| --- | --- | --- |
+| New parent, then unavailable PDF, retry and restart (T03–T04) | Blank column. (0, 0) became (0, 1). The summary was searchable while `ready` stayed false. | N0 then N2 ◌ (1, 0, 1), ready even after retry. |
+| Two same-title parents, different keys (T114–T115 batch variant, both retried) | Two missing PDFs gave (0, 2). Restoring one gave (1, 2), one success, one extraction failure and eight hits across two parents. Stable after restart. | (2, 0, 2) → (2, 1, 1). Both remain searchable. |
+| Page 2 unreadable twice (T63–T64) | Five hits including the summary and pages 1 and 3. Seven hits covering pages 1–3 after recovery. | N2 ◌ → N3 ✓. Verify page links as well as counts. |
+| Cap raised from 3 to 100, then PDF unavailable after a title edit | Update kept three hits until Repair restored seven. The failed refresh retained all seven, ↻ and (1, 1) across restart. | N4 ◐ → N3 ✓. The subsequent failure gives N7 ⚠︎ (1, 0, 1) while the earlier passages remain usable. |
+| Empty title, display title and abstract, no other sources (T12, T124 comparison) | The [fallback title](../../src/core/text-extractor.ts#L293-L295) produced one `Untitled` hit, ✓ and (1, 1), including after restart. This did not exercise a verified empty success. | Only a verified empty request gives N5 blank (0, 1, 0), unready. Tested as a matrix fixture. |
+| Last passage removed from a disposable index, marker retained (T113) | After restart, ✓, (1, 1) and `ready=true` with zero hits and zero stored passages. Update restored the hit. | UNKNOWN (0, 0, 0). Recheck the whole request. |
+| Intentional Summary, then Full text with a readable PDF | After restart, Update returned unchanged with one summary and (1, 1). | Known extension gives N6 ↻. Without the history (T112), only searchability is established. |
+| Mask and unmask a partial parent (T51), then filter a separate book in Full text (T116 variant) | ⊘ skipped the pass and left the summary searchable. Filtering a covered book hid every hit while retaining (1, 1) and `ready=true`. | Count the underlying N2 for the tag. Remove the filtered book from the denominator. |
+| Disable notes in Full text with one child note and no deletion (variant of [T103](baseline.md)) | All eight hits remained, including the note key, even after Update. | Hide the note immediately. Confirm a reduction before deleting its passages. |
+| Collections {A, B} and {B, C}, C never indexed | Four memberships, three distinct Zotero keys, (2, 2) in local statistics. | Count three parents once each, including C. |
+
+### Model completion
+
+Use Summary with the bundled model A and a local deterministic 32-dimensional server fixture B. Switch at startup in the order A → B → A → B. On first selecting B, the A passage remained stored, with (0, 1) and no B hit. Filling B produced (1, 1) and two stored passages. Edit the title under B and add a never-indexed parent. Back on A, filling gaps returned a live title with the old snippet and missed the new parent. Update produced (2, 2) and three stored passages. B then went from (1, 2) to (2, 2) after filling, with four stored passages and two B hits.
+
+This checks model selection and completion through the installed API. The preferences prompt, visual layout and accessible tooltip still need interactive verification. See [the user guide](../USER_GUIDE.md#choose-an-embedding-model) and [client expectations](status.md#client-compatibility).
+
+### Access and identity
+
+Create two same-title parents in a personal library and a synthetic group. Start a request while the group is loading. Unload the group item twice and observe resolution during the calls. In these runs Zotero resolved the item by the end of the calls. They do not prove behavior throughout a prolonged wait. In a separate disposable index, substituting an unmatched key kept an identity unresolved across restart.
+
+Remove only the synthetic group locally. Confirm that Zotero no longer registers it, repeat the calls and restart. This simulates local loss of access. Remote membership revocation was untested.
+
+| Consumer | Observed after group removal | Expected under A6 |
+| --- | --- | --- |
+| JavaScript `api.searchQueries`, REST and MCP search | Only the personal item remained in unrestricted results. Explicit group requests returned HTTP 400 and MCP tool errors. | Continue checking scope on each request. |
+| JavaScript `api.search` | Both items remained, one with an unresolved numeric ID. | Withhold unresolved results. |
+| Find Similar in JavaScript, REST and MCP | The missing group item remained a candidate with its title and key. It also worked as the source for finding the personal item. | Check access for source and candidates before ranking. |
+| Status | Both markers remained in (2, 2) after restart. | Only the personal item counts in the resolved scope. Retain the group data pending a separate purge policy. |
+
+The unmatched-key fixture showed the same search and similarity split. Withhold an unresolved identity and flag incomplete counts until resolution. A lost group is outside scope. Neither observation establishes permanent deletion of an individual item.
+
+## Executable checks
+
+- [`npm test -- indexing-counts`](../../test/indexing-counts.test.ts) checks A6 and A7 on synthetic inventories derived from the agreed matrix cases. [T102 remains a rejected transaction](baseline.md).
+- [`npm test -- index-status-baseline`](../../test/index-status-baseline.test.ts) checks the v33 SQLite reader, semantic results, model completion and direct REST/MCP handlers. Change these baseline assertions deliberately when introducing the versioned status contract.
+- Repeat the native comparison for [#233](https://github.com/teav-lagrange/ZotSeek-Core/issues/233). Include an actual empty success, a long unresolved interval and an access change across all clients. Check both versions of status independently of pipeline readiness.
