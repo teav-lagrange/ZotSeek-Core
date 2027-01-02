@@ -112,7 +112,7 @@ We checked **144 cells and 43 open tooltips** in 12 disposable profiles over 17 
 
 Across 64 comparable observations against the #231 build (five profiles, six launches), the stored flags, presence of a success date, source types, models and page links agreed. The glyph changed at 34 points. SQLite 3.53.2 quick checks passed on both databases and v34 had no foreign key violations. Main processes exited normally. A Gecko child reported signal 11 at shutdown after measurements.
 
-The [automated column replay](../../test/item-tree-column.test.ts) checks display decisions for 124 matrix cases using supplied facts, including the HTML adaptations. It excludes T34, T39, T40 and rejected T102. These checks and the targeted native observations leave the [release candidate replay](https://github.com/teav-lagrange/ZotSeek-Core/issues/276) separate.
+The [automated column replay](../../test/item-tree-column.test.ts) checks both ends of 124 matrix cases using supplied facts, including the HTML adaptations. It excludes T34, T39, T40 and rejected T102. See the [alpha-10 XPI acceptance report](alpha-10-acceptance.md) for the combined native checks and their limits.
 
 ## Executable checks
 
