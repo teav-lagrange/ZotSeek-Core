@@ -1,0 +1,677 @@
+{
+  "core_version": null,
+  "review_milestone": "v2.1.0-alpha-9",
+  "schema_version": 34,
+  "status": "Proposed structure for a fresh index. Alpha-9 retains v33.",
+  "document_revision": "a254b303",
+  "generated_on_utc": "2027-01-01",
+  "source": "schema/v34.sql",
+  "source_sha256_lf": "a254b303b81f302c92b9552c1fedef9937cd109b0cc64ae66a661e2d51fc2557",
+  "database": "zotseek-core.sqlite",
+  "attached_as": "zotseek",
+  "scope": "Fresh index only",
+  "column_catalog": "v34-columns.csv",
+  "tables": [
+    {
+      "name": "metadata",
+      "description": "One index-wide setting, version or ownership marker per key.",
+      "notes": [
+        "Read the active mode and child-note option from Zotero preferences. Each stored configuration records its own mode and note setting."
+      ],
+      "column_count": 2,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "key"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_metadata_1",
+          "origin": "pk",
+          "unique": true,
+          "columns": [
+            "key"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "key",
+          "ordinal": 1,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Name of the setting. The initializer records schema_version and schema_owner. A bulk run may set lastIndexDurationMs."
+        },
+        {
+          "name": "value",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Required text or serialized JSON. Omit the row for an absent setting. Store the last duration in milliseconds as decimal text."
+        }
+      ],
+      "create_sql": "CREATE TABLE metadata (\n    key   TEXT NOT NULL PRIMARY KEY,\n    value TEXT NOT NULL\n)"
+    },
+    {
+      "name": "models",
+      "description": "One local identity per embedding model used in this index.",
+      "notes": [
+        "The registry and preferences select and configure the active model. The writer must validate each vector against the selected model."
+      ],
+      "column_count": 3,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "model_pk"
+      ],
+      "unique_constraints": [
+        [
+          "model_id"
+        ]
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "sqlite_autoindex_models_1",
+          "origin": "u",
+          "unique": true,
+          "columns": [
+            "model_id"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "model_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": true,
+          "autoincrement": false,
+          "description": "Local integer key allocated by SQLite. Only meaningful in this index."
+        },
+        {
+          "name": "model_id",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Stable identifier supplied by the Core model registry. The application must distinguish incompatible server model revisions."
+        },
+        {
+          "name": "dimensions",
+          "ordinal": 3,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Positive number of components expected in each vector. Equal dimensions alone do not imply compatible vector spaces."
+        }
+      ],
+      "create_sql": "CREATE TABLE models (\n    model_pk   INTEGER NOT NULL PRIMARY KEY,\n    model_id   TEXT NOT NULL UNIQUE CHECK (length(trim(model_id)) > 0),\n    dimensions INTEGER NOT NULL CHECK (typeof(dimensions) = 'integer' AND dimensions > 0)\n)"
+    },
+    {
+      "name": "items",
+      "description": "One bibliographic snapshot shared by all models for a stable Zotero identity.",
+      "notes": [
+        "Update a bibliographic snapshot in place. Use UPSERT on (library_key, item_key) and preserve item_pk. INSERT OR REPLACE can delete the parent and cascade to every model.",
+        "Temporary lookup failures do not establish that an item was deleted. Deleting a confirmed parent cascades to its configurations and passages for all models."
+      ],
+      "column_count": 5,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk"
+      ],
+      "unique_constraints": [
+        [
+          "library_key",
+          "item_key"
+        ]
+      ],
+      "foreign_keys": [],
+      "indexes": [
+        {
+          "name": "idx_items_identity",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "library_key",
+            "item_key"
+          ],
+          "description": "Stable item lookup. Retained from v33 pending review because the UNIQUE constraint already covers the same pair."
+        },
+        {
+          "name": "idx_items_library_key",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "library_key"
+          ],
+          "description": "Items in one library. Retained from v33."
+        },
+        {
+          "name": "sqlite_autoindex_items_1",
+          "origin": "u",
+          "unique": true,
+          "columns": [
+            "library_key",
+            "item_key"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": true,
+          "autoincrement": true,
+          "description": "Internal integer key allocated by SQLite. Resolve the current Zotero item from the stable pair before acting on it."
+        },
+        {
+          "name": "library_key",
+          "ordinal": 2,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Stable library scope, normally user or group:<groupID>. Use the server group ID for a group library."
+        },
+        {
+          "name": "item_key",
+          "ordinal": 3,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zotero parent key, unique within library_key. Local numeric Zotero IDs can change."
+        },
+        {
+          "name": "title",
+          "ordinal": 4,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Display title captured on write. The title and abstract together form the summary source."
+        },
+        {
+          "name": "abstract",
+          "ordinal": 5,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Abstract captured on write. NULL means no abstract was stored."
+        }
+      ],
+      "create_sql": "CREATE TABLE items (\n    item_pk     INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,\n    library_key TEXT NOT NULL CHECK (length(trim(library_key)) > 0),\n    item_key    TEXT NOT NULL CHECK (length(trim(item_key)) > 0),\n    title       TEXT NOT NULL,\n    abstract    TEXT,\n    UNIQUE (library_key, item_key)\n)"
+    },
+    {
+      "name": "item_models",
+      "description": "Current state and last successful coverage for one item, model, mode and child-note setting.",
+      "notes": [
+        "Record every attempt, including a total failure. A row alone never proves success. Keep indexed_at on failure. Clear pending flags on success unless a concurrent change still requires work.",
+        "A retry rechecks all requested sources. Per-source diagnostics are transient. Prefer exclusion, then needs_retry, then needs_update, then the established result when displaying status.",
+        "With needs_retry set, a previous success means N7. Without a previous success, usable passages distinguish N2 from N1. A lack of passages alone never proves N5.",
+        "No success propagates automatically between configurations. The treatment of equivalent requests is an application decision."
+      ],
+      "column_count": 8,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk",
+        "model_pk",
+        "indexing_mode",
+        "include_child_notes"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [
+        {
+          "columns": [
+            "model_pk"
+          ],
+          "referenced_table": "models",
+          "referenced_columns": [
+            "model_pk"
+          ],
+          "on_update": "NO ACTION",
+          "on_delete": "RESTRICT"
+        },
+        {
+          "columns": [
+            "item_pk"
+          ],
+          "referenced_table": "items",
+          "referenced_columns": [
+            "item_pk"
+          ],
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_item_models_scope",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "model_pk",
+            "indexing_mode",
+            "include_child_notes",
+            "item_pk"
+          ],
+          "description": "Proposed lookup for one model, mode and note setting across items."
+        },
+        {
+          "name": "sqlite_autoindex_item_models_1",
+          "origin": "pk",
+          "unique": true,
+          "columns": [
+            "item_pk",
+            "model_pk",
+            "indexing_mode",
+            "include_child_notes"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Parent bibliographic item. References items.item_pk."
+        },
+        {
+          "name": "model_pk",
+          "ordinal": 2,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 2,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Model used for the requested coverage. References models.model_pk."
+        },
+        {
+          "name": "indexing_mode",
+          "ordinal": 3,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 3,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Requested scope. abstract covers the summary. intermediate adds every attached HTML snapshot. full also adds all attached PDFs, including supplements."
+        },
+        {
+          "name": "include_child_notes",
+          "ordinal": 4,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 4,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "1 adds every child note to the requested sources in any mode. 0 excludes notes. EPUB is outside all six configurations."
+        },
+        {
+          "name": "indexed_at",
+          "ordinal": 5,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "ISO 8601 UTC timestamp of the last successful coverage for this exact configuration. NULL until first success. A verified empty read (N5) is a success."
+        },
+        {
+          "name": "was_truncated",
+          "ordinal": 6,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "1 records a configured passage limit. A limit alone is not a failure. The writer preserves the relevant result across an unsuccessful refresh."
+        },
+        {
+          "name": "needs_update",
+          "ordinal": 7,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "1 marks pending work, including a change notification or the removal of passages this configuration required. It does not start indexing."
+        },
+        {
+          "name": "needs_retry",
+          "ordinal": 8,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": "0",
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "1 records an unresolved incident for this configuration, including a failed first attempt. It can coexist with needs_update."
+        }
+      ],
+      "create_sql": "CREATE TABLE item_models (\n    item_pk             INTEGER NOT NULL,\n    model_pk            INTEGER NOT NULL,\n    indexing_mode       TEXT NOT NULL CHECK (indexing_mode IN ('abstract', 'intermediate', 'full')),\n    include_child_notes INTEGER NOT NULL CHECK (include_child_notes IN (0, 1)),\n    indexed_at          TEXT CHECK (indexed_at IS NULL OR length(trim(indexed_at)) > 0),\n    was_truncated       INTEGER NOT NULL DEFAULT 0 CHECK (was_truncated IN (0, 1)),\n    needs_update        INTEGER NOT NULL DEFAULT 0 CHECK (needs_update IN (0, 1)),\n    needs_retry         INTEGER NOT NULL DEFAULT 0 CHECK (needs_retry IN (0, 1)),\n    PRIMARY KEY (item_pk, model_pk, indexing_mode, include_child_notes),\n    FOREIGN KEY (item_pk)  REFERENCES items(item_pk)   ON DELETE CASCADE,\n    FOREIGN KEY (model_pk) REFERENCES models(model_pk) ON DELETE RESTRICT\n)"
+    },
+    {
+      "name": "chunks",
+      "description": "One passage and its embedding for an item and model, shared by that model's configurations.",
+      "notes": [
+        "Source keys refer to Zotero through its API. Preserve verified passages on uncertain reads. No foreign key to a configuration is appropriate because one passage can serve several configurations.",
+        "When reducing scope, remove only excluded passage types for the targeted item and model. Disabling child notes removes note passages. Flag only configurations that lost required passages, in the same transaction.",
+        "Filter the four columns of a configuration key before joining it to chunks, or aggregate separately to avoid counting the same passage more than once."
+      ],
+      "column_count": 14,
+      "strict": false,
+      "without_rowid": false,
+      "primary_key": [
+        "item_pk",
+        "chunk_index",
+        "model_pk"
+      ],
+      "unique_constraints": [],
+      "foreign_keys": [
+        {
+          "columns": [
+            "model_pk"
+          ],
+          "referenced_table": "models",
+          "referenced_columns": [
+            "model_pk"
+          ],
+          "on_update": "NO ACTION",
+          "on_delete": "RESTRICT"
+        },
+        {
+          "columns": [
+            "item_pk"
+          ],
+          "referenced_table": "items",
+          "referenced_columns": [
+            "item_pk"
+          ],
+          "on_update": "NO ACTION",
+          "on_delete": "CASCADE"
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_chunks_item_pk",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "item_pk"
+          ],
+          "description": "All passages of one parent across models. Retained from v33."
+        },
+        {
+          "name": "idx_chunks_model_item_source",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "model_pk",
+            "item_pk",
+            "source_type"
+          ],
+          "description": "Proposed lookup for passages by model, item and source type, including scoped removals."
+        },
+        {
+          "name": "idx_chunks_page_number",
+          "origin": "c",
+          "unique": false,
+          "columns": [
+            "page_number"
+          ],
+          "description": "Passages by physical page. Retained from v33."
+        },
+        {
+          "name": "sqlite_autoindex_chunks_1",
+          "origin": "pk",
+          "unique": true,
+          "columns": [
+            "item_pk",
+            "chunk_index",
+            "model_pk"
+          ],
+          "description": null
+        }
+      ],
+      "columns": [
+        {
+          "name": "item_pk",
+          "ordinal": 1,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 1,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Parent bibliographic item. References items.item_pk."
+        },
+        {
+          "name": "chunk_index",
+          "ordinal": 2,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 2,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zero-based position within the complete passage set for this item and model. Gaps are allowed. Positions are shared across source types."
+        },
+        {
+          "name": "model_pk",
+          "ordinal": 3,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 3,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Embedding space for this vector. References models.model_pk."
+        },
+        {
+          "name": "source_type",
+          "ordinal": 4,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Origin of the passage. summary is the title and abstract together, html is an attached snapshot, pdf is an attached PDF, and note is a child note."
+        },
+        {
+          "name": "chunk_text",
+          "ordinal": 5,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Passage before any model-specific prefix. NULL means no passage text was retained."
+        },
+        {
+          "name": "text_source",
+          "ordinal": 6,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Required content classification such as summary, content, methods, findings or note. The classifier vocabulary can evolve independently of source_type."
+        },
+        {
+          "name": "embedding",
+          "ordinal": 7,
+          "sqlite_type": "TEXT",
+          "declared_not_null": true,
+          "nullable": false,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Base64 text encoding of Float32Array bytes. Reject empty and all-space values. The writer validates the encoding, decoded length and model compatibility."
+        },
+        {
+          "name": "page_number",
+          "ordinal": 8,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "One-based physical PDF page if verified. NULL for unknown locations, estimated pages and non-PDF sources."
+        },
+        {
+          "name": "paragraph_index",
+          "ordinal": 9,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zero-based integer position in the extraction context. NULL when unavailable."
+        },
+        {
+          "name": "start_char",
+          "ordinal": 10,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Inclusive, zero-based UTF-16 offset in the source text. The position may be approximate. NULL when unavailable."
+        },
+        {
+          "name": "end_char",
+          "ordinal": 11,
+          "sqlite_type": "INTEGER",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Exclusive, zero-based UTF-16 offset in the source text. NULL when unavailable. If both bounds are known, end_char must be at least start_char."
+        },
+        {
+          "name": "bbox",
+          "ordinal": 12,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Optional JSON array [left, top, right, bottom] for a passage location. NULL when unavailable."
+        },
+        {
+          "name": "note_key",
+          "ordinal": 13,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zotero child note key. Required only for note passages. Resolve it in the parent library and verify ownership."
+        },
+        {
+          "name": "attachment_key",
+          "ordinal": 14,
+          "sqlite_type": "TEXT",
+          "declared_not_null": false,
+          "nullable": true,
+          "default_sql": null,
+          "pk_position": 0,
+          "rowid_alias": false,
+          "autoincrement": false,
+          "description": "Zotero attachment key. Required for every html or pdf passage, including cached text. Extract and split each attachment separately."
+        }
+      ],
+      "create_sql": "CREATE TABLE chunks (\n    item_pk         INTEGER NOT NULL,\n    chunk_index     INTEGER NOT NULL CHECK (typeof(chunk_index) = 'integer' AND chunk_index >= 0),\n    model_pk        INTEGER NOT NULL,\n    source_type     TEXT NOT NULL CHECK (source_type IN ('summary', 'html', 'pdf', 'note')),\n    chunk_text      TEXT,\n    text_source     TEXT NOT NULL,\n    embedding       TEXT NOT NULL CHECK (length(trim(embedding)) > 0),\n    page_number     INTEGER,\n    paragraph_index INTEGER,\n    start_char      INTEGER,\n    end_char        INTEGER,\n    bbox            TEXT,\n    note_key        TEXT,\n    attachment_key  TEXT,\n    PRIMARY KEY (item_pk, chunk_index, model_pk),\n    FOREIGN KEY (item_pk)  REFERENCES items(item_pk)   ON DELETE CASCADE,\n    FOREIGN KEY (model_pk) REFERENCES models(model_pk) ON DELETE RESTRICT,\n    CONSTRAINT ck_chunks_paragraph CHECK (\n        paragraph_index IS NULL OR\n        (typeof(paragraph_index) = 'integer' AND paragraph_index >= 0)\n    ),\n    CONSTRAINT ck_chunks_start CHECK (\n        start_char IS NULL OR (typeof(start_char) = 'integer' AND start_char >= 0)\n    ),\n    CONSTRAINT ck_chunks_end CHECK (\n        end_char IS NULL OR (typeof(end_char) = 'integer' AND end_char >= 0)\n    ),\n    CONSTRAINT ck_chunks_range CHECK (\n        start_char IS NULL OR end_char IS NULL OR end_char >= start_char\n    ),\n    CONSTRAINT ck_chunks_origin CHECK (\n        (source_type = 'summary' AND note_key IS NULL AND attachment_key IS NULL)\n        OR (source_type = 'note' AND note_key IS NOT NULL AND length(trim(note_key)) > 0\n            AND attachment_key IS NULL)\n        OR (source_type IN ('html', 'pdf') AND note_key IS NULL\n            AND attachment_key IS NOT NULL AND length(trim(attachment_key)) > 0)\n    ),\n    CONSTRAINT ck_chunks_pdf_page CHECK (\n        page_number IS NULL OR\n        (source_type = 'pdf' AND typeof(page_number) = 'integer' AND page_number >= 1)\n    )\n)"
+    }
+  ]
+}
