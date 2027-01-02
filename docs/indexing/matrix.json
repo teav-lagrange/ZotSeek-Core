@@ -1,0 +1,3709 @@
+{
+  "title": "ZotSeek-Core indexing behavior",
+  "revision": "0.6",
+  "date": "2027-01-02",
+  "status": "Target behavior for design review. No native Zotero 11 results are claimed.",
+  "baseline": "SQLite v33 through 2.1.0-alpha-9. Use the released alpha-8 fixture specified in #225 for the baseline.",
+  "proposed_sql_revision": "a254b303",
+  "issues": [
+    265,
+    219,
+    223,
+    224,
+    226
+  ],
+  "key": [
+    "library_key",
+    "item_key",
+    "model_id",
+    "indexing_mode",
+    "include_child_notes"
+  ],
+  "rules": {
+    "scope": "Resolve the request by library and item keys, model, mode and notes. Include every requested attachment and child note. An unavailable attachment is outstanding work. Missing attachment types are harmless. EPUB stays outside the request.",
+    "read": "Read the full request on retry, preserving separate sources even on cache fallback. Keep each verified attachment or note key and any verified page links.",
+    "coverage": "Record each completed attempt in item_models for the selected configuration. Only success advances indexed_at. Both a complete verified empty read and a configured cap count as success.",
+    "scope_change": "Filter out-of-scope passages immediately. Only an explicitly confirmed reduction may remove them. In one transaction, delete just those passages for the item and model and set needs_update only on configurations that lost required content. Keep past successes and incidents. Start no pass merely because the scope shrank.",
+    "exclusion": "Suspend indexing during exclusion. Keep passages, coverage and incidents. Reevaluate after tag removal. Book filtering has separate search semantics.",
+    "notifications": "Flag affected existing configurations even when automation is off. Changes to preferences alone prove neither an indexing attempt nor a change to the sources.",
+    "persistence": "On restart, restore committed facts and reassess external evidence. Keep no attempt log, persistent per-source diagnosis or source coverage ratio.",
+    "counts": "Measure searchability, successful coverage, open incidents and pass results separately. Count once per library, item and model within an explicit request.",
+    "unknown": "A date and zero passages do not prove an empty read. Without evidence, withhold coverage and recheck the full request on the next useful pass."
+  },
+  "decisions": {
+    "A2": "When no sources are added or removed, keep the verified result for the old request until a pass confirms equivalence, freshness, limits and model. Date that check for the new configuration and reuse verified vectors. A setting alone creates no success or pending work.",
+    "A3": "During first coverage add verified passages without overwriting reliable shared content. On a failed refresh defer replacement of the item, except for confirmed removals. Retry the full request.",
+    "A4": "Group notifications for the same change and allow one automatic attempt. Neither startup nor needs_retry retriggers an attempt. A new signal or explicit Update or Repair permits another read.",
+    "A5": "Only a complete verified empty request earns N5. An empty cache alone proves nothing. If evidence is missing after restart, use UNKNOWN and recheck on the next useful pass.",
+    "A6": "Wait for unresolved identities. On confirmed loss of group access, hide results and exclude the group from counts across all clients. Retain the data pending a separate purge policy. Confirm permanent item deletion before cleanup.",
+    "A7": "Separate searchable, covered, pending and ready for the same scope from the outcome of a pass. Introduce the new measures through a shared versioned client contract. Preserve pipeline readiness separately.",
+    "A8": "Freeze scope, model, mode, notes and limits at launch. Repair uses a confirmed request. Automatic indexing defers only items that would lose passages from a scope reduction. Hide excluded types immediately. Confirm before deleting."
+  },
+  "commands": {
+    "index_update_automatic": "Current preferences at launch",
+    "complete_model": "Current preferences for the target model",
+    "repair": "Explicitly confirmed configuration",
+    "rebuild": "Current preferences for new content. Confirm a global rebuild separately.",
+    "resume": "Restore the original request or reconfirm. Recheck permissions before reading sources."
+  },
+  "counts": {
+    "scope": "Deduplicate eligible parents by library_key and item_key for one model, mode and note setting. Include N0 for a library inventory. Apply the same access, collection, book and source filters as search. Report incomplete resolution. Count the facts underneath N8 while excluding it from the pass.",
+    "searchable": "Number of parents with at least one usable passage in this scope.",
+    "covered": "Number of parents currently satisfying the request, including capped and verified empty successes.",
+    "pending": "Number of parents with an unresolved retry flag in this configuration.",
+    "ready": "searchable > 0",
+    "order": [
+      "searchable",
+      "covered",
+      "pending"
+    ],
+    "per_parent": {
+      "N0": [
+        0,
+        0,
+        0
+      ],
+      "N1": [
+        0,
+        0,
+        1
+      ],
+      "N2": [
+        1,
+        0,
+        1
+      ],
+      "N3": [
+        1,
+        1,
+        0
+      ],
+      "N4": [
+        1,
+        1,
+        0
+      ],
+      "N5": [
+        0,
+        1,
+        0
+      ],
+      "N6": [
+        "P",
+        0,
+        0
+      ],
+      "N7": [
+        "P",
+        0,
+        1
+      ],
+      "N8": "Use the underlying facts.",
+      "UNKNOWN": "Count only demonstrated facts. No assumed success or incident.",
+      "WAIT": "Defer resolution.",
+      "OUT": "Exclude from this scope."
+    }
+  },
+  "status_meanings": {
+    "agreed": "Illustrates a decision. Native verification remains separate.",
+    "proposed": "Additional scenario for review. Its detailed expectations still need confirmation.",
+    "rejected": "Counterexample only. Its state can look correct while the write violates the decision."
+  },
+  "interpretation": "Read initial_profile to get initial_state. Start the effect from target_profile for effective_request. If X=1, skip effects listed in blocked_effects_when_excluded. Otherwise apply effect.set and preserve all other facts. Select the first matching priority, matching every listed field and accepting any member of a list. Independently verify the write, visibility and cross-configuration consequences in action and check. Rejected rows are counterexamples.",
+  "request_codes": "A and B are distinct models. R means Summary, I Intermediate and T Full text. + includes child notes and - excludes them. The effective request can differ from a preference awaiting verification. Repair can explicitly target a different configuration.",
+  "states": {
+    "N0": {
+      "symbol": "",
+      "name": "Not yet indexed",
+      "accessible_label": "Core has no indexing result or known incident for this request."
+    },
+    "N1": {
+      "symbol": "⚠︎",
+      "name": "Initial indexing failed",
+      "accessible_label": "No searchable passages are available. Retry indexing."
+    },
+    "N2": {
+      "symbol": "◌",
+      "name": "First coverage incomplete",
+      "accessible_label": "Some passages are searchable. Initial coverage remains incomplete."
+    },
+    "N3": {
+      "symbol": "✓",
+      "name": "Request satisfied",
+      "accessible_label": "Core processed the full request without truncation."
+    },
+    "N4": {
+      "symbol": "◐",
+      "name": "Configured limit reached",
+      "accessible_label": "A configured limit shortened the text. Raise the limit and repair if needed."
+    },
+    "N5": {
+      "symbol": "",
+      "name": "Verified empty",
+      "accessible_label": "Core completed the read and verified that the request has no usable text."
+    },
+    "N6": {
+      "symbol": "↻",
+      "name": "Update needed",
+      "accessible_label": "A relevant change or a wider request needs processing."
+    },
+    "N7": {
+      "symbol": "⚠︎",
+      "name": "Refresh failed",
+      "accessible_label": "The last refresh failed after earlier coverage. Check which passages remain searchable."
+    },
+    "N8": {
+      "symbol": "⊘",
+      "name": "Excluded",
+      "accessible_label": "The exclusion tag suspends indexing. Existing passages may remain searchable."
+    },
+    "OUT": {
+      "symbol": "",
+      "name": "Outside scope",
+      "accessible_label": "Do not assign an item status to this row."
+    },
+    "WAIT": {
+      "symbol": "",
+      "name": "Pending context",
+      "accessible_label": "Wait for the library or item to resolve."
+    },
+    "UNKNOWN": {
+      "symbol": "",
+      "name": "Check evidence",
+      "accessible_label": "The available evidence cannot establish prior coverage or a cause."
+    }
+  },
+  "transient_source_outcomes": {
+    "S0": {
+      "name": "Pending",
+      "symbol": ""
+    },
+    "S1": {
+      "name": "Failed without passages",
+      "symbol": "⚠︎"
+    },
+    "S2": {
+      "name": "First partial read",
+      "symbol": "◌"
+    },
+    "S3": {
+      "name": "Processed",
+      "symbol": "✓"
+    },
+    "S4": {
+      "name": "Limited",
+      "symbol": "◐"
+    },
+    "S5": {
+      "name": "Verified empty",
+      "symbol": "∅"
+    },
+    "S6": {
+      "name": "Recheck needed",
+      "symbol": "↻"
+    },
+    "S7": {
+      "name": "Reread failed",
+      "symbol": "⚠︎"
+    },
+    "S8": {
+      "name": "Outside request",
+      "symbol": "–"
+    },
+    "S9": {
+      "name": "Removal confirmed",
+      "symbol": "×"
+    }
+  },
+  "example_inventory": {
+    "summary": 1,
+    "html": 2,
+    "pdf": 3,
+    "note": 4,
+    "epub": 1
+  },
+  "configurations": {
+    "R-": {
+      "indexing_mode": "abstract",
+      "include_child_notes": 0,
+      "sources": [
+        "summary"
+      ]
+    },
+    "R+": {
+      "indexing_mode": "abstract",
+      "include_child_notes": 1,
+      "sources": [
+        "summary",
+        "note"
+      ]
+    },
+    "I-": {
+      "indexing_mode": "intermediate",
+      "include_child_notes": 0,
+      "sources": [
+        "summary",
+        "html"
+      ]
+    },
+    "I+": {
+      "indexing_mode": "intermediate",
+      "include_child_notes": 1,
+      "sources": [
+        "summary",
+        "html",
+        "note"
+      ]
+    },
+    "T-": {
+      "indexing_mode": "full",
+      "include_child_notes": 0,
+      "sources": [
+        "summary",
+        "html",
+        "pdf"
+      ]
+    },
+    "T+": {
+      "indexing_mode": "full",
+      "include_child_notes": 1,
+      "sources": [
+        "summary",
+        "html",
+        "pdf",
+        "note"
+      ]
+    }
+  },
+  "notifications": {
+    "Summary": [
+      "summary"
+    ],
+    "HTML snapshot": [
+      "html"
+    ],
+    "PDF or supplement": [
+      "pdf"
+    ],
+    "Child note": [
+      "note"
+    ],
+    "EPUB": [
+      "epub"
+    ]
+  },
+  "facts": {
+    "context": "Evaluate parent items. Resolve row type and library access first.",
+    "X": "Exclusion tag present.",
+    "H": "At least one successful read for this exact configuration. Proposed storage is indexed_at IS NOT NULL.",
+    "R": "An incident remains open (needs_retry).",
+    "U": "A relevant change is pending (needs_update).",
+    "E": "An extension adds real work before the first attempt.",
+    "P": "At least one passage is searchable for this request and model before any additional client filter. Use the same access and source checks as search. A vector alone is insufficient.",
+    "V": "A complete read proved that the whole request had no usable text.",
+    "L": "A configured limit truncated the text (was_truncated).",
+    "K": "Evidence is sufficient to interpret the history. A known fresh request has K=1 and H=0. Inconsistent combinations can still reach P14."
+  },
+  "profiles": {
+    "new": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "failed": {
+      "X": 0,
+      "H": 0,
+      "R": 1,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "partial": {
+      "X": 0,
+      "H": 0,
+      "R": 1,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "covered": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "limited": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 1,
+      "K": 1,
+      "context": "parent"
+    },
+    "empty": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 1,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "changed": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 1,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "wider": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 1,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "retry": {
+      "X": 0,
+      "H": 1,
+      "R": 1,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "retry_changed": {
+      "X": 0,
+      "H": 1,
+      "R": 1,
+      "U": 1,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "retry_no_passage": {
+      "X": 0,
+      "H": 1,
+      "R": 1,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "excluded": {
+      "X": 1,
+      "H": 1,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "excluded_partial": {
+      "X": 1,
+      "H": 0,
+      "R": 1,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "excluded_changed": {
+      "X": 1,
+      "H": 1,
+      "R": 0,
+      "U": 1,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "excluded_failed": {
+      "X": 1,
+      "H": 1,
+      "R": 1,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "uncertain": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 0,
+      "context": "parent"
+    },
+    "inconsistent": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "unknown": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 0,
+      "context": "parent"
+    },
+    "loading": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "loading"
+    },
+    "unresolved": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "unresolved"
+    },
+    "access_lost": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "access_lost"
+    },
+    "removed": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "removed"
+    },
+    "child": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "child"
+    },
+    "no_success": {
+      "X": 0,
+      "H": 0,
+      "R": 0,
+      "U": 0,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "initial_retry_changed": {
+      "X": 0,
+      "H": 0,
+      "R": 1,
+      "U": 1,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    },
+    "limited_changed": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 1,
+      "E": 0,
+      "P": 1,
+      "V": 0,
+      "L": 1,
+      "K": 1,
+      "context": "parent"
+    },
+    "missing_passages": {
+      "X": 0,
+      "H": 1,
+      "R": 0,
+      "U": 1,
+      "E": 0,
+      "P": 0,
+      "V": 0,
+      "L": 0,
+      "K": 1,
+      "context": "parent"
+    }
+  },
+  "effects": {
+    "success": {
+      "set": {
+        "H": 1,
+        "P": 1,
+        "V": 0,
+        "L": 0,
+        "U": 0,
+        "R": 0,
+        "E": 0,
+        "K": 1
+      },
+      "action": "Record success and verify the requested passages and their keys. Clear both flags for this request unless a newer change is pending."
+    },
+    "capped": {
+      "set": {
+        "H": 1,
+        "P": 1,
+        "V": 0,
+        "L": 1,
+        "U": 0,
+        "R": 0,
+        "E": 0,
+        "K": 1
+      },
+      "action": "Record a limited success. Keep the passages allowed by the cap and reassess if it rises."
+    },
+    "verified_empty": {
+      "set": {
+        "H": 1,
+        "P": 0,
+        "V": 1,
+        "L": 0,
+        "U": 0,
+        "R": 0,
+        "E": 0,
+        "K": 1
+      },
+      "action": "Date a verified empty read of the entire request. Preserve any concurrent change. Do not invent content."
+    },
+    "fail_with_passages": {
+      "set": {
+        "R": 1,
+        "E": 0,
+        "P": 1,
+        "V": 0
+      },
+      "action": "Preserve verified passages, keys, page links and prior success. On first coverage, keep safe additions. On a failed refresh, defer replacement except for confirmed removals. Leave pending changes intact."
+    },
+    "fail_without_passages": {
+      "set": {
+        "R": 1,
+        "E": 0,
+        "P": 0,
+        "V": 0
+      },
+      "action": "Record the incident without advancing success. No passages are usable. Uncertainty alone never justifies deleting content."
+    },
+    "notify": {
+      "set": {
+        "U": 1
+      },
+      "action": "Flag affected configurations. A notification alone removes no passages. Recheck all requested sources on the next useful pass."
+    },
+    "concurrent_change": {
+      "set": {
+        "H": 1,
+        "P": 1,
+        "V": 0,
+        "L": 0,
+        "U": 1,
+        "R": 0,
+        "E": 0
+      },
+      "action": "Commit the processed version and keep the newer change pending."
+    },
+    "rollback": {
+      "set": {},
+      "action": "Roll back uncommitted writes. Reload the previous state and cache. Retry without duplicating passages."
+    },
+    "unchanged": {
+      "set": {},
+      "action": "Preserve the current data. Skip writes unless something changed or a useful retry is due."
+    },
+    "narrow": {
+      "set": {},
+      "action": "Filter out-of-scope passages immediately. Only an explicitly confirmed reduction may remove them. In one transaction, delete just those passages for the item and model and set needs_update only on configurations that lost required content. Keep past successes and incidents. Start no pass merely because the scope shrank."
+    },
+    "widen": {
+      "set": {
+        "E": 1
+      },
+      "action": "Determine whether new sources require work. Reassess searchable passages. Do not synthesize success."
+    },
+    "select": {
+      "set": {},
+      "action": "Read the selected configuration’s own evidence. Do not transfer coverage across configurations or models."
+    },
+    "exclude": {
+      "set": {
+        "X": 1
+      },
+      "action": "Keep success, pending flags and passages while the tag suspends indexing."
+    },
+    "include": {
+      "set": {
+        "X": 0
+      },
+      "action": "Recheck flags, usable content and changes since exclusion. Removing the tag creates no passages."
+    },
+    "context": {
+      "set": {},
+      "action": "Reevaluate access, identity and historical evidence. Preserve local content while resolution or retention is pending."
+    },
+    "remove": {
+      "set": {
+        "H": 0,
+        "R": 0,
+        "U": 0,
+        "P": 0,
+        "L": 0,
+        "V": 0,
+        "E": 0,
+        "X": 0,
+        "context": "removed"
+      },
+      "action": "Remove the identified parent and its data only after confirmed deletion. Repeated removal has no further effect."
+    },
+    "retry_unchanged": {
+      "set": {},
+      "action": "Keep the incident and verified content. Do not advance the last successful date. Retry the entire request after a useful trigger."
+    },
+    "partial_progress": {
+      "set": {
+        "R": 1,
+        "E": 0,
+        "P": 1,
+        "V": 0
+      },
+      "action": "Add the newly verified passage once, preserving earlier verified pages and links. Keep the incident open without dating a success."
+    },
+    "confirm_equivalence": {
+      "set": {
+        "H": 1,
+        "P": 1,
+        "V": 0,
+        "L": 0,
+        "U": 0,
+        "R": 0,
+        "E": 0,
+        "K": 1
+      },
+      "action": "For the unrestricted request in T98, date the successful verification and reuse the compatible vectors. Use capped or verified_empty for those outcomes instead."
+    },
+    "defer_replacement": {
+      "set": {
+        "R": 1,
+        "E": 0,
+        "P": 1,
+        "V": 0
+      },
+      "action": "Record the failed refresh. Do not publish the changed summary or replace existing verified passages. Retain the prior success and retry the entire request."
+    },
+    "rejected_split_write": {
+      "set": {
+        "R": 1,
+        "E": 0,
+        "P": 1,
+        "V": 0
+      },
+      "action": "Rejected counterexample. A split write updates the summary despite the failed refresh of a required note. The N7 symbol cannot reveal this violation."
+    },
+    "remove_confirmed_source": {
+      "set": {
+        "R": 1,
+        "E": 0,
+        "P": 1,
+        "V": 0
+      },
+      "action": "Remove only the verified deleted source. Keep reliable remaining passages and the incident on the replacement. Never transfer text to the replacement key."
+    }
+  },
+  "blocked_effects_when_excluded": [
+    "success",
+    "capped",
+    "verified_empty",
+    "fail_with_passages",
+    "fail_without_passages",
+    "concurrent_change",
+    "partial_progress",
+    "confirm_equivalence",
+    "defer_replacement",
+    "rejected_split_write",
+    "remove_confirmed_source"
+  ],
+  "priorities": [
+    {
+      "id": "P01",
+      "when": {
+        "context": [
+          "child",
+          "removed",
+          "access_lost"
+        ]
+      },
+      "outcome": "OUT",
+      "status": "agreed"
+    },
+    {
+      "id": "P02",
+      "when": {
+        "context": [
+          "loading",
+          "unresolved"
+        ]
+      },
+      "outcome": "WAIT",
+      "status": "agreed"
+    },
+    {
+      "id": "P03",
+      "when": {
+        "X": 1
+      },
+      "outcome": "N8",
+      "status": "agreed"
+    },
+    {
+      "id": "P04",
+      "when": {
+        "K": 0
+      },
+      "outcome": "UNKNOWN",
+      "status": "agreed"
+    },
+    {
+      "id": "P05",
+      "when": {
+        "R": 1,
+        "H": 1
+      },
+      "outcome": "N7",
+      "status": "agreed"
+    },
+    {
+      "id": "P06",
+      "when": {
+        "R": 1,
+        "H": 0,
+        "P": 1
+      },
+      "outcome": "N2",
+      "status": "agreed"
+    },
+    {
+      "id": "P07",
+      "when": {
+        "R": 1,
+        "H": 0,
+        "P": 0
+      },
+      "outcome": "N1",
+      "status": "agreed"
+    },
+    {
+      "id": "P08",
+      "when": {
+        "U": 1
+      },
+      "outcome": "N6",
+      "status": "agreed"
+    },
+    {
+      "id": "P09",
+      "when": {
+        "E": 1
+      },
+      "outcome": "N6",
+      "status": "agreed"
+    },
+    {
+      "id": "P10",
+      "when": {
+        "H": 1,
+        "V": 1,
+        "P": 0,
+        "L": 0
+      },
+      "outcome": "N5",
+      "status": "agreed"
+    },
+    {
+      "id": "P11",
+      "when": {
+        "H": 1,
+        "P": 1,
+        "L": 1,
+        "V": 0
+      },
+      "outcome": "N4",
+      "status": "agreed"
+    },
+    {
+      "id": "P12",
+      "when": {
+        "H": 1,
+        "P": 1,
+        "L": 0,
+        "V": 0
+      },
+      "outcome": "N3",
+      "status": "agreed"
+    },
+    {
+      "id": "P13",
+      "when": {
+        "H": 0,
+        "P": 0,
+        "V": 0,
+        "L": 0
+      },
+      "outcome": "N0",
+      "status": "agreed"
+    },
+    {
+      "id": "P14",
+      "when": {},
+      "outcome": "UNKNOWN",
+      "status": "agreed"
+    }
+  ],
+  "views": {
+    "D09": [
+      "T06",
+      "T07",
+      "T08"
+    ],
+    "D01": [
+      "T01",
+      "T02",
+      "T03",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T12"
+    ]
+  },
+  "first_full_text_example": [
+    "T35",
+    "T36",
+    "T04",
+    "T05",
+    "T30"
+  ],
+  "cases": [
+    {
+      "id": "T01",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:R-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Indexing succeeds",
+      "condition": "The requested summary is usable on the first pass.",
+      "effect": "success",
+      "initial_state": "N0",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Record the first success for model A only."
+    },
+    {
+      "id": "T02",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Total failure",
+      "condition": "Reading or embedding fails entirely, leaving no passages.",
+      "effect": "fail_without_passages",
+      "initial_state": "N0",
+      "expected": "N1",
+      "priority": "P07",
+      "check": "Keep the attempt row with a null indexed_at. Restarting must not restore N0."
+    },
+    {
+      "id": "T03",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        186
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Partial failure",
+      "condition": "The summary is usable, but the requested PDF is inaccessible on the first pass.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "The summary is searchable. The PDF remains pending and full text coverage has not succeeded."
+    },
+    {
+      "id": "T04",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        221
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "No progress",
+      "condition": "Another attempt over the entire scope fails. Passages remain usable.",
+      "effect": "retry_unchanged",
+      "initial_state": "N2",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Another attempt alone cannot turn N2 into N7."
+    },
+    {
+      "id": "T05",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        186
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Retry succeeds",
+      "condition": "The PDF becomes available again. All requested sources are verified.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Check the attachment key and page, then repeat the pass with no changes."
+    },
+    {
+      "id": "T06",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "PDF changes",
+      "condition": "An attached PDF changes after successful full text coverage.",
+      "effect": "notify",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Flag existing full text configurations for each affected model. Keep verified passages."
+    },
+    {
+      "id": "T07",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Reread fails",
+      "condition": "The previously verified PDF becomes unreadable during Update.",
+      "effect": "fail_with_passages",
+      "initial_state": "N6",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Check that the old text remains searchable. The retry flag takes precedence over the update flag."
+    },
+    {
+      "id": "T08",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry_changed",
+      "target_profile": "retry_changed",
+      "event": "Repair succeeds",
+      "condition": "Repair succeeds for the same scope and no further change occurs.",
+      "effect": "success",
+      "initial_state": "N7",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Clear both flags for this configuration only."
+    },
+    {
+      "id": "T09",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Exclusion tag added",
+      "condition": "The exclusion tag is applied to an item with successful coverage.",
+      "effect": "exclude",
+      "initial_state": "N3",
+      "expected": "N8",
+      "priority": "P03",
+      "check": "Distinguish the exclusion tag from the book filter."
+    },
+    {
+      "id": "T10",
+      "family": "Item lifecycle",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "excluded",
+      "target_profile": "excluded",
+      "event": "Exclusion tag removed",
+      "condition": "There is no underlying change or failure.",
+      "effect": "include",
+      "initial_state": "N8",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Reevaluate the facts. In this case the result is N3."
+    },
+    {
+      "id": "T11",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Passage limit only",
+      "condition": "A passage limit alone accounts for the omitted text.",
+      "effect": "capped",
+      "initial_state": "N0",
+      "expected": "N4",
+      "priority": "P11",
+      "check": "Show no failure warning."
+    },
+    {
+      "id": "T12",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Empty read confirmed",
+      "condition": "A complete read of every requested source finds no usable text.",
+      "effect": "verified_empty",
+      "initial_state": "N0",
+      "expected": "N5",
+      "priority": "P10",
+      "check": "Record the success timestamp. Leave the cell blank and give it a distinct accessible label."
+    },
+    {
+      "id": "T13",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "failed",
+      "target_profile": "failed",
+      "event": "Another total failure",
+      "condition": "A further pass still yields no passages.",
+      "effect": "retry_unchanged",
+      "initial_state": "N1",
+      "expected": "N1",
+      "priority": "P07",
+      "check": "N1 remains visible after restart."
+    },
+    {
+      "id": "T14",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "failed",
+      "target_profile": "failed",
+      "event": "Summary recovered",
+      "condition": "The summary becomes usable. The PDF remains inaccessible.",
+      "effect": "fail_with_passages",
+      "initial_state": "N1",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep the summary and leave indexed_at null."
+    },
+    {
+      "id": "T15",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "failed",
+      "target_profile": "failed",
+      "event": "Full recovery",
+      "condition": "Core detects the return of the sources and a new pass succeeds.",
+      "effect": "success",
+      "initial_state": "N1",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep no per-attachment diagnostics across sessions."
+    },
+    {
+      "id": "T16",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Recovery with a limit",
+      "condition": "All incidents are resolved. Only a configured limit applies.",
+      "effect": "capped",
+      "initial_state": "N2",
+      "expected": "N4",
+      "priority": "P11",
+      "check": "Count this limited coverage as a prior success."
+    },
+    {
+      "id": "T17",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "No passages remain",
+      "condition": "Before any success, all passages are confirmed unavailable and the incident remains open.",
+      "effect": "fail_without_passages",
+      "initial_state": "N2",
+      "expected": "N1",
+      "priority": "P07",
+      "check": "An uncertain read alone never justifies this transition."
+    },
+    {
+      "id": "T18",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "failed",
+      "target_profile": "failed",
+      "event": "Verified empty read",
+      "condition": "A new read of the entire scope confirms that there is no text.",
+      "effect": "verified_empty",
+      "initial_state": "N1",
+      "expected": "N5",
+      "priority": "P10",
+      "check": "The attempt succeeded even though it produced no vectors."
+    },
+    {
+      "id": "T19",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Removal verified",
+      "condition": "Removal of the last usable content is confirmed. A complete check finds the remaining sources empty.",
+      "effect": "verified_empty",
+      "initial_state": "N2",
+      "expected": "N5",
+      "priority": "P10",
+      "check": "Confirm both identity and removal before deleting passages."
+    },
+    {
+      "id": "T20",
+      "family": "Initial coverage",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "failed",
+      "target_profile": "failed",
+      "event": "Success within a limit",
+      "condition": "Embedding succeeds. Passages are searchable and only the configured limit reduces the text.",
+      "effect": "capped",
+      "initial_state": "N1",
+      "expected": "N4",
+      "priority": "P11",
+      "check": "Record the first success timestamp."
+    },
+    {
+      "id": "T21",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "limited",
+      "target_profile": "limited",
+      "event": "Limit raised",
+      "condition": "A limit that actually constrained the index is raised.",
+      "effect": "notify",
+      "initial_state": "N4",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Check the limit for notes separately."
+    },
+    {
+      "id": "T22",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "empty",
+      "target_profile": "empty",
+      "event": "Text added",
+      "condition": "An abstract is added to a previously empty item.",
+      "effect": "notify",
+      "initial_state": "N5",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "The verified empty read still counts as a prior success."
+    },
+    {
+      "id": "T23",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Update succeeds",
+      "condition": "Content has changed and the new read completes.",
+      "effect": "success",
+      "initial_state": "N6",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Advance indexed_at only after validation."
+    },
+    {
+      "id": "T24",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Limited success",
+      "condition": "Update reaches the configured limit without error.",
+      "effect": "capped",
+      "initial_state": "N6",
+      "expected": "N4",
+      "priority": "P11",
+      "check": "Indicate truncation without reporting an incident."
+    },
+    {
+      "id": "T25",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Removal confirmed",
+      "condition": "All deletions are confirmed and a full reread finds the entire scope empty.",
+      "effect": "verified_empty",
+      "initial_state": "N6",
+      "expected": "N5",
+      "priority": "P10",
+      "check": "A cache failure alone must never trigger deletion."
+    },
+    {
+      "id": "T26",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "No usable passages",
+      "condition": "After a previous success, Update fails and no usable passages remain.",
+      "effect": "fail_without_passages",
+      "initial_state": "N6",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Do not promise access to an earlier version."
+    },
+    {
+      "id": "T27",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Persistent failure",
+      "condition": "The refresh fails again for the same scope.",
+      "effect": "retry_unchanged",
+      "initial_state": "N7",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Preserve the last success timestamp and verified passage availability."
+    },
+    {
+      "id": "T28",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Retry with a limit",
+      "condition": "Repair resolves the incident under a deliberately configured limit.",
+      "effect": "capped",
+      "initial_state": "N7",
+      "expected": "N4",
+      "priority": "P11",
+      "check": "Show the limit again."
+    },
+    {
+      "id": "T29",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Empty after retry",
+      "condition": "After a confirmed removal, the retry establishes that the entire scope is empty.",
+      "effect": "verified_empty",
+      "initial_state": "N7",
+      "expected": "N5",
+      "priority": "P10",
+      "check": "The successful empty read clears the retry flag."
+    },
+    {
+      "id": "T30",
+      "family": "Refresh and repair",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Repair fails",
+      "condition": "Without prior notification, Repair on an up-to-date item fails to reread a previously indexed PDF.",
+      "effect": "fail_with_passages",
+      "initial_state": "N3",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Allow the check even when metadata has not changed."
+    },
+    {
+      "id": "T31",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "no_success",
+      "event": "Add snapshots",
+      "condition": "An item with summary coverage switches to intermediate mode for the first time. Snapshots are attached.",
+      "effect": "widen",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P09",
+      "check": "Check the actual inventory. Record no failure before an attempt."
+    },
+    {
+      "id": "T32",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "wider",
+      "target_profile": "wider",
+      "event": "Snapshot unavailable",
+      "condition": "On the first intermediate request, a snapshot is inaccessible but the summary remains usable.",
+      "effect": "fail_with_passages",
+      "initial_state": "N6",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Reread each snapshot separately without concatenating their texts."
+    },
+    {
+      "id": "T33",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Snapshots restored",
+      "condition": "Both snapshots become accessible with their distinct keys.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Check that the previous success in summary mode is preserved."
+    },
+    {
+      "id": "T34",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "no_success",
+      "event": "Add PDFs",
+      "condition": "An item with intermediate coverage switches to full text for the first time with a PDF and a supplement.",
+      "effect": "widen",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P09",
+      "check": "Request all attachments regardless of order."
+    },
+    {
+      "id": "T35",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "no_success",
+      "event": "Summary to full text",
+      "condition": "The first full text request expands directly from summary mode and adds attachments to process.",
+      "effect": "widen",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P09",
+      "check": "Preserve the summary history. Do not invent a success timestamp for the new configuration."
+    },
+    {
+      "id": "T36",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "wider",
+      "target_profile": "wider",
+      "event": "Unreadable PDF on first pass",
+      "condition": "The summary remains available. Reading one of the requested PDFs fails.",
+      "effect": "fail_with_passages",
+      "initial_state": "N6",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "A previous success in another mode does not trigger N7."
+    },
+    {
+      "id": "T37",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "wider",
+      "target_profile": "wider",
+      "event": "Scope extension succeeds",
+      "condition": "The first pass over the expanded scope processes all attachments.",
+      "effect": "success",
+      "initial_state": "N6",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the two configurations’ successful outcomes separate."
+    },
+    {
+      "id": "T38",
+      "family": "Modes and extensions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "PDF added in the same mode",
+      "condition": "An attachment is added after successful full text coverage. The mode and note setting stay the same.",
+      "effect": "notify",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "If this PDF fails to open, show N7 because this request succeeded before. Do not assume prior passages for the new PDF."
+    },
+    {
+      "id": "T39",
+      "family": "Scope reductions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Remove PDF passages",
+      "condition": "The user confirms the reduction. The scope narrows from full text to intermediate. The snapshots remain valid.",
+      "effect": "narrow",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Remove PDF passages. Flag only configurations that lost required PDF passages."
+    },
+    {
+      "id": "T40",
+      "family": "Scope reductions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Remove HTML passages",
+      "condition": "The user confirms the reduction. The scope narrows from intermediate to an already covered summary.",
+      "effect": "narrow",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Remove HTML passages. Flag only Intermediate and Full text configurations that lost required passages."
+    },
+    {
+      "id": "T41",
+      "family": "Scope reductions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Remove PDF and HTML passages",
+      "condition": "The user confirms the reduction. The scope returns directly to summary mode with a valid summary. Both attachment types had passages.",
+      "effect": "narrow",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the summary and the Zotero files. Remove nothing from model B."
+    },
+    {
+      "id": "T42",
+      "family": "Scope reductions",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "changed",
+      "event": "Return to the wider scope",
+      "condition": "After a scope reduction, the previously covered full text configuration has U set.",
+      "effect": "select",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Full text succeeded earlier and T41 set U. The timestamp alone does not justify ✓."
+    },
+    {
+      "id": "T43",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:R+",
+      "initial_profile": "covered",
+      "target_profile": "no_success",
+      "event": "Enable child notes",
+      "condition": "Child notes are enabled for the first time with at least one unprocessed child note.",
+      "effect": "widen",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P09",
+      "check": "Process one note per key. Exclude standalone notes. Summary mode requires no PDF."
+    },
+    {
+      "id": "T44",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        220
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R+",
+      "initial_profile": "wider",
+      "target_profile": "wider",
+      "event": "Child note fails",
+      "condition": "The summary is available. Embedding a child note fails on its first request.",
+      "effect": "fail_with_passages",
+      "initial_state": "N6",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep the summary searchable and leave the first coverage incomplete until all requested notes succeed."
+    },
+    {
+      "id": "T45",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        220
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R+",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Child note recovered",
+      "condition": "The next attempt in summary mode processes the child note.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Read no PDFs. Check that the following pass rewrites nothing."
+    },
+    {
+      "id": "T46",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Disable child notes",
+      "condition": "The user confirms the reduction. The change applies to an item with valid coverage for the scope without notes.",
+      "effect": "narrow",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Remove note passages for this item and model. Flag only configurations that lost required notes. Leave the Zotero notes intact."
+    },
+    {
+      "id": "T47",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:R+",
+      "initial_profile": "covered",
+      "target_profile": "changed",
+      "event": "Re-enable child notes",
+      "condition": "Required note passages were removed after a previous success.",
+      "effect": "select",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "U remains set when notes are re-enabled. Recheck the entire request."
+    },
+    {
+      "id": "T48",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R+",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Note read fails after re-enabling notes",
+      "condition": "After T47, Core fails to reread a child note.",
+      "effect": "fail_with_passages",
+      "initial_state": "N6",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Distinguish this failure from the first attempt in T44."
+    },
+    {
+      "id": "T49",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R+",
+      "initial_profile": "retry_changed",
+      "target_profile": "retry_changed",
+      "event": "Child notes restored",
+      "condition": "The note content returns and all requested sources succeed.",
+      "effect": "success",
+      "initial_state": "N7",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Clear the flags only for the processed configuration with notes."
+    },
+    {
+      "id": "T50",
+      "family": "Child notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Child note outside the request",
+      "condition": "A child note changes while notes are disabled for this configuration.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Do not read the note body. The notification still applies to configurations with notes."
+    },
+    {
+      "id": "T51",
+      "family": "Exclusion",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Exclude an item with an open incident",
+      "condition": "The exclusion tag is added during incomplete initial coverage.",
+      "effect": "exclude",
+      "initial_state": "N2",
+      "expected": "N8",
+      "priority": "P03",
+      "check": "Keep the passages and the pending retry."
+    },
+    {
+      "id": "T52",
+      "family": "Exclusion",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "excluded_partial",
+      "target_profile": "excluded_partial",
+      "event": "Remove the exclusion tag",
+      "condition": "No operation resolved the incident during exclusion.",
+      "effect": "include",
+      "initial_state": "N8",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Show incomplete initial coverage again."
+    },
+    {
+      "id": "T53",
+      "family": "Exclusion",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "excluded",
+      "target_profile": "excluded",
+      "event": "Change during exclusion",
+      "condition": "A relevant notification arrives while the item is excluded.",
+      "effect": "notify",
+      "initial_state": "N8",
+      "expected": "N8",
+      "priority": "P03",
+      "check": "Set U without reading attachments or changing the symbol."
+    },
+    {
+      "id": "T54",
+      "family": "Exclusion",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "excluded_changed",
+      "target_profile": "excluded_changed",
+      "event": "Reveal a pending change",
+      "condition": "The exclusion tag is removed after a change during exclusion.",
+      "effect": "include",
+      "initial_state": "N8",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Retain the previous coverage history and show the pending work."
+    },
+    {
+      "id": "T55",
+      "family": "Exclusion",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "excluded_failed",
+      "target_profile": "excluded_failed",
+      "event": "Reveal an open incident",
+      "condition": "The refresh failed before exclusion.",
+      "effect": "include",
+      "initial_state": "N8",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Read the current flags when the tag is removed."
+    },
+    {
+      "id": "T56",
+      "family": "Exclusion",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "excluded",
+      "target_profile": "excluded",
+      "event": "Automatic pass during exclusion",
+      "condition": "Automatic indexing encounters an excluded item.",
+      "effect": "unchanged",
+      "initial_state": "N8",
+      "expected": "N8",
+      "priority": "P03",
+      "check": "Skip indexing. Check passage availability separately from eligibility for the pass."
+    },
+    {
+      "id": "T57",
+      "family": "Models",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "B:T-",
+      "initial_profile": "covered",
+      "target_profile": "new",
+      "event": "Select model B",
+      "condition": "Model A has coverage and model B has no history for this item.",
+      "effect": "select",
+      "initial_state": "N3",
+      "expected": "N0",
+      "priority": "P13",
+      "check": "Passages from A do not count for B."
+    },
+    {
+      "id": "T58",
+      "family": "Models",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "B:T-",
+      "effective_request": "B:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "First failure for model B",
+      "condition": "No passages are available for B after the first attempt.",
+      "effect": "fail_without_passages",
+      "initial_state": "N0",
+      "expected": "N1",
+      "priority": "P07",
+      "check": "Do not show vectors from A."
+    },
+    {
+      "id": "T59",
+      "family": "Models",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "B:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "failed",
+      "target_profile": "covered",
+      "event": "Switch back to model A",
+      "condition": "Model A returns to its own established coverage.",
+      "effect": "select",
+      "initial_state": "N1",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the incident open for B."
+    },
+    {
+      "id": "T60",
+      "family": "Models",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "B:T-",
+      "initial_profile": "covered",
+      "target_profile": "failed",
+      "event": "Return to model B",
+      "condition": "After a restart, switch back to B with its incident still open.",
+      "effect": "select",
+      "initial_state": "N3",
+      "expected": "N1",
+      "priority": "P07",
+      "check": "Do not transfer the success from A."
+    },
+    {
+      "id": "T61",
+      "family": "Models",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "B:T-",
+      "effective_request": "B:T-",
+      "initial_profile": "failed",
+      "target_profile": "failed",
+      "event": "Complete coverage for model B",
+      "condition": "Coverage is completed for B using the correct vector dimensions.",
+      "effect": "success",
+      "initial_state": "N1",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Preserve all vectors and passages for A."
+    },
+    {
+      "id": "T62",
+      "family": "Models",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Resume with another model active",
+      "condition": "The column shows model A while a suspended task targets B.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep A unchanged. Resume the task only for B with the original request or explicit confirmation."
+    },
+    {
+      "id": "T63",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        205
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Missing page",
+      "condition": "Page 2 of a three-page PDF fails. Pages 1 and 3 have embeddings.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep both pages and their physical page links. Distinguish this failure from a configured limit."
+    },
+    {
+      "id": "T64",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        205
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Page readable again",
+      "condition": "The page becomes readable without a change in size or timestamp. The user starts a targeted retry.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Verify the destinations of all three page links after retry and again after restart."
+    },
+    {
+      "id": "T65",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        205
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Another embedding fails",
+      "condition": "A page becomes readable again but embedding another passage fails.",
+      "effect": "partial_progress",
+      "initial_state": "N2",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Recheck the whole request. Add the recovered page exactly once. Preserve working links to earlier pages and do not advance indexed_at."
+    },
+    {
+      "id": "T66",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Supplement moved to the top",
+      "condition": "The verified PDF is unreadable after the supplement moves to the top of the list.",
+      "effect": "fail_with_passages",
+      "initial_state": "N3",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Keep the verified PDF’s passages and their attachment key and page pairs. Do not attribute that content to the supplement."
+    },
+    {
+      "id": "T67",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        186
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Scan and text PDF",
+      "condition": "A PDF containing text returns alongside a scan verified to contain no text.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the text PDF’s key. Do not invent text or a page for the scan."
+    },
+    {
+      "id": "T68",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": "A5",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Unexpected blank pages",
+      "condition": "A previously verified PDF now yields only blank pages. Evidence of removal is insufficient.",
+      "effect": "fail_with_passages",
+      "initial_state": "N3",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Keep the previously verified pages and flag the uncertain reread."
+    },
+    {
+      "id": "T69",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Blank PDF with a usable summary",
+      "condition": "The PDF is verified blank and the entire bibliographic summary is usable.",
+      "effect": "success",
+      "initial_state": "N0",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Expect S5 for the attachment and N3 for the item. N5 does not apply."
+    },
+    {
+      "id": "T70",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": "A5",
+      "issues": [
+        219,
+        223,
+        205
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Partial cache",
+      "condition": "The PDF is unavailable. The cache supplies usable text but document coverage remains uncertain.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep verifiable passages. Never present an estimated location as a physical page link."
+    },
+    {
+      "id": "T71",
+      "family": "PDFs and pages",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        205
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Unknown page count",
+      "condition": "Some pages are usable but a read failure prevents verification of the remaining pages.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "An unknown total alone establishes neither failure nor success."
+    },
+    {
+      "id": "T72",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": "A5",
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Empty HTML cache on first read",
+      "condition": "The summary is available. The snapshot exists but its cache is empty and a successful read is unconfirmed.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "An empty cache alone cannot establish that the snapshot contains no text."
+    },
+    {
+      "id": "T73",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": "A5",
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "HTML cache becomes empty",
+      "condition": "A snapshot that previously supplied text now yields none. The other snapshot remains readable.",
+      "effect": "fail_with_passages",
+      "initial_state": "N3",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Preserve verified passages and the distinct keys of both snapshots."
+    },
+    {
+      "id": "T74",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Cached text restored",
+      "condition": "A targeted retry reads the restored cache without an edit to the parent item.",
+      "effect": "success",
+      "initial_state": "N7",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "After recovery, check that subsequent attempts do not duplicate passages."
+    },
+    {
+      "id": "T75",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "First snapshot restored",
+      "condition": "A targeted retry finds text in the previously empty cache without a parent edit.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Check that the newly available text appears in search results under the correct snapshot key."
+    },
+    {
+      "id": "T76",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        208
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Mixed HTML results",
+      "condition": "One snapshot supplies its body text and the second is unavailable.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep their keys separate. Preserve the readable snapshot and the summary."
+    },
+    {
+      "id": "T77",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": "A3",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Attachment replaced",
+      "condition": "Removal of the old attachment is confirmed. The new attachment is unreadable. The summary remains usable.",
+      "effect": "remove_confirmed_source",
+      "initial_state": "N3",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Remove only content whose removal is confirmed. Do not assign it to the new key. Distinguish removal from unavailability."
+    },
+    {
+      "id": "T78",
+      "family": "Snapshots and provenance",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T+",
+      "effective_request": "A:T+",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Uncertain identity",
+      "condition": "The parent is resolved but a required child key cannot be verified during refresh.",
+      "effect": "fail_with_passages",
+      "initial_state": "N3",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Keep verified content. An unresolved parent would instead require WAIT (T107)."
+    },
+    {
+      "id": "T79",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        187
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Title changed",
+      "condition": "Only the end of a long title changes, beyond the extracted prefix.",
+      "effect": "notify",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "The notification must reach all three modes, both with and without notes."
+    },
+    {
+      "id": "T80",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        187
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Abstract changed",
+      "condition": "Only the abstract changes in the bibliographic item.",
+      "effect": "notify",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Flag the affected configurations regardless of title length."
+    },
+    {
+      "id": "T81",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:I+",
+      "effective_request": "A:I+",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Snapshot changed",
+      "condition": "An attached snapshot is added, changed or removed.",
+      "effect": "notify",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Flag intermediate and full text configurations. Leave summary mode unchanged."
+    },
+    {
+      "id": "T82",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T+",
+      "effective_request": "A:T+",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Child note changed",
+      "condition": "A child note changes while notes are enabled.",
+      "effect": "notify",
+      "initial_state": "N3",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "The notification applies to configurations with notes in all three modes."
+    },
+    {
+      "id": "T83",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T+",
+      "effective_request": "A:T+",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "EPUB attached",
+      "condition": "The only change is the addition of an EPUB.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Create no source or alert."
+    },
+    {
+      "id": "T84",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "PDF outside the selected mode",
+      "condition": "A PDF changes in intermediate mode.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "T06 applies to full text mode. The current view remains unchanged."
+    },
+    {
+      "id": "T85",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R+",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Snapshot outside the selected mode",
+      "condition": "An HTML snapshot changes in summary mode.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Flag configurations that include snapshots. Leave both summary configurations unchanged."
+    },
+    {
+      "id": "T86",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Notification in N2",
+      "condition": "A relevant change occurs while an incident remains open during initial coverage.",
+      "effect": "notify",
+      "initial_state": "N2",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Both flags coexist. N2 takes precedence."
+    },
+    {
+      "id": "T87",
+      "family": "Notifications",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Notification in N7",
+      "condition": "A relevant change occurs during a refresh retry.",
+      "effect": "notify",
+      "initial_state": "N7",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Both flags coexist. N7 takes precedence."
+    },
+    {
+      "id": "T88",
+      "family": "Writes and retries",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Concurrent change",
+      "condition": "A newer notification arrives during a pass that succeeds for the version it read.",
+      "effect": "concurrent_change",
+      "initial_state": "N6",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Preserve the newer event at commit time. The mechanism still needs verification."
+    },
+    {
+      "id": "T89",
+      "family": "Writes and retries",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Batch canceled",
+      "condition": "The batch is canceled before the replacement is committed.",
+      "effect": "rollback",
+      "initial_state": "N6",
+      "expected": "N6",
+      "priority": "P08",
+      "check": "Keep previously committed batches. Record no success for this batch."
+    },
+    {
+      "id": "T90",
+      "family": "Writes and retries",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Write rolled back",
+      "condition": "A write conflict triggers a rollback to the last committed batch.",
+      "effect": "rollback",
+      "initial_state": "N7",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Check the cache after rollback and again after restart."
+    },
+    {
+      "id": "T91",
+      "family": "Writes and retries",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Canceled before the first attempt",
+      "condition": "The operation is canceled before any actual attempt.",
+      "effect": "rollback",
+      "initial_state": "N0",
+      "expected": "N0",
+      "priority": "P13",
+      "check": "Do not create a spurious attempt row."
+    },
+    {
+      "id": "T92",
+      "family": "Writes and retries",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Unchanged pass",
+      "condition": "No relevant change has occurred and no retry would help.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Avoid redundant vector computation and replacement."
+    },
+    {
+      "id": "T93",
+      "family": "Writes and retries",
+      "status": "agreed",
+      "decision": "A4",
+      "issues": [
+        219,
+        223,
+        221
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Retry suspended",
+      "condition": "A PDF remains unavailable. No relevant change or file return has been detected since the last attempt.",
+      "effect": "unchanged",
+      "initial_state": "N2",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep the incident open without polling. A targeted Update or Repair must reread the request even with unchanged file metadata."
+    },
+    {
+      "id": "T94",
+      "family": "Writes and retries",
+      "status": "agreed",
+      "decision": "A4",
+      "issues": [
+        219,
+        223,
+        221
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Waiting for a signal",
+      "condition": "The one automatic attempt for this change has failed. Duplicate notifications describe that same change.",
+      "effect": "unchanged",
+      "initial_state": "N7",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Do not retry on startup or on a timer. Permit another attempt on a new relevant signal or manual request. Store no per-attachment attempt counter."
+    },
+    {
+      "id": "T95",
+      "family": "Writes and retries",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        221
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Targeted retry",
+      "condition": "The file becomes readable again without a parent item change. The user starts a retry.",
+      "effect": "success",
+      "initial_state": "N7",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Verify success followed by an unchanged pass."
+    },
+    {
+      "id": "T96",
+      "family": "Writes and retries",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "missing_passages",
+      "target_profile": "missing_passages",
+      "event": "Storage repair",
+      "condition": "No searchable passages remain. A targeted repair detects the loss and successfully rereads the entire request despite unchanged metadata.",
+      "effect": "success",
+      "initial_state": "N6",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Rebuild verified mappings. Check the active model and physical page links. A broken link alone does not establish missing text."
+    },
+    {
+      "id": "T97",
+      "family": "Writes and retries",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "No attachments",
+      "condition": "Full text is requested, but the item has no PDF or snapshot attached. The summary remains valid.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Report no failure. Distinguish this case from an attached file missing from disk."
+    },
+    {
+      "id": "T98",
+      "family": "Equivalent scopes and notes",
+      "status": "agreed",
+      "decision": "A2",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "new",
+      "event": "Verified equivalence",
+      "condition": "After T99, a pass confirms that no snapshots are attached. Model, limits and source freshness match. No incident remains.",
+      "effect": "confirm_equivalence",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Date the check for Intermediate and reuse verified vectors. Do not copy the Summary date. A later refresh failure can now yield N7."
+    },
+    {
+      "id": "T99",
+      "family": "Equivalent scopes and notes",
+      "status": "agreed",
+      "decision": "A2",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Setting changed without adding sources",
+      "condition": "The preference changes to Intermediate with no snapshots attached. The next verification pass has not started.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the verified Summary result for Summary only. No new timestamp or update flag. Continue with T98."
+    },
+    {
+      "id": "T100",
+      "family": "Equivalent scopes and notes",
+      "status": "agreed",
+      "decision": "A2",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:I-",
+      "effective_request": "A:I-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "No child notes",
+      "condition": "Enabling notes adds no work and causes no new incident.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the verified request without notes until equivalence is checked. Do not date coverage with notes on the preference change alone."
+    },
+    {
+      "id": "T101",
+      "family": "Equivalent scopes and notes",
+      "status": "agreed",
+      "decision": "A3",
+      "issues": [
+        219,
+        223,
+        220
+      ],
+      "initial_request": "A:T+",
+      "effective_request": "A:T+",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Unreadable note and changed summary",
+      "condition": "The summary changed. A required child note is unreadable during refresh.",
+      "effect": "defer_replacement",
+      "initial_state": "N6",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Keep the last verified text, vectors, keys and page links. Defer the summary replacement, preserve indexed_at and retry the entire request."
+    },
+    {
+      "id": "T102",
+      "family": "Equivalent scopes and notes",
+      "status": "rejected",
+      "decision": "A3",
+      "issues": [
+        219,
+        223,
+        220
+      ],
+      "initial_request": "A:T+",
+      "effective_request": "A:T+",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Rejected split write",
+      "condition": "With the same inputs as T101, an implementation publishes the changed summary while retaining the old note.",
+      "effect": "rejected_split_write",
+      "initial_state": "N6",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Reject this write even though the state remains N7. Compare actual content and links with T101."
+    },
+    {
+      "id": "T103",
+      "family": "Equivalent scopes and notes",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Notes disabled after one deletion",
+      "condition": "The user confirms the reduction. One of two child notes was deleted before the change to disable notes took effect.",
+      "effect": "narrow",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Remove all note passages for this item and model. This differs from v33. Do not delete any Zotero notes."
+    },
+    {
+      "id": "T104",
+      "family": "Equivalent scopes and notes",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R+",
+      "effective_request": "A:R+",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "One note deleted",
+      "condition": "One of two requested notes was permanently deleted. A full reread of the remaining request succeeds.",
+      "effect": "success",
+      "initial_state": "N6",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Remove passages from the deleted note. Preserve the remaining note’s key."
+    },
+    {
+      "id": "T105",
+      "family": "Visibility and access",
+      "status": "agreed",
+      "decision": "A6",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "loading",
+      "event": "Library still loading",
+      "condition": "The library has not loaded yet.",
+      "effect": "context",
+      "initial_state": "N3",
+      "expected": "WAIT",
+      "priority": "P02",
+      "check": "Withhold affected results, report incomplete counts and wait. Do not clean up on this signal."
+    },
+    {
+      "id": "T106",
+      "family": "Visibility and access",
+      "status": "agreed",
+      "decision": "A6",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "loading",
+      "target_profile": "covered",
+      "event": "Library loaded",
+      "condition": "The item identity and model are resolved and coverage is valid.",
+      "effect": "context",
+      "initial_state": "WAIT",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Recompute the displayed state from the facts without recording a spurious success."
+    },
+    {
+      "id": "T107",
+      "family": "Visibility and access",
+      "status": "agreed",
+      "decision": "A6",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "unresolved",
+      "event": "Unresolved item",
+      "condition": "The item temporarily cannot be resolved.",
+      "effect": "context",
+      "initial_state": "N3",
+      "expected": "WAIT",
+      "priority": "P02",
+      "check": "Defer the affected results and counts. Retry identity resolution without guessing a deletion or failure."
+    },
+    {
+      "id": "T108",
+      "family": "Visibility and access",
+      "status": "agreed",
+      "decision": "A6",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "access_lost",
+      "event": "Group membership ended",
+      "condition": "Loss of access to the group is confirmed.",
+      "effect": "context",
+      "initial_state": "N3",
+      "expected": "OUT",
+      "priority": "P01",
+      "check": "Exclude this group from results, similarity inputs and counts for every client, including warm caches. Keep local data until a separate purge policy is agreed."
+    },
+    {
+      "id": "T109",
+      "family": "Visibility and access",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "child",
+      "target_profile": "child",
+      "event": "Child row",
+      "condition": "The displayed row is a note or an attachment.",
+      "effect": "context",
+      "initial_state": "OUT",
+      "expected": "OUT",
+      "priority": "P01",
+      "check": "Show no separate item status symbol for the child."
+    },
+    {
+      "id": "T110",
+      "family": "Visibility and access",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Confirmed removal",
+      "condition": "Permanent removal of the parent is confirmed. Cleanup has verified the stable identity again.",
+      "effect": "remove",
+      "initial_state": "N3",
+      "expected": "OUT",
+      "priority": "P01",
+      "check": "Check stable identity at deletion time. Guard against a reassigned numeric key."
+    },
+    {
+      "id": "T111",
+      "family": "Visibility and access",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Confirmed restoration",
+      "condition": "The item was restored from the trash before deferred cleanup began writing.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Recheck its stable identity. Skip deletion and preserve the previous coverage."
+    },
+    {
+      "id": "T112",
+      "family": "History and counts",
+      "status": "agreed",
+      "decision": "A7",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "uncertain",
+      "target_profile": "uncertain",
+      "event": "Unknown history",
+      "condition": "A legacy item contains only summary passages. Its original mode is unknown.",
+      "effect": "context",
+      "initial_state": "UNKNOWN",
+      "expected": "UNKNOWN",
+      "priority": "P04",
+      "check": "Count (1, 0, 0) for usable in-scope passages. Infer neither the intended mode nor a PDF failure."
+    },
+    {
+      "id": "T113",
+      "family": "History and counts",
+      "status": "agreed",
+      "decision": "A7",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "inconsistent",
+      "target_profile": "inconsistent",
+      "event": "Missing evidence",
+      "condition": "An old timestamp remains without passages or evidence of a verified empty read.",
+      "effect": "context",
+      "initial_state": "UNKNOWN",
+      "expected": "UNKNOWN",
+      "priority": "P14",
+      "check": "Count (0, 0, 0). Do not infer N5. Check integrity and reread the full request on the next useful pass."
+    },
+    {
+      "id": "T114",
+      "family": "History and counts",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        198
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "First of two same-title items repaired",
+      "condition": "Two different items with the same title had open incidents. The first recovers.",
+      "effect": "success",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Count one recovery in this pass and one remaining incident in the corpus. Check alongside T115."
+    },
+    {
+      "id": "T115",
+      "family": "History and counts",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223,
+        198
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Second item with the same title",
+      "condition": "Only the first item was processed in T114.",
+      "effect": "unchanged",
+      "initial_state": "N2",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep the second item’s incident open. Check counts and messages."
+    },
+    {
+      "id": "T116",
+      "family": "History and counts",
+      "status": "agreed",
+      "decision": "A7",
+      "issues": [
+        219,
+        223,
+        117
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Book filter",
+      "condition": "An indexed book is filtered out of the client’s results.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep N3 and the passages. Exclude the book from filtered results, counts and their denominator for every client."
+    },
+    {
+      "id": "T117",
+      "family": "Commands and restart",
+      "status": "agreed",
+      "decision": "A8",
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Repair after a preference change",
+      "condition": "Preferences now specify Summary. The user explicitly confirms Full text without notes for Repair.",
+      "effect": "select",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Keep the confirmed target across resume or reconfirm. The selection alone deletes nothing and records no new success."
+    },
+    {
+      "id": "T118",
+      "family": "Commands and restart",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Automatic pass",
+      "condition": "Automatic indexing is enabled. A new item has a searchable summary but the requested PDF fails on the first attempt.",
+      "effect": "fail_with_passages",
+      "initial_state": "N0",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Keep verified content. Replay the targeted command for the same request."
+    },
+    {
+      "id": "T119",
+      "family": "Commands and restart",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "new",
+      "target_profile": "new",
+      "event": "Automation disabled",
+      "condition": "No operation is authorized for the new item.",
+      "effect": "unchanged",
+      "initial_state": "N0",
+      "expected": "N0",
+      "priority": "P13",
+      "check": "Do not create an attempt row."
+    },
+    {
+      "id": "T120",
+      "family": "Commands and restart",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "changed",
+      "target_profile": "changed",
+      "event": "Library-wide Update",
+      "condition": "A library Update successfully processes every requested source for this item under the effective configuration.",
+      "effect": "success",
+      "initial_state": "N6",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Leave incidents for other items and models open."
+    },
+    {
+      "id": "T121",
+      "family": "Commands and restart",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "limited_changed",
+      "target_profile": "limited_changed",
+      "event": "Configured limit followed by failure",
+      "condition": "A refresh fails for a request previously limited by a configured cap.",
+      "effect": "fail_with_passages",
+      "initial_state": "N6",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "The warning takes precedence over the limit. Another successful capped pass restores N4."
+    },
+    {
+      "id": "T122",
+      "family": "Commands and restart",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "partial",
+      "target_profile": "partial",
+      "event": "Restart",
+      "condition": "The facts remain unchanged after reopening.",
+      "effect": "unchanged",
+      "initial_state": "N2",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "Restore flags and passage availability without an automatic retry. Infer no per-attachment cause."
+    },
+    {
+      "id": "T123",
+      "family": "Commands and restart",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "retry",
+      "target_profile": "retry",
+      "event": "Restart after failure",
+      "condition": "Previously stored passages and the last success are verified after reopening.",
+      "effect": "unchanged",
+      "initial_state": "N7",
+      "expected": "N7",
+      "priority": "P05",
+      "check": "Keep both the incident and the previous success. Restart alone does not trigger a retry."
+    },
+    {
+      "id": "T124",
+      "family": "Commands and restart",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "empty",
+      "target_profile": "empty",
+      "event": "Restart after a verified empty read",
+      "condition": "A complete empty read can still be established by verification after reopening.",
+      "effect": "unchanged",
+      "initial_state": "N5",
+      "expected": "N5",
+      "priority": "P10",
+      "check": "Preserve N5 only with evidence. Otherwise follow T113 until the next useful full read. A timestamp and zero passages alone are insufficient."
+    },
+    {
+      "id": "T125",
+      "family": "Returning to a scope",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:R-",
+      "initial_profile": "partial",
+      "target_profile": "covered",
+      "event": "Scope reduction after an incident",
+      "condition": "The user confirms Summary after an incomplete first Full text pass. Verified PDF passages exist. Summary is already valid.",
+      "effect": "narrow",
+      "initial_state": "N2",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "Remove PDF passages and flag the Full text request with U=1. Preserve R=1 and the absence of a Full text success. Keep Summary valid."
+    },
+    {
+      "id": "T126",
+      "family": "Returning to a scope",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:R-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "initial_retry_changed",
+      "event": "Return to an initial incident",
+      "condition": "After T125, Full text has both U and R set. Summary passages remain searchable.",
+      "effect": "select",
+      "initial_state": "N3",
+      "expected": "N2",
+      "priority": "P06",
+      "check": "An open first-coverage incident takes precedence over U. Do not transfer the success from Summary."
+    },
+    {
+      "id": "T127",
+      "family": "Returning to a scope",
+      "status": "agreed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T+",
+      "effective_request": "A:R-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Combined reduction",
+      "condition": "The user confirms the reduction. Reduce full text with notes to an already valid summary without notes.",
+      "effect": "narrow",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "After confirmation, keep Summary and flag only configurations losing required passages. Before confirmation, automation defers this item without changing either flag."
+    },
+    {
+      "id": "T128",
+      "family": "Returning to a scope",
+      "status": "proposed",
+      "decision": null,
+      "issues": [
+        219,
+        223
+      ],
+      "initial_request": "A:T-",
+      "effective_request": "A:T-",
+      "initial_profile": "covered",
+      "target_profile": "covered",
+      "event": "Attachment order changed",
+      "condition": "The supplement and main PDF change order without any change to content or keys.",
+      "effect": "unchanged",
+      "initial_state": "N3",
+      "expected": "N3",
+      "priority": "P12",
+      "check": "After checking the sources, avoid both substitution and rewriting."
+    }
+  ]
+}
