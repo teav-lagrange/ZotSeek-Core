@@ -2,7 +2,7 @@
 
 [Database reference](../DATABASE.md) · [Annotated v33 SQL](../schema/v33.sql) · [Relationships](#relationships) · [Logical data model](#logical-data-model)
 
-[Proposed SQLite schema v34](v34.md) is available for design review. Core continues to use v33.
+[SQLite schema v34](v34.md) has an isolated initializer for a fresh test index. Core continues to use v33.
 
 ## Relationships
 

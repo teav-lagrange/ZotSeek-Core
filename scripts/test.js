@@ -51,6 +51,7 @@ const build = spawnSync(
     'esbuild',
     ...entries,
     '--bundle',
+    '--loader:.sql=text',
     '--platform=node',
     '--format=cjs',
     '--out-extension:.js=.cjs',

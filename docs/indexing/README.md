@@ -4,7 +4,7 @@
 
 [Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv) · [Alpha-9 baseline and replay](baseline.md)
 
-This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. [SQLite v34](../database/v34.md) targets a fresh index with no migration or automatic v10 import. The [executable expectations](../../test/indexing-matrix.test.ts) describe the target. Native verification of the new pipeline remains open.
+This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core uses [SQLite v33](../DATABASE.md) until [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229) connects the indexing workflow to [SQLite v34](../database/v34.md). The isolated v34 initializer creates a fresh index without migration or automatic v10 import. The [executable expectations](../../test/indexing-matrix.test.ts) describe the target. Native verification of the new pipeline remains open.
 
 ## A changed PDF and a successful repair
 
@@ -107,6 +107,8 @@ Keep the cells for N0 and N5 empty. Expose distinct tooltips and accessible labe
 
 Identify the parent by **library key and item key**. Evaluate success separately for each **embedding model, mode and child-note setting**. A and B in the case list denote different models. For instance, `A:T-` means model A in Full text mode without notes.
 
+Alpha-10 targets **Summary** (`R-`, `R+`) and **Full text** (`T-`, `T+`) in a dedicated test profile. The schema and matrix also describe Intermediate (`I-`, `I+`) for a later release.
+
 The summary combines title and abstract into one source. The example uses one summary, two HTML snapshots, three PDFs including supplements and four child notes.
 
 | Code | Mode | Requested sources | Example count |
@@ -202,7 +204,7 @@ If the content is uncertain, reread **all requested sources for the item** on th
 3. Take the first matching rule. All conditions on a row must hold. A list of contexts accepts any listed value.
 4. Verify the effect’s `action` and the case’s `check` separately. T04 and T65 both end at ◌, but only T65 adds a recovered page. Compare text, vectors, keys and physical page links as well as flags.
 
-In the [v34 configuration table](../schema/v34.sql#L66-L95), a failed attempt still gets a row. **H** comes from `indexed_at`, **U** from `needs_update`, **R** from `needs_retry` and **L** from `was_truncated`. A verified empty read and a successful read limited only by a configured cap both count as successes.
+In the [v34 configuration table](../schema/v34.sql#L66-L96), a failed attempt still gets a row. **H** comes from `indexed_at`, **U** from `needs_update`, **R** from `needs_retry` and **L** from `was_truncated`. A verified empty read and a successful read limited only by a configured cap both count as successes.
 
 **X** indicates exclusion, **K** sufficient historical evidence, **E** real work added before a first attempt, **P** searchable passages and **V** a verified empty read of the entire request. Core derives these facts from context and available evidence. These facts require no additional columns in v34.
 
@@ -227,6 +229,6 @@ OUT, WAIT and UNKNOWN are internal results with no new column symbols. After res
 
 ## Native verification and maintenance
 
-Use the [alpha-9 v33 observations and replay plan](baseline.md) for the comparison in [#233](https://github.com/teav-lagrange/ZotSeek-Core/issues/233). Keep alpha-8 as a separate historical comparison. Repeat after restart and one unchanged pass. Use the [status and client replay](status-replay.md) to compare the same scope in search, Find Similar, JavaScript, REST and MCP.
+Use the [alpha-9 v33 observations and replay plan](baseline.md) for the four supported configurations in [alpha-10 acceptance](https://github.com/teav-lagrange/ZotSeek-Core/issues/276). Repeat after restart and one unchanged pass. Check the new counts in Zotero and preserve existing client behavior. For [alpha-11](https://github.com/teav-lagrange/ZotSeek-Core/issues/233), use the [status and client replay](status-replay.md) to compare the same scope in search, Find Similar, JavaScript, REST and MCP. Keep alpha-8 as a separate historical comparison.
 
 When a decision changes, update the matrix first. Keep case IDs stable. Export the case fields in CSV header order, joining issue numbers with a comma and space. Check the rule and outcome for each case, then compare the `views` lists and `first_full_text_example` with the diagrams and walkthrough. Keep the matrix revision and date aligned.

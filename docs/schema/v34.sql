@@ -1,20 +1,20 @@
--- ZotSeek-Core | Proposed SQLite schema v34 | Fresh index only | Draft 3 | 2027-01-02
--- Target for #226 and #228. Core 2.1.0-alpha-9 stays on v33.
+-- ZotSeek-Core | SQLite schema v34 | Fresh index only | Revision 4 | 2027-01-02
+-- Core 2.1.0-alpha-10 target. #226 creates v34 in isolation. #229 activates it.
 -- Run from the directory containing this file. Both databases stay in memory.
 --   sqlite3 -bail :memory: "PRAGMA foreign_keys=ON" "PRAGMA foreign_keys" "ATTACH ':memory:' AS zotseek" "BEGIN" ".read v34.sql" "COMMIT" ".schema"
 --
--- Runtime contract for the connection owner:
---   1. Before BEGIN, enable enforcement on a dedicated connection. On a shared
---      Zotero connection, coordinate this with the connection owner.
+-- Connection requirements
+--   1. Use a dedicated connection. The initializer removes the `zotseek.`
+--      prefix to target main. Enable foreign keys before BEGIN.
 --   2. Read PRAGMA foreign_keys on the actual connection. Require the value 1
 --      on every open or reconnect. Do not write if the value is 0 or missing.
 --      Changing foreign_keys inside a transaction has no effect.
---   3. Check that the zotseek attachment is empty. Begin a transaction, create
+--   3. Check that the target database is empty. Begin a transaction, create
 --      the schema, and roll back on any error. Name collisions are errors.
---   4. PRAGMA zotseek.foreign_key_check must return no rows. This checks stored
---      references only. It cannot confirm that enforcement is active.
+--   4. Run PRAGMA foreign_key_check on the target database. Expect no rows.
+--      This checks stored references only. Confirm enforcement separately.
 -- Do not apply this file to a v33 or a Zotero database.
--- This reference only defines structure. The future initializer would write
+-- This reference only defines structure. The isolated initializer writes
 -- schema_version = '34' and schema_owner = 'zotseek-core' before committing.
 -- Create a separate empty index. Leave v33 and v10 files and their sidecars
 -- intact. Do not migrate data or run the automatic v10 import for v34.
@@ -66,17 +66,17 @@ CREATE TABLE zotseek.items (
 -- @table item_models Current state and last successful coverage for one item, model, mode and child-note setting.
 -- @column item_pk Parent bibliographic item. References items.item_pk.
 -- @column model_pk Model used for the requested coverage. References models.model_pk.
--- @column indexing_mode Requested scope. abstract covers the summary. intermediate adds every attached HTML snapshot. full also adds all attached PDFs, including supplements.
--- @column include_child_notes 1 adds every child note to the requested sources in any mode. 0 excludes notes. EPUB is outside all six configurations.
--- @column indexed_at ISO 8601 UTC timestamp of the last successful coverage for this exact configuration. NULL until first success. A verified empty read (N5) is a success.
--- @column content_hash Fingerprint of the last successful read for this exact configuration. NULL until first success. Keep it on failure or invalidation.
+-- @column indexing_mode Requested scope. abstract covers the summary. full adds every attached HTML snapshot and all PDFs, including supplements. intermediate is reserved for the summary and snapshots.
+-- @column include_child_notes 1 adds every child note to the requested sources in any mode. 0 excludes notes. The alpha-10 target includes four configurations. EPUB is outside all modes.
+-- @column indexed_at ISO 8601 UTC timestamp of the last successful coverage for this exact configuration. NULL exactly when content_hash is NULL. A verified empty read (N5) is a success.
+-- @column content_hash Fingerprint of the last successful read for this exact configuration. NULL exactly when indexed_at is NULL. Keep it on failure or invalidation.
 -- @column was_truncated 1 records a configured passage limit. A limit alone is not a failure. The writer preserves the relevant result across an unsuccessful refresh.
 -- @column needs_update 1 marks pending work, including a change notification or the removal of passages this configuration required. It does not start indexing.
 -- @column needs_retry 1 records an unresolved incident for this configuration, including a failed first attempt. It can coexist with needs_update.
 -- @note Record every attempt, including a total failure. A row alone never proves success. Keep indexed_at on failure. Clear pending flags on success unless a concurrent change still requires work.
 -- @note A retry rechecks all requested sources. Per-source diagnostics are transient. Prefer exclusion, then needs_retry, then needs_update, then the established result when displaying status.
 -- @note With needs_retry set, a previous success means N7. Without a previous success, usable passages distinguish N2 from N1. A lack of passages alone never proves N5.
--- @note Write indexed_at and content_hash together on success. A matching fingerprint alone proves neither current coverage nor passage integrity.
+-- @note Before the first success, both indexed_at and content_hash are NULL. SQLite requires both or neither. A matching fingerprint alone proves neither current coverage nor passage integrity.
 -- @note Include source types, stable child keys, ordered passages within each source and verified locations. Ignore attachment enumeration order. Preserve duplicates.
 -- @note Verify equivalent requests before recording a new success. Do not copy another configuration's timestamp or infer a verified empty read from its fingerprint.
 CREATE TABLE zotseek.item_models (
@@ -90,6 +90,7 @@ CREATE TABLE zotseek.item_models (
     needs_update        INTEGER NOT NULL DEFAULT 0 CHECK (needs_update IN (0, 1)),
     needs_retry         INTEGER NOT NULL DEFAULT 0 CHECK (needs_retry IN (0, 1)),
     PRIMARY KEY (item_pk, model_pk, indexing_mode, include_child_notes),
+    CONSTRAINT ck_item_models_success CHECK ((indexed_at IS NULL) = (content_hash IS NULL)),
     FOREIGN KEY (item_pk)  REFERENCES items(item_pk)   ON DELETE CASCADE,
     FOREIGN KEY (model_pk) REFERENCES models(model_pk) ON DELETE RESTRICT
 );

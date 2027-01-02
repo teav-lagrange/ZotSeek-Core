@@ -153,6 +153,7 @@ const buildOptions = {
   },
   external: [],
   loader: {
+    '.sql': 'text',
     '.wasm': 'file',
   },
   logLevel: 'info',
