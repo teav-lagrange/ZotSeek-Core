@@ -1,7 +1,7 @@
 ---
 config:
   er:
-    titleTopMargin: 220
+    titleTopMargin: 240
     entityPadding: 10
     nodeSpacing: 75
     rankSpacing: 87
@@ -11,8 +11,9 @@ config:
     lineColor: "#102d41"
 title: |-
   Entity relationships and cardinalities   ·   Proposed SQLite schema v34
-  ZotSeek-Core   ·   No release assigned   ·   Draft 2
-  SQL rev. a254b303   ·   Generated 2027-01-01 UTC
+  ZotSeek-Core 2.1.0-alpha-9 uses v33   ·   Draft 3
+  Fresh index only   ·   No migration or automatic v10 import
+  SQL rev. 97165b92   ·   Generated 2027-01-02 UTC
   ───────────────────   LEGEND   ───────────────────
   PK · Primary key       FK · Foreign key       UK · Unique key
   U1 · Unique pair in items (library_key, item_key)
@@ -26,8 +27,8 @@ title: |-
 erDiagram
     direction TB
     accTitle: Relationships and cardinalities · ZotSeek-Core · Proposed SQLite schema v34
-    accDescr: Every configuration and passage references exactly one item and one model. Each parent can have zero or more of each. Metadata is independent.
-    %% Generated from schema/v34.sql (SHA-256 a254b303b81f302c92b9552c1fedef9937cd109b0cc64ae66a661e2d51fc2557).
+    accDescr: Fresh index only. No migration or automatic v10 import. Every configuration and passage references exactly one item and one model. Each parent can have zero or more of each. Metadata is independent.
+    %% Generated from schema/v34.sql (SHA-256 97165b92cd66b7009fa6ada146ed442fc7015770ad58f99f44c189f3a83ef4e2).
     items ||--o{ item_models : "item_pk"
     item_models }o--|| models : "model_pk"
     items ||--o{ chunks : "item_pk"
@@ -50,6 +51,7 @@ erDiagram
         TEXT indexing_mode PK "NOT NULL"
         INTEGER include_child_notes PK "NOT NULL"
         TEXT indexed_at "NULL"
+        TEXT content_hash "NULL"
         INTEGER was_truncated "NOT NULL"
         INTEGER needs_update "NOT NULL"
         INTEGER needs_retry "NOT NULL"

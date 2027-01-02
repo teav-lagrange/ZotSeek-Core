@@ -1,20 +1,20 @@
 # Indexing an item in ZotSeek-Core
 
-**Target behavior · Matrix v0.6 · 2027-01-02**
+**Target behavior · Matrix v0.7 · 2027-01-02**
 
 [Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv)
 
-This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. The [v34 proposal](../database/v34.md) describes possible storage for a fresh index. The behavior below still needs native validation.
+This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. [SQLite v34](../database/v34.md) targets a fresh index with no migration or automatic v10 import. The behavior below still needs native validation.
 
 ## A changed PDF and a successful repair
 
-**D09 · ZotSeek-Core · Matrix v0.6 · 2027-01-02**
+**D09 · ZotSeek-Core · Matrix v0.7 · 2027-01-02**
 
 A full-text request previously succeeded. Zotero reports that an attached PDF changed. Core discovers the read failure during Update and verifies recovery during Repair. The existing passages remain searchable in this example.
 
 ```mermaid
 sequenceDiagram
-    accTitle: D09 · From a changed PDF to repair · ZotSeek-Core · v0.6 · 2027-01-02
+    accTitle: D09 · From a changed PDF to repair · ZotSeek-Core · v0.7 · 2027-01-02
     accDescr: Zotero reports a change. Core keeps verified passages during a failed update and confirms a successful repair.
     autonumber
     participant Z as Zotero
@@ -33,23 +33,23 @@ sequenceDiagram
     I-->>C: H=1, U=1, R=1, P=1
     C-->>V: N7 ⚠︎ · Refresh failed
     Note over C: T08 · Repair verifies every requested source
-    C->>I: Commit passages and date this success
+    C->>I: Commit passages, indexed_at and content_hash
     Note over C,I: No concurrent change in this case
     I-->>C: H=1, U=0, R=0, P=1
     C-->>V: N3 ✓ · Request satisfied
 ```
 
-**H** means a previous success for this exact request, **U** a pending update, **R** an unresolved incident and **P** at least one searchable passage. At T07 the incident takes precedence over the pending update. At T08 Core clears both flags after checking the whole request. A newer change would remain pending (T88).
+**H** means a previous success for this exact request, **U** a pending update, **R** an unresolved incident and **P** at least one searchable passage. At T07 the incident takes precedence over the pending update. The previous success date and fingerprint remain intact. At T08 Core clears both flags after checking the whole request. A newer change would remain pending (T88).
 
 ## Item states
 
-**D01 · ZotSeek-Core · Matrix v0.6 · 2027-01-02**
+**D01 · ZotSeek-Core · Matrix v0.7 · 2027-01-02**
 
 The [current v33 column](../USER_GUIDE.md#indexing-status-column) has five displays. This diagram adds ◌ and two reasons for ⚠︎ to the target and shows selected transitions. Removing the exclusion tag reveals the underlying state. T10 returns to ✓ because nothing changed during exclusion. See T52, T54 and T55 for other outcomes.
 
 ```mermaid
 stateDiagram-v2
-    accTitle: D01 · Item states · ZotSeek-Core · v0.6 · 2027-01-02
+    accTitle: D01 · Item states · ZotSeek-Core · v0.7 · 2027-01-02
     accDescr: Initial reads may succeed, fail, produce partial text, hit a limit or verify an empty request. A later update can fail and recover.
     direction TB
     state "N0 blank · Not yet indexed" as N0
@@ -138,8 +138,8 @@ The same rule applies when adding HTML snapshots or enabling child notes. Adding
 
 ### Handling the next pass
 
-- **Equivalent requests (A2).** If a setting leaves the actual sources unchanged, keep the old result for the verified request only (T99, T100). At the next pass check identities, freshness, model compatibility, limits and incidents. If equivalent, reuse verified vectors and date the new check (T98). Preserve a verified limit or empty outcome where applicable. Otherwise recheck the full request.
-- **Partial reads (A3).** On first coverage keep reliable passages and add verified progress. On a failed refresh defer replacement of the item, preserve usable content and retry the whole request (T101). A confirmed removal still takes effect (T77). Never transfer passages to a replacement key. The [shared data model](../database/v34.md#what-changes-from-v33) has no historical copy per configuration.
+- **Equivalent requests (A2).** If a setting leaves the actual sources unchanged, keep the old result for the verified request only (T99, T100). At the next pass check identities, freshness, model compatibility and incidents. If the requests are equivalent and the passages, links and vectors are valid, record only the new configuration’s verification time, fingerprint and status (T98). Preserve a verified limit or empty outcome where applicable. Otherwise recheck the full request.
+- **Partial reads (A3).** On first coverage keep reliable passages and add verified progress. If any requested source fails or remains uncertain during a refresh, keep the previous content and defer the entire item. For example, an unreadable child note prevents a changed title from replacing the indexed title. Reread all requested sources on the next [eligible pass](operations.md#notifications-and-retries-a4) (T101). A confirmed removal still takes effect (T77). Never transfer passages to a replacement key. The [shared data model](../database/v34.md#what-changes-from-v33) has no historical copy per configuration.
 - **Verified emptiness (A5).** An empty cache or an unexplained blank reread of a previously readable file leaves an incident. A confirmed blank PDF with a useful summary gives S5 for that source and N3 for the item (T69). N5 requires a verified empty read of the entire request.
 
 The source outcomes below describe a single pass. Keep no persistent per-source diagnostic or attempt log.
@@ -154,18 +154,43 @@ The source outcomes below describe a single pass. Keep no persistent per-source 
 
 See [notifications, retries and confirmed reductions](operations.md) for A4 and A8, and [access and statistics](status.md) for A6 and A7.
 
+### When can Core skip a write?
+
+In v34, only `item_models` stores `content_hash`. It describes the last successful read of the exact request. Keep both `indexed_at` and `content_hash` NULL until the first success. Write the date and a nonempty fingerprint together on success, even for a limited or verified empty read. A failed attempt or invalidation preserves both. Record an incident in `needs_retry` and a pending change in `needs_update`. Both can be set.
+
+On an ordinary pass, **skip the item only when all three conditions hold**.
+
+1. The fingerprint matches the last success for this exact request.
+2. Both `needs_update` and `needs_retry` are clear.
+3. At least one passage is present for this item, model and requested scope.
+
+Otherwise, reindex the whole item on the next eligible pass. This check does not inspect individual passages, links or vectors. If one passage disappears while others remain, only **Repair** detects the loss when the other conditions still hold. Repair always rereads the full request.
+
+Include the full title and abstract in the fingerprint. Order sources by type and child key. Include those identifiers, passage text and verified locations. Preserve passage order and duplicates within each source.
+
+| Case | Expected behavior |
+| --- | --- |
+| T21 · Limit raised | Keep ◐. Raising a limit alone sets no update flag. Run [Repair](../USER_GUIDE.md#indexing-status-column) to read more text. |
+| T92, T128 · Unchanged inputs | With a matching fingerprint, no pending update or retry and at least one passage, skip embedding and writing. Keep the success date. Reordering attachments alone leaves the fingerprint unchanged. |
+| T96 · Missing passages (proposed) | Repair rereads the full request even if the fingerprint matches. Restore missing passages and verify vectors and links. |
+| T98 · Equivalent request | Reuse valid passages and vectors. Record the new configuration’s own result after verification. |
+
+**Max chunks per paper** and **Max tokens per chunk** control how much text Core indexes. Exclude these settings from the fingerprint and the unchanged-item check. If a new read adds passages, their text changes the fingerprint. Automatic detection of limit changes is deferred to a future version.
+
+When a pass resolves a pending update or retry without changing the passages, record the configuration result and preserve any newer notification (T88).
+
 ## Reading the matrix
 
-[Matrix JSON](matrix.json) defines the decisions, facts, profiles, effects, ordered rules and cases. [CSV](cases.csv) lists the same 128 cases in 17 groups. Of these, 113 illustrate agreed decisions. Another 14 scenarios remain proposals for review. T102 is a rejected alternative, retained to catch an incorrect write that gives the expected symbol.
+[Matrix JSON](matrix.json) defines the decisions, facts, profiles, effects, ordered rules and cases. [CSV](cases.csv) lists the same 128 cases in 17 groups. Of these, 115 illustrate agreed decisions. Another 12 scenarios remain proposals for review. T102 is a rejected alternative, retained to catch an incorrect write that gives the expected symbol.
 
 1. Read `initial_state` from `initial_profile`. Select the `target_profile` of the effective request. Changing the view transfers no success.
 2. Apply the effect’s `set` fields to that target. Preserve omitted facts. During exclusion skip the effects listed in `blocked_effects_when_excluded`.
 3. Take the first matching rule. All conditions on a row must hold. A list of contexts accepts any listed value.
 4. Verify the effect’s `action` and the case’s `check` separately. T04 and T65 both end at ◌, but only T65 adds a recovered page. Compare text, vectors, keys and physical page links as well as flags.
 
-In the proposed [configuration table](../schema/v34.sql#L65-L90), a failed attempt still gets a row. **H** comes from `indexed_at`, **U** from `needs_update`, **R** from `needs_retry` and **L** from `was_truncated`. A verified empty read and a successful read limited only by a configured cap both count as successes.
+In the [v34 configuration table](../schema/v34.sql#L66-L95), a failed attempt still gets a row. **H** comes from `indexed_at`, **U** from `needs_update`, **R** from `needs_retry` and **L** from `was_truncated`. A verified empty read and a successful read limited only by a configured cap both count as successes.
 
-**X** indicates exclusion, **K** sufficient historical evidence, **E** real work added before a first attempt, **P** searchable passages and **V** a verified empty read of the entire request. Core derives these facts from context and available evidence. They add no columns to the proposal.
+**X** indicates exclusion, **K** sufficient historical evidence, **E** real work added before a first attempt, **P** searchable passages and **V** a verified empty read of the entire request. Core derives these facts from context and available evidence. These facts require no additional columns in v34.
 
 | Rule | All required conditions | Result |
 | --- | --- | --- |
@@ -184,7 +209,7 @@ In the proposed [configuration table](../schema/v34.sql#L65-L90), a failed attem
 | P13 | `H=0` and `P=0` and `V=0` and `L=0` | N0 blank |
 | P14 | Otherwise | UNKNOWN |
 
-OUT, WAIT and UNKNOWN are internal results with no new column symbols. After restart, a date and zero passages cannot distinguish lost content (T113) from a verified empty read (T124). Without evidence, use UNKNOWN, keep the date and recheck the full request on the next useful pass. [#224](https://github.com/teav-lagrange/ZotSeek-Core/issues/224) covers the storage decision before [#226](https://github.com/teav-lagrange/ZotSeek-Core/issues/226).
+OUT, WAIT and UNKNOWN are internal results with no new column symbols. After restart, a date, a fingerprint and zero passages cannot distinguish lost content (T113) from a verified empty read (T124). Without evidence, use UNKNOWN, preserve the last success and recheck the full request on the next useful pass. [#226](https://github.com/teav-lagrange/ZotSeek-Core/issues/226) tracks v34 storage.
 
 ## Review and replay
 
