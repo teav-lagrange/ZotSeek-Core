@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
+  constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,14 +56,17 @@ function profile(t: TestContext) {
     isSymlink() { return lstatSync(this.path, { throwIfNoEntry: false })?.isSymbolicLink(); }
     exists() { return existsSync(this.path); }
     isFile() { return lstatSync(this.path).isFile(); }
-    createUnique(_type: number, mode: number) { writeFileSync(this.path, '', { flag: 'wx', mode }); }
+    createUnique(type: number, mode: number) {
+      if (type === 1) mkdirSync(this.path, { mode });
+      else writeFileSync(this.path, '', { flag: 'wx', mode });
+    }
   }
   Object.assign(globalThis, {
     Zotero: { DataDirectory: { dir }, Utilities: { randomString: () => 'unique' } },
     PathUtils: { join },
     Components: {
       classes: { '@mozilla.org/file/local;1': { createInstance: () => new LocalFile() } },
-      interfaces: { nsIFile: { NORMAL_FILE_TYPE: 0 } },
+      interfaces: { nsIFile: { NORMAL_FILE_TYPE: 0, DIRECTORY_TYPE: 1 } },
       results: { NS_ERROR_FILE_NOT_FOUND: 1 },
     },
     ChromeUtils: { importESModule: () => ({ Sqlite: { openConnection } }) },
@@ -73,7 +78,20 @@ function profile(t: TestContext) {
         linkSync(from, to);
         unlinkSync(from);
       },
-      remove(file: string) { rmSync(file, { force: true }); },
+      copy(from: string, to: string, options: { noOverwrite: boolean }) {
+        assert.equal(options.noOverwrite, true);
+        copyFileSync(from, to, constants.COPYFILE_EXCL);
+      },
+      stat: lstatSync,
+      read(file: string, { offset = 0, maxBytes }: { offset?: number, maxBytes: number }) {
+        return readFileSync(file).subarray(offset, offset + maxBytes);
+      },
+      computeHexDigest(file: string, algorithm: string) {
+        return createHash(algorithm).update(readFileSync(file)).digest('hex');
+      },
+      remove(file: string, options: { recursive?: boolean }) {
+        rmSync(file, { force: true, recursive: !!options.recursive });
+      },
     },
   });
   t.after(() => {
@@ -173,7 +191,7 @@ test('v34 publication never replaces a competing file or adopts its contents', a
   assert.deepEqual(readdirSync(dir), [filename]);
 });
 
-test('v34 refuses sidecars with or without a main file, links and directories before opening SQLite', async t => {
+test('v34 rejects stray sidecars, links and directories before opening SQLite', async t => {
   const { path, dir, state } = profile(t);
   state.after = () => assert.fail('unexpected SQLite access');
   for (const suffix of ['-journal', '-wal', '-shm']) {
@@ -198,4 +216,85 @@ test('v34 refuses sidecars with or without a main file, links and directories be
   unlinkSync(path + '-wal');
   mkdirSync(path);
   await assert.rejects(openIndexV34(), /regular file/);
+});
+
+// Exit only the fixture process. Spill dirty pages so SQLite must replay
+// a real rollback journal to find the last committed version.
+function interruptWrite(path: string) {
+  const child = spawnSync(process.execPath, ['-e', `
+    const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=3; BEGIN IMMEDIATE");
+    db.exec("UPDATE metadata SET value='uncommitted' WHERE key='schema_version'");
+    db.exec("UPDATE items SET title='uncommitted'");
+    const add = db.prepare("INSERT INTO metadata VALUES (?, ?)");
+    for (let i = 0; i < 100; i++) add.run('spill' + i, 'x'.repeat(4096));
+    process.exit(0);
+  `, path], { timeout: 10000 });
+  assert.equal(child.status, 0, String(child.stderr));
+  assert.equal(readFileSync(path + '-journal').subarray(0, 8).toString('hex'), 'd9d505f920a163d7');
+}
+
+test('v34 replays a hot journal and reopens the last committed index for writes', async t => {
+  const { dir, path } = profile(t);
+  const db = await openIndexV34();
+  await db.execute("INSERT INTO items(library_key,item_key,title) VALUES ('user','ITEM0001','saved')");
+  await db.close();
+  interruptWrite(path);
+  const recovered = await openIndexV34();
+  try {
+    assert.equal((await recovered.execute('SELECT title FROM items'))[0].getResultByIndex(0), 'saved');
+    assert.equal((await recovered.execute('SELECT count(*) FROM metadata'))[0].getResultByIndex(0), 2);
+    await recovered.execute("UPDATE items SET title='after recovery'");
+  } finally { await recovered.close(); }
+  assert.deepEqual(readdirSync(dir), [filename]);
+  const reopened = await openIndexV34();
+  try {
+    assert.equal((await reopened.execute('SELECT title FROM items'))[0].getResultByIndex(0), 'after recovery');
+  } finally { await reopened.close(); }
+});
+
+test('v34 preserves foreign or incompatible indexes with real hot journals', async t => {
+  const { dir, path } = profile(t);
+  for (const [version, owner] of [[33, 'zotseek-core'], [34, 'foreign']] as const) {
+    const db = new sqlite.DatabaseSync(path);
+    db.exec(readFileSync(`docs/schema/v${version}.sql`, 'utf8').replace(/zotseek\./g, ''));
+    db.prepare("INSERT INTO metadata VALUES ('schema_version', ?), ('schema_owner', ?)").all(String(version), owner);
+    db.close();
+    interruptWrite(path);
+    const before = [readFileSync(path), readFileSync(path + '-journal')];
+    await assert.rejects(openIndexV34(), /v34/);
+    assert.deepEqual(readdirSync(dir).sort(), [filename, filename + '-journal']);
+    assert.deepEqual([readFileSync(path), readFileSync(path + '-journal')], before);
+    unlinkSync(path + '-journal');
+    unlinkSync(path);
+  }
+});
+
+test('v34 preserves truncated and multi-database journal candidates for diagnosis', async t => {
+  const { path, dir } = profile(t);
+  await (await openIndexV34()).close();
+  interruptWrite(path);
+  const before = readFileSync(path);
+  const journal = readFileSync(path + '-journal');
+  for (const candidate of [journal.subarray(0, 513), Buffer.concat([journal, journal.subarray(0, 8)])]) {
+    writeFileSync(path + '-journal', candidate);
+    await assert.rejects(openIndexV34(), /sidecar/);
+    assert.deepEqual(readFileSync(path), before);
+    assert.deepEqual(readFileSync(path + '-journal'), candidate);
+    assert.deepEqual(readdirSync(dir).sort(), [filename, filename + '-journal']);
+  }
+});
+
+test('v34 stops if a protected file changes while validating the private copy', async t => {
+  const { path, dir, state } = profile(t);
+  await (await openIndexV34()).close();
+  interruptWrite(path);
+  const before = readFileSync(path);
+  state.after = sql => {
+    if (sql === 'PRAGMA foreign_key_check') writeFileSync(path + '-journal', 'changed');
+  };
+  await assert.rejects(openIndexV34(), /changed during recovery/);
+  assert.deepEqual(readFileSync(path), before);
+  assert.equal(readFileSync(path + '-journal', 'utf8'), 'changed');
+  assert.deepEqual(readdirSync(dir).sort(), [filename, filename + '-journal']);
 });

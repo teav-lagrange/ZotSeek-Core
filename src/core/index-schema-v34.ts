@@ -100,21 +100,76 @@ function regularFileExists(path: string): boolean {
   }
 }
 
-function requireNoSidecars(path: string): void {
-  // Even a read can recover a journal or create a shared-memory file before
-  // we can verify ownership. Only open a clean, self-contained index here.
+function requireNoSidecars(path: string, allowJournal = false): void {
   for (const suffix of SIDECARS) {
+    if (allowJournal && suffix === '-journal') continue;
     if (regularFileExists(path + suffix)) {
       throw new Error('SQLite sidecar at the v34 path. Preserve the index and its sidecars for recovery.');
     }
   }
 }
 
-/** The caller owns the returned connection and must close it. Never adopt or repair an existing file. */
+// SQLite can discard an invalid journal on the first read. Admit only the
+// rollback format used by our single-database writer. A trailing signature
+// can name a super-journal outside the private directory, so refuse it.
+// https://www.sqlite.org/fileformat2.html#the_rollback_journal
+async function checkJournal(file: string): Promise<void> {
+  const magic = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+  const hasMagic = (bytes: Uint8Array) => magic.every((byte, i) => byte === bytes[i]);
+  const reject = new Error('Unsupported SQLite journal sidecar at the v34 path');
+  const { size } = await IOUtils.stat(file);
+  if (size <= 512) throw reject;
+  const header: Uint8Array = await IOUtils.read(file, { maxBytes: 28 });
+  const trailer = await IOUtils.read(file, { offset: size - magic.length, maxBytes: magic.length });
+  if (!hasMagic(header) || hasMagic(trailer)) throw reject;
+
+  // Reject a truncated first segment before SQLite can silently ignore it.
+  const fields = new DataView(header.buffer, header.byteOffset, header.byteLength);
+  const records = fields.getInt32(8);
+  const sector = fields.getUint32(20);
+  const page = fields.getUint32(24);
+  const validSize = (n: number) => n >= 512 && n <= 65536 && (n & (n - 1)) === 0;
+  if (!fields.getUint32(16) || !validSize(sector) || !validSize(page) || records < -1 ||
+      sector + (records === -1 ? 1 : records) * (page + 8) > size) throw reject;
+}
+
+// Before SQLite touches a published pair, let it replay a private copy and
+// verify the last committed schema, owner, version and data. A failed check
+// leaves both originals together. Only SQLite may recover the live journal.
+async function verifyRecovery(path: string): Promise<void> {
+  requireNoSidecars(path, true);
+  const dir = localFile(path + '.' + Zotero.Utilities.randomString(16) + '.recovery');
+  dir.createUnique(Components.interfaces.nsIFile.DIRECTORY_TYPE, 0o700);
+  const copy = PathUtils.join(dir.path, FILE);
+  const digest = (file: string): Promise<string> => IOUtils.computeHexDigest(file, 'sha256');
+  let databaseHash: string;
+  let journalHash: string;
+  try {
+    await IOUtils.copy(path + '-journal', copy + '-journal', { noOverwrite: true });
+    await checkJournal(copy + '-journal');
+    await IOUtils.copy(path, copy, { noOverwrite: true });
+    databaseHash = await digest(copy);
+    journalHash = await digest(copy + '-journal');
+    const db = await connect(copy, false);
+    await db.close();
+    requireNoSidecars(copy);
+  } finally {
+    await IOUtils.remove(dir.path, { recursive: true });
+  }
+  if (databaseHash !== await digest(path) || journalHash !== await digest(path + '-journal') ||
+      !regularFileExists(path) || !regularFileExists(path + '-journal')) {
+    throw new Error('The v34 index changed during recovery verification');
+  }
+  requireNoSidecars(path, true);
+}
+
+/** The caller owns the returned connection and must close it. */
 export async function openIndexV34(): Promise<IndexConnection> {
   const path = PathUtils.join(Zotero.DataDirectory.dir, FILE);
-  requireNoSidecars(path);
-  if (!regularFileExists(path)) {
+  const exists = regularFileExists(path);
+  if (exists && regularFileExists(path + '-journal')) await verifyRecovery(path);
+  else requireNoSidecars(path);
+  if (!exists) {
     // A crash before publication can leave only a private file. Never clean up
     // other attempts, or overwrite a database created by a concurrent opener.
     const temp = localFile(path + '.' + Zotero.Utilities.randomString(16) + '.tmp');

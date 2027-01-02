@@ -13,7 +13,7 @@ The published **alpha-9** XPI is the v33 reference. The observations below ident
 | `npm test` | Also run [document refresh](../../test/document-refresh.test.ts) and [PDF source selection](../../test/pdf-source-refresh.test.ts), including #182, #183, #185, #186 and #205. |
 | Native replay | Run selected histories with released XPIs in separate disposable profiles. Restart Zotero with the same data and repeat the request. |
 
-**127 decisions and one negative control.** T101 ⚠︎ retains the last verified summary, vectors, keys and page links when a required note fails. T102 ⚠︎ writes a changed summary beside old passages. The test must reject this split write. Both resolve to N7. The test compares stored content and the last success as well as the symbol. The production transaction still needs verification in [#228](https://github.com/teav-lagrange/ZotSeek-Core/issues/228).
+**127 decisions and one negative control.** T101 ⚠︎ retains the last verified summary, vectors, keys and page links when a required note fails. T102 ⚠︎ writes a changed summary beside old passages. Both resolve to N7. The [v34 transaction checks](../database/v34.md#transaction-checks-in-zotero-11) rule out this split write by comparing stored content and the last success. Repeat this check through the active indexing pipeline in [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229).
 
 ## Native runs
 
