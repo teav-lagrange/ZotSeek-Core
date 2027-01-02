@@ -299,27 +299,50 @@ zotseek-repair-confirmMsg = ZotSeek vérifiera toutes les sources sélectionnée
         [0] { $minutes } min
        *[other] { $hours } h
     }, davantage sur un ordinateur plus lent. La vérification s’effectue en arrière-plan. Vous pouvez la suspendre, l’annuler ou quitter Zotero et la reprendre au prochain démarrage. Continuer ?
+zotseek-repair-selected = Notices indexées de la sélection uniquement
+zotseek-repair-entire = Toutes les notices accessibles de cet index
+zotseek-repair-noneSelected = La sélection ne contient aucune notice indexée pour le modèle actif. Indexez d’abord la sélection.
+zotseek-repair-model = Choisissez le mode de cette réparation avec le modèle { $model }. Vos préférences resteront inchangées.
+zotseek-repair-full = { zotseek-pref-fullPaper }
+zotseek-repair-summary = { zotseek-pref-abstractOnly }
+zotseek-repair-notes = Inclure les notes filles
+zotseek-repair-notesOff = Les notes filles sont désactivées. Activez-les dans les préférences pour réparer leurs passages.
+zotseek-repair-incomplete = Vérification incomplète
+zotseek-repair-excluded = Notices exclues par marqueur ({ $count }). Retirez le marqueur d’exclusion pour les vérifier.
+zotseek-repair-pages = p. { $pages }
+zotseek-repair-summaryRetry = Notices à reprendre après résolution des incidents ci-dessous · { $retry }
+zotseek-repair-detail-missing = Source indisponible. Rétablissez le fichier et réessayez.
+zotseek-repair-detail-unreadable = Échec de lecture. Vérifiez la source dans Zotero et réessayez.
+zotseek-repair-detail-unverified = Texte non vérifiable. Rétablissez l’original ou actualisez le cache de texte et réessayez.
+zotseek-repair-detail-unknown = Source ou nombre de pages incertain. Vérifiez l’original et réessayez après le chargement de Zotero.
+zotseek-repair-detail-history = Couverture antérieure inconnue pour cette demande.
+zotseek-repair-detail-missingPassage = Passage manquant rétabli.
+zotseek-repair-detail-damagedPassage = Texte ou lien incohérent corrigé.
+zotseek-repair-detail-changed = Contenu indexé mis à jour.
+zotseek-repair-detail-invalidVector = Vecteur invalide. Rétablissez la source et réessayez.
+zotseek-repair-detail-embedding = Échec du calcul du vecteur. Vérifiez le modèle et réessayez.
+zotseek-repair-detail-limited = Plafond de passages atteint. Relevez-le et relancez la réparation pour inclure davantage de texte.
+zotseek-repair-detail-removed = Clé de source absente de la notice. Passages correspondants retirés.
+zotseek-repair-detail-concurrent = Modification pendant la vérification. Relancez la mise à jour.
+zotseek-repair-detail-reduction = Retrait à confirmer. Vérifiez le périmètre et réessayez.
+zotseek-repair-detail-retained = Actualisation reportée. Les passages vérifiés encore disponibles sont conservés.
+zotseek-repair-detail-partial = Première couverture incomplète. Passages vérifiés conservés.
+zotseek-indexing-source-summary = Fiche bibliographique
+zotseek-indexing-source-attachment = Pièce jointe
+zotseek-repair-replaceIntent = Une autre réparation est en attente. Remplacer sa demande de reprise par celle-ci ? La précédente ne sera plus proposée au démarrage.
+zotseek-repair-detail-rebuiltVector = Vecteur invalide remplacé.
 zotseek-repair-none = Aucun document n’a encore été indexé avec le modèle actif. Il n’y a rien à vérifier.
 zotseek-repair-starting = Préparation de la vérification…
 zotseek-repair-checking = Vérification du document { $current } sur { $total }
-zotseek-repair-complete = Index vérifié
+zotseek-repair-complete = Périmètre demandé vérifié
 zotseek-repair-summaryChecked = { $checked } { $checked ->
     [one] document vérifié
    *[other] documents vérifiés
 } · Réparations : { $repaired }
-zotseek-repair-summaryReasons = Textes modifiés : { $changed } · Passages manquants : { $missing } · Liens vers des notes : { $notes }
 zotseek-repair-summaryChunks = { $embedded } { $embedded ->
     [one] passage vectorisé
    *[other] passages vectorisés
 } · Vecteurs réutilisés : { $reused }
-zotseek-repair-summarySkipped = { $count } { $count ->
-    [one] document ignoré
-   *[other] documents ignorés
-} (suppression, erreur de lecture ou fichier absent de cet ordinateur)
-zotseek-repair-summaryRetry = { $retry ->
-    [one] La vectorisation d’un passage a échoué pour un document. ZotSeek réessaiera lors de la prochaine indexation.
-   *[other] La vectorisation d’un passage a échoué pour { $retry } documents. ZotSeek réessaiera lors de la prochaine indexation.
-}
 zotseek-repair-cancelled = Vérification de l’index annulée
 zotseek-repair-modelChanged = Le modèle a changé. La vérification s’est arrêtée. Relancez-la depuis le menu.
 zotseek-repair-failed = Échec de la vérification de l’index — { $error }

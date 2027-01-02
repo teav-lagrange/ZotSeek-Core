@@ -218,3 +218,76 @@ test('deleted children resolve to accessible parents in their own library across
   z.Groups.get = () => false;
   assert.deepEqual(await store.deletedChildParents('group:42', 'PDF00001'), []);
 });
+
+test('repair candidates include incomplete rows and unmarked passages only for the target model and selection', async t => {
+  const { store, write, db, scope, ids, z } = fixture(t);
+  const other = getScopeV34(models[1].id);
+  await store.write(store.begin(other), [{ ...attempt, ...group }]);
+  await write({ ...attempt, chunks: [pdf] });
+  db.exec("DELETE FROM item_models WHERE item_pk=(SELECT item_pk FROM items WHERE library_key='user')");
+  z.prefs.set('zotseek.indexingMode', 'abstract');
+  ids.delete('2/PAPER001');
+  const read = { complete: true };
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, read), [personal]);
+  assert.equal(await store.countIndexedItems(scope.modelId, true, read), 1);
+  assert.ok(read.complete, 'a pending identity under a different model must not stall repair');
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, read, [group]), []);
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, read, [
+    { ...personal, itemKey: 'UNKNOWN1' },
+  ]), []);
+  assert.ok(read.complete);
+  assert.equal((await store.read(scope, [personal]))[0].hasHistory, false);
+  ids.set('2/PAPER001', 22);
+  await write({ ...attempt, ...group, success: false, chunks: [] });
+  const [failed] = await store.read(scope, [group]);
+  assert.ok(failed.hasHistory && failed.needsRetry && !failed.indexedAt && !failed.chunks.length);
+  assert.equal(await store.countIndexedItems(scope.modelId, true), 2);
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, read, []), []);
+  ids.delete('2/PAPER001');
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, read, [personal, personal]), [personal]);
+  assert.ok(read.complete);
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, read), [personal]);
+  assert.equal(read.complete, false);
+  z.Groups.get = () => false;
+  z.Libraries.getAll = () => [z.Libraries.get(1)];
+  const current = { complete: true };
+  assert.deepEqual(await store.listIndexedIdentities(scope.modelId, true, current), [personal]);
+  assert.equal(current.complete, true);
+});
+
+test('malformed vectors do not poison healthy search, partial reads or the matching repair', async t => {
+  const { store, write, db, scope } = fixture(t);
+  await write(attempt);
+  const passages = () => db.prepare('SELECT * FROM chunks ORDER BY chunk_index').all();
+  const read = async () => (await store.read(scope, [personal]))[0];
+  const expected = passages();
+  const repair = () => store.begin({ ...scope, kind: 'repair' });
+  for (const bad of ['bad', '!!!!!!!!!!!=', '[1,2]      =', Buffer.from(new Float32Array([NaN, 1]).buffer).toString('base64')]) {
+    db.prepare("UPDATE chunks SET embedding=? WHERE source_type='pdf'").all(bad);
+    const broken = await read();
+    assert.equal(broken.covered, false);
+    assert.deepEqual(broken.chunks.map(c => c.chunkIndex), [0, 2]);
+    assert.deepEqual(broken.invalidVectors?.map(p => [p.sourceType, p.attachmentKey, p.pageNumber]),
+      [['pdf', 'PDF00001', 5]]);
+    assert.deepEqual((await store.getAllCached()).map(c => c.chunkIndex), [0, 2]);
+    const before = passages();
+    await store.write(repair(), [{ ...attempt, success: false, chunks: [] }]);
+    assert.deepEqual(passages(), before, 'failed refresh keeps the original passages intact');
+    assert.equal((await read()).needsRetry, true);
+    assert.deepEqual(await store.commit(repair(), [attempt]), [{ outcome: 'success', inserted: 3 }]);
+    assert.deepEqual(passages(), expected);
+    assert.equal((await read()).covered, true);
+    assert.equal((await store.getAllCached()).length, 3);
+    assert.deepEqual(await store.write(repair(), [attempt]), ['unchanged']);
+  }
+});
+
+test('the candidate cursor advances past an entirely unreadable page', async t => {
+  const { store, write, db } = fixture(t);
+  await write({ ...attempt, chunks: Array(512).fill(pdf) }, { ...attempt, ...group, chunks: [summary] });
+  db.exec("UPDATE chunks SET embedding='malformed' WHERE source_type='pdf'");
+  assert.deepEqual((await store.getAllCached()).map(c => c.itemId), [22]);
+  assert.equal((await store.getItemChunksByIdentity('user', personal.itemKey)).length, 0);
+  assert.equal(await store.isIndexedByIdentity('user', personal.itemKey), false);
+  assert.equal(await store.isIndexedByIdentity('group:42', group.itemKey), true);
+});

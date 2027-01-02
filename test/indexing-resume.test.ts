@@ -2,7 +2,8 @@ import { installZoteroStub } from './helpers/zotero-stub';
 import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkAndOfferResume, rememberScope, type BulkScope } from '../src/core/indexing-resume';
+import { freezeRequest } from '../src/core/indexing-v34';
+import { checkAndOfferResume, PENDING_REPAIR_SCOPE, rememberRepair, rememberScope, type BulkScope } from '../src/core/indexing-resume';
 import { PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from '../src/core/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import type { IVectorStore } from '../src/core/storage-factory';
@@ -193,4 +194,94 @@ test('resuming a note backfill with notes disabled neither reads nor removes the
   await f.resume(marker);
   assert.deepEqual(f.calls, []);
   assert.equal(f.pending(), JSON.stringify(marker));
+});
+
+test('T117 a small targeted repair saves only its intent, independently of a suspended notes backfill', async () => {
+  const z = installZoteroStub({ 'zotseek.indexingMode': 'abstract', 'zotseek.indexNotes': false });
+  const f = fixture(z);
+  const modelId = getActiveModelId();
+  const selected = [{ libraryKey: 'group:42', itemKey: 'PAPER123' }];
+  const scope = { type: 'notes-backfill' as const, libraryIds: [1] };
+  rememberScope(scope, 25, f.ctx.logger);
+  const request = { ...freezeRequest(modelId), mode: 'full' as const };
+  rememberRepair(request, selected);
+  const marker = JSON.parse(z.prefs.get(PENDING_REPAIR_SCOPE) as string);
+  assert.deepEqual(marker, { type: 'repair', modelId, mode: 'full', includeChildNotes: false, selection: selected });
+  z.prefs.set('zotseek.indexNotes', true);
+  let ready = false;
+  f.ctx.ready = async () => ({
+    listIndexedIdentities: async (model: string, partial: boolean, read: { complete: boolean }, ids: unknown) => {
+      assert.equal(model, modelId);
+      assert.equal(partial, true);
+      assert.deepEqual(ids, selected);
+      read.complete = ready;
+      return ready ? selected : [];
+    },
+  } as unknown as IVectorStore);
+  f.ctx.repair = async (model, actual, ids) => {
+    f.calls.push('repair');
+    assert.equal(model, modelId);
+    assert.deepEqual(actual, request);
+    assert.ok(Object.isFrozen(actual));
+    assert.deepEqual(ids, selected);
+    rememberRepair(actual, ids)!();
+  };
+  // No widening to the whole model when the selected library is unavailable.
+  z.prefs.delete(PENDING_INDEX_SCOPE);
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, []);
+  assert.ok(z.prefs.has(PENDING_REPAIR_SCOPE));
+  ready = true;
+  rememberScope(scope, 25, f.ctx.logger);
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, ['prompt', 'repair']);
+  assert.ok(!z.prefs.has(PENDING_REPAIR_SCOPE));
+  assert.equal(f.pending(), JSON.stringify(scope));
+});
+
+test('suspended repair does not block a library resume or silently change its model or note permission', async () => {
+  const z = installZoteroStub({ 'zotseek.indexNotes': true });
+  const f = fixture(z);
+  const request = freezeRequest(getActiveModelId());
+  rememberRepair(request);
+  const marker = z.prefs.get(PENDING_REPAIR_SCOPE);
+  z.prefs.set('zotseek.indexNotes', false);
+  await f.resume({ type: 'all-libraries' });
+  assert.deepEqual(f.calls, ['ready', 'all', 'prompt', 'index']);
+  assert.equal(z.prefs.get(PENDING_REPAIR_SCOPE), marker);
+  z.prefs.delete(PENDING_INDEX_SCOPE);
+  z.prefs.set('zotseek.indexNotes', true);
+  f.calls.length = 0;
+  f.ctx.confirm = () => {
+    z.prefs.set('zotseek.indexNotes', false);
+    return true;
+  };
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, ['ready']);
+  assert.equal(z.prefs.get(PENDING_REPAIR_SCOPE), marker);
+  z.prefs.set('zotseek.indexNotes', true);
+  f.ctx.confirm = () => false;
+  await checkAndOfferResume(f.ctx);
+  assert.equal(z.prefs.has(PENDING_REPAIR_SCOPE), false);
+});
+
+test('repair intent validates selections, suspends another model and requires explicit replacement', async () => {
+  const z = installZoteroStub();
+  const f = fixture(z);
+  const request = freezeRequest(getActiveModelId());
+  const marker = { type: 'repair', modelId: request.modelId, mode: 'full', includeChildNotes: false };
+  for (const patch of [{ selection: [] }, { selection: [{}] }, { mode: 'intermediate' }, { includeChildNotes: 1 }]) {
+    z.prefs.set(PENDING_REPAIR_SCOPE, JSON.stringify({ ...marker, ...patch }));
+    await checkAndOfferResume(f.ctx);
+    assert.equal(z.prefs.has(PENDING_REPAIR_SCOPE), false);
+  }
+  const old = rememberRepair({ ...request, modelId: 'other' })!;
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, []);
+  assert.equal(rememberRepair(request, undefined, () => false), null);
+  const complete = rememberRepair(request, undefined, () => true)!;
+  old();
+  assert.equal(JSON.parse(z.prefs.get(PENDING_REPAIR_SCOPE) as string).modelId, request.modelId);
+  complete();
+  assert.equal(z.prefs.has(PENDING_REPAIR_SCOPE), false);
 });

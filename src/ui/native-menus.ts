@@ -15,7 +15,7 @@ interface Actions {
   indexCollection(collections: any[]): Promise<void>;
   updateLibrary(): Promise<void>;
   backfillNotes(): Promise<void>;
-  repairIndex(): Promise<void>;
+  repairIndex(items?: any[]): Promise<void>;
   remove(items: any[]): Promise<void>;
 }
 type MenuAPI = {
@@ -73,7 +73,8 @@ export function registerMenus(manager: MenuAPI, actions: Actions): () => void {
         command('indexSelected', ctx => actions.indexSelected(selected(ctx))),
         ...common(),
         command('backfillNotes', actions.backfillNotes),
-        command('repairIndex', actions.repairIndex),
+        command('repairSelected', ctx => actions.repairIndex(selected(ctx))),
+        command('repairIndex', () => actions.repairIndex()),
         { menuType: 'separator' },
         command('removeFromIndex', ctx => actions.remove(selected(ctx))),
       ] },

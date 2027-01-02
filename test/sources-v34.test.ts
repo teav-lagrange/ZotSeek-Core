@@ -5,6 +5,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readSources, type SourceRead } from '../src/core/sources-v34';
 import { IndexStoreV34, type Snapshot } from '../src/core/index-store-v34';
+import { embedChunks, validVector, type BatchPipeline } from '../src/core/indexing-batch';
+import { getActiveModelId } from '../src/core/model-registry';
+import { ServerInputError } from '../src/core/server-embedding-client';
 import type { Scope } from '../src/core/index-rows-v34';
 
 const full: Scope = { mode: 'full', includeChildNotes: true, modelId: 'A', dimensions: 2 };
@@ -113,11 +116,36 @@ test('T21 documents and notes have separate budgets. A limit never hides a faile
   assert.equal(limited.success, true);
   assert.equal(limited.wasTruncated, true);
   assert.deepEqual(limited.chunks.map(c => c.sourceType), ['summary', 'note']);
+  assert.deepEqual(limited.truncatedSources, [
+    { sourceType: 'html', key: a.key }, { sourceType: 'html', key: 'FILE0005' },
+    { sourceType: 'pdf', key: main.key, pages: [1] }, { sourceType: 'pdf', key: 'FILE0003', pages: [1] },
+    { sourceType: 'note', key: 'NOTE0007' },
+  ]);
   main.online = false;
   a.attachmentText = '';
   const failed = await readSources(item, full, empty, { maxChunks: 1 });
   assert.equal(failed.success, false);
-  assert.deepEqual(failed.issues.map(i => i.key), [a.key, main.key]);
+  assert.deepEqual(failed.issues, [
+    { sourceType: 'html', key: a.key, reason: 'unverified' }, { sourceType: 'pdf', key: main.key, reason: 'missing' },
+  ]);
+});
+
+test('#230 reports the first omitted physical page and avoids estimated cache locations', async () => {
+  const { item, main, pages } = fixture();
+  item.files = [main.id];
+  const result = await readSources(item, full, empty, { maxChunks: 2 });
+  assert.equal(result.success, true);
+  assert.deepEqual(result.truncatedSources, [{ sourceType: 'pdf', key: main.key, pages: [2] }]);
+  pages[2] = ['Long passage. '.repeat(100)];
+  const split = await readSources(item, full, empty, { maxChunks: 2 });
+  assert.deepEqual(split.truncatedSources, [{ sourceType: 'pdf', key: main.key, pages: [1] }]);
+  main.online = false;
+  main.attachmentText = pages[2][0]!;
+  const cache = await readSources(item, full, empty, { maxChunks: 2 });
+  assert.deepEqual(cache.truncatedSources, [{ sourceType: 'pdf', key: main.key }]);
+  assert.deepEqual(cache.issues, [{ sourceType: 'pdf', key: main.key, reason: 'missing' }]);
+  const card = await readSources(item, summary, empty, { maxChunks: 1, maxChars: 8 });
+  assert.deepEqual(card.truncatedSources, [{ sourceType: 'summary' }]);
 });
 
 test('T67–T76 distinguish a verified scan, an empty HTML cache and a PDF cache without physical links', async () => {
@@ -154,6 +182,7 @@ test('T69/T71 use the physical page count for a fresh PDF, and require evidence 
   z.PDFWorker.getFullText = async () => ({ text: 'First page' });
   const uncertain = await readSources(item, full, empty);
   assert.equal(uncertain.success, false);
+  assert.deepEqual(uncertain.issues, [{ sourceType: 'pdf', key: main.key, reason: 'unknown' }]);
   assert.equal(uncertain.chunks[1].pageNumber, 1);
   z.Fulltext.getPages = async () => ({ total: 1 });
   z.PDFWorker.getFullText = async (_id: number, [page]: number[]) =>
@@ -192,7 +221,7 @@ test('#208 checks an unusually short cache against the right snapshot and accept
   a.attachmentText = 'HTML C';
   b.attachmentText = 'Short & valid';
   const failed = await read();
-  assert.deepEqual(failed.issues, [{ sourceType: 'html', key: b.key }]);
+  assert.deepEqual(failed.issues, [{ sourceType: 'html', key: b.key, reason: 'unverified' }]);
   await write(failed);
   assert.deepEqual((await snapshot()).chunks, original.chunks);
   html = '<html><head><title>Other title</title></head><body><p>Short &amp; <b>valid</b></p></body></html>';
@@ -206,12 +235,31 @@ test('#208 checks an unusually short cache against the right snapshot and accept
   assert.deepEqual(paths, [b.key + '.html', b.key + '.html']);
 });
 
+test('#230 unreadable vectors still identify earlier text and confirmed removals', async () => {
+  const { item, a, main, pages, first, z } = fixture();
+  item.notes = [];
+  item.files = [a.id, main.id];
+  pages[main.id] = ['', ''];
+  z.File = { getContentsAsync: async () => '<p>Longer text on disk</p>' };
+  const previous: Snapshot = { ...empty, title: item.title, invalidVectors: [
+    { sourceType: 'pdf', attachmentKey: main.key, pageNumber: 2, chunkText: 'Main PDF' },
+    { sourceType: 'html', attachmentKey: a.key, chunkText: 'Longer text on disk' },
+    { sourceType: 'note', noteKey: first.key, chunkText: 'Old note' },
+  ] };
+  const result = await readSources(item, full, previous);
+  assert.deepEqual(result.issues, [
+    { sourceType: 'html', key: a.key, reason: 'unverified' },
+    { sourceType: 'pdf', key: main.key, pages: [2], reason: 'unverified' },
+  ]);
+  assert.deepEqual(result.removedSources, [{ sourceType: 'note', key: first.key }]);
+});
+
 test('T63–T68, T77 and T104 preserve verified links and remove only confirmed keys in SQLite', async t => {
   const { item, pages, main, supplement, last, first } = fixture();
   const { read, write, snapshot } = storage(t, item);
   pages[2][1] = null;
   const partial = await read();
-  assert.deepEqual(partial.issues, [{ sourceType: 'pdf', key: main.key, pages: [2] }]);
+  assert.deepEqual(partial.issues, [{ sourceType: 'pdf', key: main.key, pages: [2], reason: 'unreadable' }]);
   await write(partial);
   const savedPages = async () => (await snapshot()).chunks.filter(c => c.attachmentKey === main.key)
     .map(c => c.pageNumber);
@@ -223,12 +271,15 @@ test('T63–T68, T77 and T104 preserve verified links and remove only confirmed 
   item.files.reverse();
   pages[2] = ['', '', ''];
   item.title = 'Changed title';
-  await write(await read());
+  const blank = await read();
+  assert.deepEqual(blank.issues, [{ sourceType: 'pdf', key: main.key, pages: [1, 2, 3], reason: 'unverified' }]);
+  await write(blank);
   assert.deepEqual(await snapshot(), { ...before, covered: false, needsRetry: true });
   item.files = [99, 3, 4, 5];
   const uncertain = await read();
   assert.equal(uncertain.success, false);
   assert.deepEqual(uncertain.removedSources, []);
+  assert.deepEqual(uncertain.issues, [{ sourceType: 'attachment', reason: 'unknown' }]);
   await write(uncertain);
   assert.deepEqual(await savedPages(), [1, 2, 3]);
   item.files = [3, 4, 5];
@@ -236,6 +287,10 @@ test('T63–T68, T77 and T104 preserve verified links and remove only confirmed 
   supplement.online = false;
   last.getNote = () => { throw new Error('Note unavailable'); };
   const replacement = await read();
+  assert.deepEqual(replacement.issues, [
+    { sourceType: 'pdf', key: supplement.key, reason: 'missing' },
+    { sourceType: 'note', key: last.key, reason: 'unreadable' },
+  ]);
   assert.deepEqual(replacement.removedSources, [
     { sourceType: 'pdf', key: main.key }, { sourceType: 'note', key: first.key },
   ]);
@@ -263,3 +318,51 @@ function storage(t: TestContext, item: ReturnType<typeof fixture>['item']) {
     }]),
   };
 }
+
+test('#220 rejected, missing and malformed embeddings are isolated by passage ID across same-title items', async () => {
+  installZoteroStub();
+  const pipeline: BatchPipeline = {
+    async init() {}, getModelId: getActiveModelId, isServerBacked: () => true,
+    async embed() { throw new Error('Unexpected worker'); },
+    async embedDocuments(inputs) {
+      if (inputs.includes('rejected')) throw new ServerInputError(400);
+      return inputs.map(text => {
+        if (text === 'missing') return [];
+        if (text === 'dimension') return [1];
+        if (text === 'overflow') return [1, Number.MAX_VALUE];
+        if (text === 'invalid') return [NaN, 1];
+        return [1, 0];
+      });
+    },
+  };
+  const chunks = ['valid', 'rejected', 'missing', 'dimension', 'overflow', 'invalid', 'valid'].map(
+    (text, i) => ({ id: (i < 3 ? '1_' : '2_') + i, title: 'Same title', text }),
+  );
+  const result = await embedChunks(chunks, () => {}, pipeline, 2);
+  assert.deepEqual([...result.embeddings.keys()], ['1_0', '2_6']);
+  assert.deepEqual([...result.failedChunkIds], ['1_1', '1_2', '2_3', '2_4', '2_5']);
+  assert.deepEqual([...result.failedItemIds], [1, 2]);
+  assert.equal(result.failedChunks, 5);
+  assert.equal(validVector([0, 0], 2), true);
+  assert.equal(validVector(undefined, 2), false);
+  assert.equal(validVector(new Array(2), 2), false);
+  assert.equal(validVector([Infinity, 0], 2), false);
+});
+
+test('#220 a worker failure after retry retains the successful sibling passage', async () => {
+  installZoteroStub();
+  let attempts = 0;
+  const pipeline: BatchPipeline = {
+    async init() {}, getModelId: getActiveModelId, isServerBacked: () => false,
+    async embedDocuments() { throw new Error('Unexpected server'); },
+    async embed(text) {
+      if (text === 'note') attempts++;
+      return { processingTimeMs: 1, modelId: getActiveModelId(), embedding: text === 'note' ? [NaN, 1] : [1, 0] };
+    },
+  };
+  const chunks = ['note', 'summary'].map((text, i) => ({ id: '1_' + i, text, title: 'Title' }));
+  const result = await embedChunks(chunks, () => {}, pipeline, 2);
+  assert.equal(attempts, 2);
+  assert.deepEqual([...result.failedChunkIds], ['1_0']);
+  assert.deepEqual([...result.embeddings.keys()], ['1_1']);
+});

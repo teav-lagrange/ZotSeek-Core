@@ -191,7 +191,7 @@ export class IndexingEngine extends Base {
         const partialItemIds = extracted.filter(e => write.skipItemModelsFor.has(
           identityFromItem(Zotero.Items.get(e.itemId))?.libraryKey + '|' + e.itemKey)).map(e => e.itemId);
         input.onCommit?.(batch, { recordedItemIds: write.recordedItemIds, chunkCount: write.embeddings.length,
-          partialItemIds, retries: partialItemIds.length, changed: 0, differentCount: 0, repaired: 0 });
+          partialItemIds });
       } else options.onCommit?.(batch, write);
       invalidate(extracted.map(e => e.itemId));
       stats.recorded += write.recordedItemIds.length;

@@ -21,7 +21,7 @@ Fix the model, item selection, mode, child-note setting and limits when the pass
 | Repair | Explicitly confirmed configuration |
 | Rebuild | Current preferences for the replacement content. Confirm a global rebuild separately. |
 
-In T117, Repair can target Full text while preferences specify Summary. Choosing that target records no success. On resumption, recover the original request or ask for confirmation. Recheck access and permission to read notes. Suspend unauthorized work.
+In T117, [Repair](repair.md) can target Full text while preferences specify Summary. Choosing that target records no success. Confirm either the selected items or the accessible index for the active model. On resume, confirm the saved mode, model, notes and scope again. Recheck access and permission to read notes. Suspend unauthorized work.
 
 ## Reducing scope
 

@@ -9,7 +9,13 @@ import { checkCancelled, invalidate, reduce, writeBatch, type Outcome, type Requ
 declare const Zotero: any;
 
 export type IndexPass = Readonly<Request & { revision: number }>;
+type InvalidVector = Pick<Passage, 'sourceType' | 'attachmentKey' | 'noteKey' | 'pageNumber' | 'chunkText'>;
+
 export interface Snapshot extends StableIdentity {
+  /** An unsuccessful first attempt also has an exact configuration row. */
+  hasHistory?: boolean;
+  /** Transient repair evidence. Never reuse these passages for embedding. */
+  invalidVectors?: readonly InvalidVector[];
   title: string | null;
   abstract: string | null;
   chunks: readonly (Passage & { chunkIndex: number })[];
@@ -162,13 +168,22 @@ export class IndexStoreV34 {
         rows = ids.map(id => {
           const header = info.get(identity(id));
           const source = header ? stored?.get(header.itemPk) ?? [] : [];
-          const chunks = source.filter(p => includes(request, p.sourceType)).map(p => {
+          const chunks = [];
+          const invalidVectors: InvalidVector[] = [];
+          for (const p of source) {
+            if (!includes(request, p.sourceType)) continue;
             const chunk = decode(p, request.dimensions);
+            if (!chunk) {
+              const { sourceType, attachmentKey, noteKey, pageNumber, chunkText } = p;
+              invalidVectors.push(Object.freeze({ sourceType, attachmentKey, noteKey, pageNumber, chunkText }));
+              continue;
+            }
             Object.freeze(chunk.embedding);
-            return Object.freeze(chunk);
-          });
-          const verified = chunks.length > 0 || this.verifiedEmpty(request, id);
+            chunks.push(Object.freeze(chunk));
+          }
+          const verified = !invalidVectors.length && (chunks.length > 0 || this.verifiedEmpty(request, id));
           return Object.freeze({
+            hasHistory: !!header?.hasHistory, invalidVectors: Object.freeze(invalidVectors),
             ...id, title: header?.title ?? null, abstract: header?.abstract ?? null, chunks: Object.freeze(chunks),
             indexedAt: header?.indexedAt ?? null, contentHash: header?.contentHash ?? null,
             wasTruncated: !!header?.wasTruncated, needsUpdate: !!header?.needsUpdate, needsRetry: !!header?.needsRetry,
@@ -234,12 +249,17 @@ export class IndexStoreV34 {
       const results = await this.transaction(db, async () => {
         const outcomes: WriteResult[] = [];
         for (let i = 0; i < attempts.length; i += 100) {
-          outcomes.push(...await writeBatch(db, pass, attempts.slice(i, i + 100), updated));
+          outcomes.push(...await writeBatch(db, pass, attempts.slice(i, i + 100), updated,
+            id => this.verifiedEmpty(pass, id)));
         }
         checkCancelled(pass);
         if (!attempts.every(this.accessible)) throw new Error('Access lost during write');
         return outcomes;
       });
+      // A notification can also arrive during the last statement or COMMIT.
+      if (pass.kind === 'repair') {
+        results.forEach((result, i) => { if (updated(attempts[i])) result.pending = true; });
+      }
       if (results.some(({ outcome: r }) => r !== 'deferred' && (r !== 'unchanged' || pass.confirmReduction))) this.invalidateAccess();
       results.forEach(({ outcome: result }, i) => {
         if (result !== 'success') return;

@@ -413,3 +413,58 @@ test('v34 keeps a newer notification arriving while SQLite writes and checks the
   assert.equal((await one()).needsUpdate, true);
   assert.equal((await one(summary)).needsUpdate, false);
 });
+
+test('Repair compares passage content and navigation even at equal counts and skips identical writes', async t => {
+  const { store, write, db, sql, one, dump } = fixture(t);
+  await write(attempt());
+  const expected = dump();
+  const next = attempt({ indexedAt: '2027-01-02T18:00:00Z' });
+  const repair = () => store.commit(store.begin({ ...full, kind: 'repair' }), [next]);
+  sql.length = 0;
+  assert.deepEqual(await repair(), [{ outcome: 'unchanged', inserted: 0 }]);
+  assert.ok(!sql.some(q => /^(UPDATE|INSERT|DELETE)/i.test(q.trim())));
+  assert.deepEqual(dump(), expected);
+  db.exec(`UPDATE chunks SET page_number=NULL, attachment_key='STALEPDF' WHERE source_type='pdf';
+    UPDATE chunks SET note_key='OLDNOTE1' WHERE source_type='note';
+    UPDATE chunks SET chunk_text=NULL WHERE source_type='html'`);
+  assert.deepEqual(await repair(), [{ outcome: 'success', inserted: 4 }]);
+  assert.deepEqual(dump()[3], expected[3]);
+  assert.equal((await one()).indexedAt, next.indexedAt);
+  assert.deepEqual(await repair(), [{ outcome: 'unchanged', inserted: 0 }]);
+  await store.notify(id, 'note');
+  assert.deepEqual(await repair(), [{ outcome: 'success', inserted: 0 }]);
+  assert.ok((await one()).covered);
+});
+
+test('Repair keeps verified empty evidence in memory and renews it after restart', async t => {
+  const { store, write, one } = fixture(t);
+  await write(attempt({ chunks: [] }));
+  const next = attempt({ indexedAt: '2027-01-02T18:00:00Z', chunks: [] });
+  const repair = () => store.write(store.begin({ ...full, kind: 'repair' }), [next]);
+  assert.deepEqual(await repair(), ['unchanged']);
+  await store.reconnect();
+  assert.equal((await one()).covered, false);
+  assert.deepEqual(await repair(), ['success']);
+  assert.equal((await one()).indexedAt, next.indexedAt);
+  assert.equal((await one()).covered, true);
+  assert.deepEqual(await repair(), ['unchanged']);
+});
+
+test('T88 flags a relevant notification during the last repair statement before declaring completion', async t => {
+  const { store, write, hooks, one } = fixture(t);
+  await write(attempt());
+  let pending: Promise<void> | undefined;
+  hooks.after = async sql => {
+    if (sql.startsWith('INSERT INTO item_models')) pending = store.notify(id, 'pdf');
+  };
+  const pass = store.begin({ ...full, kind: 'repair' });
+  const result = await store.commit(pass, [attempt({ contentHash: 'changed' })]);
+  assert.deepEqual(result, [{ outcome: 'success', inserted: 0, pending: true }]);
+  assert.ok(pending);
+  await pending;
+  assert.equal((await one()).needsUpdate, true);
+  const narrower = store.begin({ ...summary, kind: 'repair', confirmReduction: true });
+  const [unaffected] = await store.commit(narrower, [attempt({ chunks: [card] })]);
+  assert.equal(unaffected.pending, undefined);
+  await pending;
+});

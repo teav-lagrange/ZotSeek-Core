@@ -3,6 +3,7 @@ import { indexingEngine, PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from './indexin
 import { freezeRequest, describeRequest, type FrozenRequest } from './indexing-v34';
 import { canRunRepair } from './index-integrity';
 import { getActiveModelId } from './model-registry';
+import type { StableIdentity } from './identity-resolver';
 import type { IVectorStore } from './storage-factory';
 import { nativeLog, type Logger } from '../utils/logger';
 import type { ZoteroAPI } from '../utils/zotero-api';
@@ -33,7 +34,7 @@ interface ResumeContext {
   api: Pick<ZoteroAPI, 'getLibraryItems' | 'getAllLibraryItems' | 'getCollectionItems'>;
   backfill: (store: IVectorStore) => NoteBackfillDeps;
   confirm: (title: string, message: string) => boolean;
-  repair: (modelId: string, request: FrozenRequest) => Promise<void>;
+  repair: (modelId: string, request: FrozenRequest, selection?: StableIdentity[]) => Promise<void>;
   index: (items: any[], scope: ItemScope, request: FrozenRequest) => Promise<void>;
   logger: Pick<Logger, 'info' | 'debug'>;
 }
@@ -58,8 +59,8 @@ function validScope(value: any): value is BulkScope {
   }
 }
 
-function ownsMarker(raw: string): boolean {
-  try { return getZotero()?.Prefs.get(PENDING_INDEX_SCOPE, true) === raw; }
+function ownsMarker(raw: string, pref = PENDING_INDEX_SCOPE): boolean {
+  try { return getZotero()?.Prefs.get(pref, true) === raw; }
   catch { return false; }
 }
 
@@ -73,10 +74,10 @@ function flushMarker(): void {
   }
 }
 
-function clearPendingScope(raw: string): void {
-  if (indexingEngine.stopped || !ownsMarker(raw)) return;
+function clearPendingScope(raw: string, pref = PENDING_INDEX_SCOPE): void {
+  if (indexingEngine.stopped || !ownsMarker(raw, pref)) return;
   try {
-    getZotero()?.Prefs.clear(PENDING_INDEX_SCOPE, true);
+    getZotero()?.Prefs.clear(pref, true);
     flushMarker();
   } catch { /* best effort */ }
 }
@@ -116,23 +117,84 @@ export function rememberScope(
   }
 }
 
-async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string): Promise<void> {
+// Repair has its own intent. A suspended notes backfill must not suppress it.
+export const PENDING_REPAIR_SCOPE = 'zotseek.v34.repair.pendingScope';
+type RepairIntent = {
+  type: 'repair';
+  modelId: string;
+  mode: 'abstract' | 'full';
+  includeChildNotes: boolean;
+  selection?: StableIdentity[];
+};
+
+function parseRepair(raw: string): RepairIntent | undefined {
+  try {
+    const value = JSON.parse(raw);
+    const ids = value?.selection;
+    if (value?.type !== 'repair' || !value.modelId?.trim() ||
+        !['abstract', 'full'].includes(value.mode) || typeof value.includeChildNotes !== 'boolean') return;
+    if (ids !== undefined && (!Array.isArray(ids) || !ids.length || !ids.every(id =>
+      /^(user|group:[1-9][0-9]*)$/.test(id?.libraryKey) && typeof id?.itemKey === 'string' && id.itemKey.trim()))) return;
+    return {
+      type: 'repair', modelId: value.modelId, mode: value.mode, includeChildNotes: value.includeChildNotes,
+      selection: ids?.map(({ libraryKey, itemKey }: StableIdentity) => ({ libraryKey, itemKey })),
+    };
+  } catch { return; }
+}
+
+export function rememberRepair(
+  request: FrozenRequest, selection?: StableIdentity[], confirmReplacement?: () => boolean,
+): (() => void) | null {
+  const { modelId, mode, includeChildNotes } = request;
+  if (mode === 'intermediate') throw new Error('Unsupported repair mode');
+  const intent: RepairIntent = { type: 'repair', modelId, mode, includeChildNotes, selection };
+  const raw = JSON.stringify(intent);
+  const prefs = getZotero().Prefs;
+  const previous = prefs.get(PENDING_REPAIR_SCOPE, true);
+  if (previous && JSON.stringify(parseRepair(previous)) !== raw) {
+    if (!confirmReplacement?.() || !ownsMarker(previous, PENDING_REPAIR_SCOPE)) return null;
+  }
+  if (previous !== raw) {
+    prefs.set(PENDING_REPAIR_SCOPE, raw, true);
+    flushMarker();
+  }
+  return () => clearPendingScope(raw, PENDING_REPAIR_SCOPE);
+}
+
+/** Return false if this intent is suspended and a separate bulk job may still resume. */
+async function resumeRepair(ctx: ResumeContext, modelId: string, raw: string, intent?: RepairIntent): Promise<boolean> {
+  const pref = intent ? PENDING_REPAIR_SCOPE : PENDING_INDEX_SCOPE;
   if (!canRunRepair(modelId, getActiveModelId())) {
-    ctx.logger.info(`Dropping repair resume marker for inactive model ${modelId}`);
-    return clearPendingScope(raw);
+    // Older v34 markers recorded only a model. Never transfer an intent to another model.
+    if (!intent) clearPendingScope(raw);
+    return false;
   }
+  const current = freezeRequest(modelId);
+  if (intent?.includeChildNotes && !current.includeChildNotes) return false;
+  const request = intent ? Object.freeze({ ...current, mode: intent.mode, includeChildNotes: intent.includeChildNotes }) : current;
   const store = await ctx.ready();
-  if (!store) return;
+  if (!store) return false;
   const scope = { complete: true };
-  const count = await store.countIndexedItems(modelId, true, scope);
-  // An incomplete scope cannot establish that the saved repair has no work.
-  if (indexingEngine.stopped || !ownsMarker(raw) || !scope.complete) return;
-  const request = freezeRequest(modelId);
-  if (!count || !ctx.confirm(getString('repair-title'),
-    describeRequest(request) + '\n\n' + getString('repair-resumeMessage', { count }))) {
-    return clearPendingScope(raw);
+  const count = intent?.selection
+    ? (await store.listIndexedIdentities(modelId, true, scope, intent.selection)).length
+    : await store.countIndexedItems(modelId, true, scope);
+  if (indexingEngine.stopped || !ownsMarker(raw, pref) || !scope.complete ||
+      !canRunRepair(modelId, getActiveModelId())) return false;
+  const message = getString(intent?.selection ? 'repair-selected' : 'repair-entire') + '\n' +
+    describeRequest(request) + '\n\n' + getString('repair-resumeMessage', { count });
+  if (!count || !ctx.confirm(getString('repair-title'), message)) {
+    clearPendingScope(raw, pref);
+    return true;
   }
-  await ctx.repair(modelId, request);
+  if (indexingEngine.stopped || !ownsMarker(raw, pref) || !canRunRepair(modelId, getActiveModelId()) ||
+      (request.includeChildNotes && !getZotero().Prefs.get('zotseek.indexNotes', true))) return false;
+  // Upgrade an old model-only marker only after explicit confirmation.
+  if (!intent) {
+    if (!rememberRepair(request)) return false;
+    clearPendingScope(raw);
+  }
+  await ctx.repair(modelId, request, intent?.selection);
+  return true;
 }
 
 async function resolveScope(ctx: ResumeContext, scope: ItemScope, store: IVectorStore) {
@@ -191,10 +253,20 @@ async function resumeItems(ctx: ResumeContext, scope: ItemScope, raw: string): P
 }
 
 export async function checkAndOfferResume(ctx: ResumeContext): Promise<void> {
+  let pending;
+  try { pending = getZotero()?.Prefs.get(PENDING_REPAIR_SCOPE, true); } catch { return; }
+  if (pending) {
+    const intent = parseRepair(pending);
+    if (!intent) clearPendingScope(pending, PENDING_REPAIR_SCOPE);
+    else if (await resumeRepair(ctx, intent.modelId, pending, intent)) return;
+  }
   let marker;
   try { marker = pendingScope(); } catch { return; }
-  if (!marker) return;
+  if (!marker || indexingEngine.stopped) return;
   const { scope, raw } = marker;
-  if (scope.type === 'repair') return resumeRepair(ctx, scope.modelId, raw);
+  if (scope.type === 'repair') {
+    if (!pending) await resumeRepair(ctx, scope.modelId, raw);
+    return;
+  }
   return resumeItems(ctx, scope, raw);
 }
