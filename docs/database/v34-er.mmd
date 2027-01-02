@@ -1,7 +1,7 @@
 ---
 config:
   er:
-    titleTopMargin: 240
+    titleTopMargin: 260
     entityPadding: 10
     nodeSpacing: 75
     rankSpacing: 87
@@ -10,10 +10,10 @@ config:
     textColor: "#102d41"
     lineColor: "#102d41"
 title: |-
-  Entity relationships and cardinalities   ·   Proposed SQLite schema v34
-  ZotSeek-Core 2.1.0-alpha-9 uses v33   ·   Draft 3
+  Entity relationships and cardinalities   /   SQLite schema v34
+  ZotSeek-Core 2.1.0-alpha-10 target   ·   Revision 4
   Fresh index only   ·   No migration or automatic v10 import
-  SQL rev. 97165b92   ·   Generated 2027-01-02 UTC
+  SQL rev. 9c3aa641   ·   Generated 2027-01-02 UTC
   ───────────────────   LEGEND   ───────────────────
   PK · Primary key       FK · Foreign key       UK · Unique key
   U1 · Unique pair in items (library_key, item_key)
@@ -21,14 +21,15 @@ title: |-
   NOT NULL · Required value       NULL · Null allowed
   ¹ SQLite can assign the integer key on insert.
   ² Required only for notes (note_key) or HTML and PDF (attachment_key).
+  ³ indexed_at and content_hash must both be NULL or both have a value.
   ON DELETE · CASCADE for items       RESTRICT for models
   ─────────────────────────────────────────────────
 ---
 erDiagram
     direction TB
-    accTitle: Relationships and cardinalities · ZotSeek-Core · Proposed SQLite schema v34
+    accTitle: Relationships and cardinalities · ZotSeek-Core · SQLite schema v34
     accDescr: Fresh index only. No migration or automatic v10 import. Every configuration and passage references exactly one item and one model. Each parent can have zero or more of each. Metadata is independent.
-    %% Generated from schema/v34.sql (SHA-256 97165b92cd66b7009fa6ada146ed442fc7015770ad58f99f44c189f3a83ef4e2).
+    %% Generated from schema/v34.sql (SHA-256 9c3aa6411ca58bcfdf0fbc3548f62a60a17495d411c1729c3da6fd6a83081b99).
     items ||--o{ item_models : "item_pk"
     item_models }o--|| models : "model_pk"
     items ||--o{ chunks : "item_pk"
@@ -50,8 +51,8 @@ erDiagram
         INTEGER model_pk PK, FK "NOT NULL"
         TEXT indexing_mode PK "NOT NULL"
         INTEGER include_child_notes PK "NOT NULL"
-        TEXT indexed_at "NULL"
-        TEXT content_hash "NULL"
+        TEXT indexed_at "NULL³"
+        TEXT content_hash "NULL³"
         INTEGER was_truncated "NOT NULL"
         INTEGER needs_update "NOT NULL"
         INTEGER needs_retry "NOT NULL"

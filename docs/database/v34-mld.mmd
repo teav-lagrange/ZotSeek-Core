@@ -14,19 +14,19 @@ config:
 ---
 block-beta
   columns 63
-  %% Generated from schema/v34.sql (SHA-256 97165b92cd66b7009fa6ada146ed442fc7015770ad58f99f44c189f3a83ef4e2).
+  %% Generated from schema/v34.sql (SHA-256 9c3aa6411ca58bcfdf0fbc3548f62a60a17495d411c1729c3da6fd6a83081b99).
   banner["<b>Logical data model   /   MERISE</b>"]:63
-  version["<b>ZotSeek-Core 2.1.0-alpha-9 uses v33   /   Proposed SQLite schema v34   ·   Draft 3</b>"]:63
+  version["<b>ZotSeek-Core 2.1.0-alpha-10 target   /   SQLite schema v34   ·   Revision 4</b>"]:63
   scope["Fresh index only   ·   No migration or automatic v10 import"]:63
-  context["5 relations   ·   33 attributes   ·   4 foreign keys   /   SQL rev. 97165b92   ·   Generated 2027-01-02 UTC"]:63
+  context["5 relations   ·   33 attributes   ·   4 foreign keys   /   SQL rev. 9c3aa641   ·   Generated 2027-01-02 UTC"]:63
   space:63
   table_item_models["<b>item_models</b>          Coverage by scope"]:19  space:3  table_items["<b>items</b>              Bibliographic items"]:19  space:3  table_chunks["<b>chunks</b>                 Shared passages"]:19
   item_models_item_pk["<b><u>#item_pk</u></b>             PK 1/4   <b>NOT NULL</b>"]:19  space:3  items_item_pk["<b><u>item_pk</u></b>              PK 1/1  <b>NOT NULL¹</b>"]:19  space:3  chunks_item_pk["<b><u>#item_pk</u></b>             PK 1/3   <b>NOT NULL</b>"]:19
   item_models_model_pk["<b><u>#model_pk</u></b>            PK 2/4   <b>NOT NULL</b>"]:19  space  bendL1((" "))  space  items_library_key["library_key          U1       <b>NOT NULL</b>"]:19  space:3  chunks_chunk_index["<b><u>chunk_index</u></b>          PK 2/3   <b>NOT NULL</b>"]:19
   item_models_indexing_mode["<b><u>indexing_mode</u></b>        PK 3/4   <b>NOT NULL</b>"]:19  space:3  items_item_key["item_key             U1       <b>NOT NULL</b>"]:19  space  bendR1((" "))  space  chunks_model_pk["<b><u>#model_pk</u></b>            PK 3/3   <b>NOT NULL</b>"]:19
   item_models_include_child_notes["<b><u>include_child_notes</u></b>  PK 4/4   <b>NOT NULL</b>"]:19  space:3  items_title["title                         <b>NOT NULL</b>"]:19  space:3  chunks_source_type["source_type                   <b>NOT NULL</b>"]:19
-  item_models_indexed_at["indexed_at                        NULL"]:19  space:3  items_abstract["abstract                          NULL"]:19  space:3  chunks_chunk_text["chunk_text                        NULL"]:19
-  item_models_content_hash["content_hash                      NULL"]:19  space:3  space:19  space:3  chunks_text_source["text_source                   <b>NOT NULL</b>"]:19
+  item_models_indexed_at["indexed_at                       NULL³"]:19  space:3  items_abstract["abstract                          NULL"]:19  space:3  chunks_chunk_text["chunk_text                        NULL"]:19
+  item_models_content_hash["content_hash                     NULL³"]:19  space:3  space:19  space:3  chunks_text_source["text_source                   <b>NOT NULL</b>"]:19
   item_models_was_truncated["was_truncated                 <b>NOT NULL</b>"]:19  space:3  table_models["<b>models</b>                Embedding models"]:19  space:3  chunks_embedding["embedding                     <b>NOT NULL</b>"]:19
   item_models_needs_update["needs_update                  <b>NOT NULL</b>"]:19  space  bendL2((" "))  space  models_model_pk["<b><u>model_pk</u></b>             PK 1/1  <b>NOT NULL¹</b>"]:19  space  bendR2((" "))  space  chunks_page_number["page_number                       NULL"]:19
   item_models_needs_retry["needs_retry                   <b>NOT NULL</b>"]:19  space:3  models_model_id["model_id             UK       <b>NOT NULL</b>"]:19  space:3  chunks_paragraph_index["paragraph_index                   NULL"]:19
@@ -43,6 +43,7 @@ block-beta
   key_nulls["<b>NOT NULL   /   NULL</b>"]:19  meaning_nulls["NOT NULL requires a value. NULL allows a missing value."]:44
   key_auto["<b>¹   Integer primary key</b>"]:19  meaning_auto["SQLite can assign item_pk in items and model_pk in models on insert."]:44
   key_child["<b>²   Zotero source keys</b>"]:19  meaning_child["Required only for notes (note_key) or HTML and PDF (attachment_key)."]:44
+  key_pair["<b>³   Last success</b>"]:19  meaning_pair["indexed_at and content_hash must both be NULL or both have a value."]:44
   key_rules["<b>ON DELETE</b>"]:19  meaning_rules["CASCADE for items. RESTRICT for models."]:44
 
   %% Each model_pk link uses two bends to keep it clear of the attributes.
@@ -75,8 +76,8 @@ block-beta
   classDef legendHead fill:#344e62,stroke:#344e62,color:#ffffff,font-size:16px
   class legend legendHead
   classDef link fill:#e3edf3,stroke:#d2e0e9,color:#19384c
-  class scope,key_fk,key_nulls,key_auto,key_child,key_rules link
+  class scope,key_fk,key_nulls,key_auto,key_child,key_pair,key_rules link
   classDef guide fill:#f4f7f9,stroke:#e6edf1,color:#19384c
-  class meaning_pk,meaning_fk,meaning_uk,meaning_nulls,meaning_auto,meaning_child,meaning_rules guide
+  class meaning_pk,meaning_fk,meaning_uk,meaning_nulls,meaning_auto,meaning_child,meaning_pair,meaning_rules guide
   classDef elbow fill:#006f66,stroke:#006f66,color:#006f66,font-size:1px
   class bendL1,bendL2,bendR1,bendR2 elbow
