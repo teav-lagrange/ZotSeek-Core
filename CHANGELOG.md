@@ -2,6 +2,17 @@
 
 This changelog covers ZotSeek-Core and preserves the release history of ZotSeek.
 
+## [2.1.0-alpha-9] - 2027-01-02
+
+Alpha-9 keeps the v33 index. Upgrading from alpha-8.2 requires no reindexing.
+
+- Book exclusion and deferred Trash cleanup now use Zotero 11 APIs to check which items to exclude or remove (#256).
+- Before removing an item from the index, Core rechecks its identity inside the transaction. This protects a different item that inherited the same numeric key after a rebuild (#261).
+- Requesting the same item twice in a batch no longer returns duplicate summaries or notes (#261).
+- When estimating repair time, Core can stop at the first matching document passage for each item and model. This reduces work on long PDFs without changing the count (#261).
+
+The [database guide](docs/DATABASE.md) documents v33. The [proposed v34 schema](docs/database/v34.md) and [indexing matrix](docs/indexing/README.md) describe future work. Alpha-9 retains the existing indexing modes and status indicators.
+
 ## [2.1.0-alpha-8.2] - 2027-01-01
 
 The local API reference now explains every schema, field and query parameter in OpenAPI viewers (#248). It covers how to interpret scores, approximate pages, missing values and index coverage.
