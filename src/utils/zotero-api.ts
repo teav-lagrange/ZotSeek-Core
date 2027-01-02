@@ -179,7 +179,8 @@ export class ZoteroAPI {
   /**
    * Get all regular items in user's library using Search API
    */
-  async getLibraryItems(libraryId?: number): Promise<ZoteroItem[]> {
+  async getLibraryItems(libraryId?: number,
+    excludeBooks = Zotero.Prefs.get('zotseek.excludeBooks', true) ?? true): Promise<ZoteroItem[]> {
     try {
       const s = new Zotero.Search();
       s.libraryID = libraryId || Zotero.Libraries.userLibraryID;
@@ -187,8 +188,6 @@ export class ZoteroAPI {
       s.addCondition('itemType', 'isNot', 'attachment');
       s.addCondition('itemType', 'isNot', 'note');
 
-      // Exclude books if preference is set
-      const excludeBooks = Zotero.Prefs.get('zotseek.excludeBooks', true) ?? true;
       if (excludeBooks) {
         s.addCondition('itemType', 'isNot', 'book');
       }

@@ -43,7 +43,12 @@ let handles = 0;
 const changes = new Map<string, Map<Source, number>>();
 
 function scopeKey(scope: Scope) {
-  return JSON.stringify([scope.modelId, scope.dimensions, scope.mode, scope.includeChildNotes]);
+  // Session evidence keys start with the model and end with the stable identity.
+  return JSON.stringify(scope.modelId) + JSON.stringify([scope.dimensions, scope.mode, scope.includeChildNotes]);
+}
+
+function passageKey(scope: Scope, id: StableIdentity) {
+  return JSON.stringify(scope.modelId) + identity(id);
 }
 
 export function counts(rows: readonly Snapshot[]) {
@@ -59,6 +64,9 @@ export class IndexStoreV34 {
   private cache?: { key: string; rows: readonly Snapshot[] };
   // No durable empty marker in v34. Lose proof on reconnect or an external change.
   private readonly empty = new Set<string>();
+  // Only bad vectors already encountered by search or a targeted read. A
+  // physical passage is shared by all requests that include its source.
+  private readonly invalid = new Map<string, Map<number, { sourceType: Source; key?: string }>>();
 
   constructor(private readonly open = openIndexV34,
     private readonly accessible: (id: StableIdentity) => boolean = id => resolveItemAccess(id).state === 'ready') {
@@ -75,6 +83,34 @@ export class IndexStoreV34 {
 
   protected verifiedEmpty(scope: Scope, id: StableIdentity): boolean {
     return this.empty.has(scopeKey(scope) + identity(id));
+  }
+
+  protected rememberInvalid(scope: Scope, id: StableIdentity, index: number, sourceType: Source, key?: string) {
+    const parent = passageKey(scope, id);
+    let chunks = this.invalid.get(parent);
+    if (!chunks) this.invalid.set(parent, chunks = new Map());
+    chunks.set(index, { sourceType, key });
+  }
+
+  protected invalidCount(scope: Scope, id: StableIdentity): number {
+    if (!this.invalid.size) return 0;
+    const chunks = this.invalid.get(passageKey(scope, id));
+    let count = 0;
+    for (const chunk of chunks?.values() ?? []) if (includes(scope, chunk.sourceType)) count++;
+    return count;
+  }
+
+  /** After commit, keep evidence for retained passages even on a failed repair. */
+  private forgetRemoved(scope: Scope, id: StableIdentity, removed?: Attempt['removedSources']) {
+    if (!this.invalid.size) return;
+    const parent = passageKey(scope, id);
+    const chunks = this.invalid.get(parent);
+    if (!chunks) return;
+    for (const [index, chunk] of chunks) {
+      if (!includes(scope, chunk.sourceType) ||
+          removed?.some(s => s.sourceType === chunk.sourceType && s.key === chunk.key)) chunks.delete(index);
+    }
+    if (!chunks.size) this.invalid.delete(parent);
   }
 
   /** Zotero also emits a fieldless parent modify for some child changes. */
@@ -140,9 +176,18 @@ export class IndexStoreV34 {
     return this.access(work);
   }
 
-  protected invalidate() {
+  protected invalidate(target?: StableIdentity | string) {
     this.invalidateAccess();
-    this.empty.clear();
+    if (target === undefined) {
+      this.empty.clear();
+      this.invalid.clear();
+      return;
+    }
+    const model = typeof target === 'string';
+    const part = model ? JSON.stringify(target) : identity(target);
+    const matches = (key: string) => model ? key.startsWith(part) : key.endsWith(part);
+    for (const key of this.empty) if (matches(key)) this.empty.delete(key);
+    for (const key of this.invalid.keys()) if (matches(key)) this.invalid.delete(key);
   }
 
   /** Also invalidate a cached subset when authorization changes outside SQLite. */
@@ -175,6 +220,7 @@ export class IndexStoreV34 {
             const chunk = decode(p, request.dimensions);
             if (!chunk) {
               const { sourceType, attachmentKey, noteKey, pageNumber, chunkText } = p;
+              this.rememberInvalid(request, id, p.chunkIndex, sourceType, attachmentKey ?? noteKey);
               invalidVectors.push(Object.freeze({ sourceType, attachmentKey, noteKey, pageNumber, chunkText }));
               continue;
             }
@@ -262,8 +308,13 @@ export class IndexStoreV34 {
       }
       if (results.some(({ outcome: r }) => r !== 'deferred' && (r !== 'unchanged' || pass.confirmReduction))) this.invalidateAccess();
       results.forEach(({ outcome: result }, i) => {
-        if (result !== 'success') return;
+        if (result === 'deferred') return;
         const attempt = attempts[i];
+        if (result !== 'success') {
+          this.forgetRemoved(pass, attempt, attempt.removedSources);
+          return;
+        }
+        if (this.invalid.size) this.invalid.delete(passageKey(pass, attempt));
         const key = scopeKey(pass) + identity(attempt);
         if (!attempt.chunks.length) this.empty.add(key);
         else this.empty.delete(key);
@@ -283,7 +334,10 @@ export class IndexStoreV34 {
         if (!this.accessible(id)) throw new Error('Access lost during reduction');
         return outcome;
       });
-      if (result === 'reduced') this.invalidateAccess();
+      if (result === 'reduced') {
+        this.forgetRemoved(pass, id);
+        this.invalidateAccess();
+      }
       return result;
     });
   }
@@ -333,7 +387,7 @@ export class IndexStoreV34 {
         await db.execute('DELETE FROM items WHERE item_pk=? AND library_key=? AND item_key=?', [Number(pk), ...params]);
         return true;
       });
-      if (removed) this.invalidate();
+      if (removed) this.invalidate({ libraryKey, itemKey });
       return removed;
     });
   }

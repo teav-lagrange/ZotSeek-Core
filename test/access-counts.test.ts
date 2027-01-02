@@ -2,7 +2,7 @@ import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { getIndexStatistics } from '../src/core/index-statistics';
-import { IndexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine } from './helpers/v33/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import type { PaperEmbedding } from '../src/core/storage-types';
 import { runIndexStatusTool } from '../src/server/http-tools';

@@ -30,9 +30,9 @@ export function getExcludeTag(zotero: any): string {
 
 declare const Zotero: any;
 
-export function hasExcludeTag(item: any): boolean {
+export function hasExcludeTag(item: any, tag?: string): boolean {
   try {
-    const tag = getExcludeTag(Zotero);
+    tag ??= getExcludeTag(Zotero);
     return !!tag && !!item?.getTags?.()?.some((entry: { tag: string }) => entry.tag === tag);
   } catch {
     return false;

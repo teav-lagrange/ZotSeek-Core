@@ -39,7 +39,8 @@ class RepairStopped extends Error {
 /** Repair checks every requested source, even on an exact fingerprint match. */
 export async function runIndexRepair(
   ctx: RepairContext, invalidate: (ids: number[]) => void, engine = indexingEngine,
-): Promise<{ summary: RepairReport; completed: boolean; scopeComplete: boolean; stopped?: RepairStopped['reason'] }> {
+): Promise<{ summary: RepairReport; completed: boolean; scopeComplete: boolean; stopped?: RepairStopped['reason'];
+    checkedScope?: StableIdentity[] }> {
   const { store, logger, modelId, progress } = ctx;
   const summary = repairReport();
   const stopped = (reason: RepairStopped['reason']) =>
@@ -105,5 +106,5 @@ export async function runIndexRepair(
     !summary.pending && !summary.deferred && !summary.retryLater;
   logger.info(`Repair of ${modelId}: ${summary.checked} checked, ${summary.repaired} repaired, ` +
     `${summary.untouched} unchanged, ${summary.retryLater} to retry`);
-  return { summary, completed: true, scopeComplete };
+  return { summary, completed: true, scopeComplete, checkedScope: ids };
 }

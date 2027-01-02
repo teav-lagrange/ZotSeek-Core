@@ -6,7 +6,9 @@ import type { IVectorStore } from '../core/storage-factory';
 import { freezeRequest, ReductionDeclined, type FrozenRequest } from '../core/indexing-v34';
 import { getString } from '../utils/locale';
 import { StableProgressWindow, showQuickNotification } from '../utils/stable-progress';
-import { extractionWarnings, type IndexingContext, type IndexingResult } from './indexing-context';
+import { countFilters, operationParents } from '../core/index-counts';
+import { identityFromItem } from '../core/identity-resolver';
+import { extractionWarnings, progressCounts, type IndexingContext, type IndexingResult } from './indexing-context';
 
 export type BulkIndexOutcome =
   | { status: 'empty' | 'busy' | 'cancelled' | 'unchanged' | 'skipped' }
@@ -16,6 +18,11 @@ export type BulkIndexOutcome =
 class IndexingCancelled extends Error {}
 
 const tick = 'success';
+
+function failureLabel(item: any, title: string) {
+  const id = identityFromItem(item);
+  return id ? title + ' (' + id.libraryKey + '/' + id.itemKey + ')' : title;
+}
 
 function progressOptions(
   progressWindow: StableProgressWindow, count: number, kind: 'bulk' | 'backfill',
@@ -29,7 +36,8 @@ function progressOptions(
     onExtract: (batch, progress) => {
       if (progressWindow.isCancelled()) throw new IndexingCancelled('Cancelled by user');
       if (progress.status === 'error') {
-        progressWindow.addLine(getString('indexing-extractionFailed', { count: 1, items: progress.currentTitle }));
+        const label = failureLabel(batch.items[progress.current - 1], progress.currentTitle);
+        progressWindow.addLine(getString('indexing-extractionFailed', { count: 1, items: label }));
         return;
       }
       progressWindow.updateProgressWithETA(
@@ -47,8 +55,10 @@ function progressOptions(
     ),
     onSaving: (batch, embedded) => {
       if (embedded.failedChunks) {
+        const affected = batch.items.filter(item => embedded.failedItemIds.has(item.id));
         progressWindow.addCheckpointLine(getString('indexing-chunksFailed', {
-          count: embedded.failedChunks, items: [...embedded.failedItems].slice(0, 5).join(', '),
+          count: embedded.failedChunks,
+          items: affected.slice(0, 5).map(item => failureLabel(item, item.getDisplayTitle?.() ?? '')).join(', '),
         }));
       }
       progressWindow.setHeadline(getString('indexing-batchSaving', { current: batch.number, total: batch.total }));
@@ -61,31 +71,25 @@ function progressOptions(
 
 function showSummary(
   progressWindow: StableProgressWindow, logger: IndexingContext['logger'], result: IndexingResult,
-  indexDurationMs: number,
+  indexDurationMs: number, counts?: string,
 ): void {
   const {
     recorded: totalItemsIndexed, chunks: totalChunksIndexed, truncated: truncatedTitles, failedTitles,
   } = result;
   const totalItemsFailed = failedTitles.length;
   const totalItemsTruncated = truncatedTitles.length;
-  // Calculate stats for display
-  const avgChunksPerItem = totalItemsIndexed > 0
-    ? Math.round((totalChunksIndexed / totalItemsIndexed) * 10) / 10
-    : 0;
-
-  // Format duration for display
   const durationFormatted = formatDuration(indexDurationMs);
 
-  // Show completion
+  // Partial writes can add passages without completing a single item.
   progressWindow.setHeadline(getString('indexing-complete'));
-  progressWindow.addLine(getString('indexing-completeNew', { count: totalItemsIndexed }), tick);
-  progressWindow.addLine(getString('indexing-completeChunks', { count: totalChunksIndexed }), tick);
-  progressWindow.addLine(getString('indexing-completeAvg', { avg: avgChunksPerItem }), tick);
-  progressWindow.addLine(getString('indexing-completeDuration', { duration: durationFormatted }), tick);
+  progressWindow.addLine(getString('indexing-completeNew', { count: totalItemsIndexed }));
+  progressWindow.addLine(getString('indexing-completeChunks', { count: totalChunksIndexed }));
+  progressWindow.addLine(getString('indexing-completeDuration', { duration: durationFormatted }));
 
   if (result.unchanged) {
     progressWindow.addLine(getString('indexing-completeUnchanged', { count: result.unchanged }), tick);
   }
+  if (counts) progressWindow.addLine(counts);
   const warnings = extractionWarnings(result);
   for (const warning of warnings) progressWindow.addLine(warning, 'warning');
   if (totalItemsFailed > 0) {
@@ -143,7 +147,7 @@ async function selectItems(
 
 async function processBulk(
   ctx: IndexingContext, engine: IndexingEngine, progressWindow: StableProgressWindow, items: any[],
-  request: FrozenRequest, kind: 'bulk' | 'backfill', rebuild: boolean, start: number,
+  request: FrozenRequest, kind: 'bulk' | 'backfill', rebuild: boolean, start: number, scope?: BulkScope,
 ): Promise<BulkIndexOutcome> {
   const { logger } = ctx;
   const checkpoint = async () => {
@@ -152,8 +156,17 @@ async function processBulk(
     if (progressWindow.isCancelled()) throw new IndexingCancelled('Cancelled by user');
   };
   const { modelId } = request;
+  const filters = countFilters(scope);
   progressWindow.updateProgress(getString('indexing-initStorage'), null);
   const store = await ctx.ready();
+  // Include tagged parents and deduplicate overlapping collections, even if the
+  // writer is about to skip them. Keep the original population until the end.
+  const population = store.getRequestStatus && operationParents(items, scope);
+  const recount = async () => {
+    if (!population) return;
+    const library = scope?.type === 'all-libraries' || population.libraries?.has('user');
+    return (await progressCounts(store, request, population, filters, logger, !library)).text;
+  };
   const { mode } = request;
   logger.info(`Indexing mode: ${mode}`);
   progressWindow.addLine(getString('indexing-mode', { mode: getString(mode === 'full' ? 'pref-fullPaper' : 'pref-abstractOnly') }));
@@ -161,6 +174,8 @@ async function processBulk(
     engine, store, items, rebuild ? 'rebuild' : kind, progressWindow, logger, checkpoint,
   );
   if (itemsToIndex.length === 0) {
+    const counts = await recount();
+    if (counts) progressWindow.addLine(counts);
     progressWindow.complete(getString(unchanged ? 'indexing-nothingToIndex' : 'indexing-allExcluded'));
     return { status: unchanged ? 'unchanged' : 'skipped' };
   }
@@ -181,7 +196,7 @@ async function processBulk(
     await store.setMetadata('lastIndexDurationMs', String(elapsed));
   }
   logger.info(`Indexing completed in ${elapsed}ms`);
-  showSummary(progressWindow, logger, result, elapsed);
+  showSummary(progressWindow, logger, result, elapsed, await recount());
   const failedExtractions = result.failedTitles.length + result.retainedPdfs + result.retainedSnapshots;
   const partial = result.failed > 0 || failedExtractions > 0;
   if (!partial && !result.recorded && !result.chunks) {
@@ -238,7 +253,7 @@ async function runAdmitted(
     cancelCallback: () => logger.info('Indexing cancelled by user'),
   });
   try {
-    const outcome = await processBulk(ctx, engine, progressWindow, items, request, kind, rebuild, start);
+    const outcome = await processBulk(ctx, engine, progressWindow, items, request, kind, rebuild, start, scope);
     engine.checkRunning();
     finishScope();
     return outcome;

@@ -10,7 +10,7 @@ import { getIndexingMode } from './index-settings';
 import { IndexStoreV34 } from './index-store-v34';
 import { resolveItemAccess } from './item-access';
 import { getActiveModelId, getModel } from './model-registry';
-import type { DeletedChildParent, ItemIndexStatus, PaperEmbedding, ReadScope, VectorStoreStats } from './storage-types';
+import type { DeletedChildParent, ItemIndexStatus, PaperEmbedding, ReadScope, RequestStatus, VectorStoreStats } from './storage-types';
 
 declare const Zotero: any;
 
@@ -61,7 +61,7 @@ export class VectorStoreV34 extends IndexStoreV34 {
     const { rows, revision } = await this.access(async db => {
       if (this.vectors?.key !== key) {
         this.vectors = { key, cache: new EmbeddingCache(
-          want => candidates(db, scope, want.libraryKey),
+          want => candidates(db, scope, want.libraryKey, (...args) => this.rememberInvalid(scope, ...args)),
           () => {}, // The live check below also re-resolves previously valid IDs.
           indexGeneration(),
         ) };
@@ -140,6 +140,46 @@ export class VectorStoreV34 extends IndexStoreV34 {
       return rows.filter(r => visible(r, read)).map(r => ({
         ...r, covered: !!r.indexedAt && !r.needsUpdate && !r.needsRetry && (r.chunks > 0 || this.verifiedEmpty(scope, r)),
       }));
+    });
+  }
+
+  /** Zotero supplies the population, including parents absent from the index.
+   * Never decode a library of embeddings just to refresh a count or column. */
+  async getRequestStatus(scope: Scope, selection: readonly StableIdentity[], read?: ReadScope,
+    libraries?: ReadonlySet<string>): Promise<RequestStatus[]> {
+    const request = { ...scope };
+    validateScope(request);
+    const keys = libraries && new Set(libraries);
+    const selected = new Map<string, StableIdentity>();
+    for (const id of selection) {
+      if (!keys || keys.has(id.libraryKey)) selected.set(identityKey(id), identity(id));
+    }
+    if (!selected.size && !keys?.size) return [];
+    return this.access(async db => {
+      const rows = await summaries(db, request, keys ? undefined : [...selected.values()]);
+      const stored = new Map<string, typeof rows[number]>();
+      for (const row of rows) {
+        if (keys && !keys.has(row.libraryKey)) continue;
+        const key = identityKey(row);
+        if (selected.has(key)) stored.set(key, row);
+        // A whole library can have a temporarily unresolved index key that
+        // Zotero could not enumerate. Signal WAIT without expanding the scope.
+        else if (keys && read?.complete) visible(row, read);
+      }
+      const result: RequestStatus[] = [];
+      for (const [key, id] of selected) {
+        if (!visible(id, read)) continue;
+        const row = stored.get(key);
+        const invalid = this.invalidCount(request, id);
+        const searchable = (row?.chunks ?? 0) > invalid;
+        result.push({
+          ...id, tracked: !!row, searchable, indexedAt: row?.indexedAt ?? null,
+          needsRetry: !!row?.needsRetry, needsUpdate: !!row?.needsUpdate, wasTruncated: !!row?.wasTruncated,
+          covered: !!row?.indexedAt && !row.needsRetry && !row.needsUpdate && !invalid &&
+            (searchable || this.verifiedEmpty(request, id)),
+        });
+      }
+      return result;
     });
   }
 
@@ -255,7 +295,7 @@ export class VectorStoreV34 extends IndexStoreV34 {
         await db.execute('DELETE FROM models WHERE model_pk=?', params);
         return Number(count.getResultByIndex(0));
       });
-      this.invalidate();
+      this.invalidate(modelId);
       return removed;
     });
   }

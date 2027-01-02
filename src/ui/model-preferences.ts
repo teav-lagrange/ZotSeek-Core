@@ -7,7 +7,7 @@ import { indexingEngine } from '../core/indexing-engine';
 import { docAlive, type PreferenceEvents } from './preferences-events';
 
 declare const Services: any;
-declare const Zotero: any;
+type RefreshStats = (modelId?: string) => Promise<void>;
 
 /** Re-entrancy guard: prevents two rapid model-change events from racing. */
 let modelSwitchInProgress = false;
@@ -15,27 +15,6 @@ let modelSwitchInProgress = false;
 function confirmDownload(model: ModelConfig): boolean {
   return Services.prompt.confirm(null, getString('model-download'),
     getString('model-downloadPrompt', { model: model.label, size: model.approxSizeMB ?? 0 }));
-}
-
-async function maybePromptReindex(doc: any, modelId: string): Promise<void> {
-  const { covered, total } = await getVectorStore().getCoverage(modelId);
-  if (total === 0 || covered >= total) return;
-  const missing = total - covered;
-  const yes = Services.prompt.confirm(null, getString('model-fill'),
-    getString('model-fillPrompt', { covered, total, missing }));
-  if (yes) {
-    const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
-    if (zs && zs.api && typeof zs.api.reindexForActiveModel === 'function') {
-      await zs.api.reindexForActiveModel();
-      // Guard: prefs window may have been closed while reindex ran
-      if (docAlive(doc)) await renderCoverage(doc);
-    } else {
-      if (docAlive(doc)) {
-        const statusEl = doc.getElementById('zotseek-embeddingModel-status');
-        if (statusEl) statusEl.textContent = getString('model-startFailed');
-      }
-    }
-  }
 }
 
 export async function populateModelMenu(doc: any): Promise<void> {
@@ -58,42 +37,6 @@ export async function populateModelMenu(doc: any): Promise<void> {
   const items = popup.querySelectorAll('menuitem');
   for (let i = 0; i < items.length; i++) {
     if (items[i].getAttribute('value') === active) { menu.selectedIndex = i; break; }
-  }
-}
-
-async function renderCoverage(doc: any): Promise<void> {
-  const active = getActiveModelId();
-  const { covered, total } = await getVectorStore().getCoverage(active);
-  const el = doc.getElementById('zotseek-embeddingModel-coverage');
-  if (!el) return;
-  el.replaceChildren();
-  const text = doc.createElement('span');
-  text.textContent = total === 0
-    ? getString('model-empty')
-    : getString('model-coverage', { covered, total });
-  el.appendChild(text);
-  // When the active model has incomplete index coverage, offer a button
-  // to index the missing items (without having to switch models to get the prompt).
-  if (total > 0 && covered < total) {
-    const zs = (typeof Zotero !== 'undefined') ? (Zotero as any).ZotSeek : null;
-    const busy = !!(zs && zs.indexing);
-    const btn = doc.createElement('button') as any;
-    btn.style.cssText = 'margin-left:8px;';
-    btn.textContent = busy ? getString('model-busy') : getString('model-left', { count: total - covered });
-    btn.disabled = busy;
-    if (!busy) {
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        btn.textContent = getString('model-busy');
-        try {
-          if (zs && zs.api && typeof zs.api.reindexForActiveModel === 'function') {
-            await zs.api.reindexForActiveModel();
-          }
-        } catch { /* progress + errors are surfaced by the indexing UI */ }
-        if (docAlive(doc)) await renderCoverage(doc);
-      });
-    }
-    el.appendChild(btn);
   }
 }
 
@@ -154,7 +97,7 @@ export async function renderManageModels(doc: any): Promise<void> {
       if (docAlive(doc)) await populateModelMenu(doc);
     });
     const reason = doc.createElement('span');
-    reason.textContent = removable ? '' : (m.bundled ? 'Built-in' : 'Active');
+    reason.textContent = removable ? '' : getString(m.bundled ? 'model-bundled' : 'model-active');
     reason.style.cssText = 'font-size:11px;opacity:.6;white-space:nowrap;';
     host.append(label, statsEl, reason, btn);
   }
@@ -166,7 +109,6 @@ export async function renderManageModels(doc: any): Promise<void> {
 
 export async function refreshModelPreferences(doc: Document): Promise<void> {
   await populateModelMenu(doc);
-  if (docAlive(doc)) await renderCoverage(doc);
   if (docAlive(doc)) await renderManageModels(doc);
 }
 
@@ -180,7 +122,7 @@ async function prepareModel(model: ModelConfig, status: (text: string) => void):
   return true;
 }
 
-async function selectModel(doc: Document, model: ModelConfig): Promise<void> {
+async function selectModel(doc: Document, model: ModelConfig, refreshStats: RefreshStats): Promise<void> {
   if (modelSwitchInProgress) return;
   modelSwitchInProgress = true;
   const status = (text: string) => {
@@ -199,8 +141,7 @@ async function selectModel(doc: Document, model: ModelConfig): Promise<void> {
     }
     await indexingEngine.setModel(model.id);
     status('');
-    if (docAlive(doc)) await refreshModelPreferences(doc);
-    await maybePromptReindex(doc, model.id);
+    if (docAlive(doc)) await Promise.all([refreshModelPreferences(doc), refreshStats(model.id)]);
   } catch (e: any) {
     status(getString('action-error', { error: e?.message || String(e) }));
   } finally {
@@ -208,11 +149,11 @@ async function selectModel(doc: Document, model: ModelConfig): Promise<void> {
   }
 }
 
-export function bindModelMenu(doc: Document, events: PreferenceEvents): void {
+export function bindModelMenu(doc: Document, events: PreferenceEvents, refreshStats: RefreshStats): void {
   const menu = doc.getElementById('zotseek-pref-embeddingModel') as any;
   events.on(menu, 'command', async () => {
     const id = menu.selectedItem?.getAttribute('value');
     const model = id && getModel(id);
-    if (model) await selectModel(doc, model);
+    if (model) await selectModel(doc, model, refreshStats);
   });
 }

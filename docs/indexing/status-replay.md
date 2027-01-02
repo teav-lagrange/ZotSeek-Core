@@ -1,4 +1,4 @@
-# Alpha-9 status and client replay
+# Index status and client replay
 
 [Issue #223](https://github.com/teav-lagrange/ZotSeek-Core/issues/223) · 2027-01-02 · [Matrix v0.8](README.md) · [Expected counts](status.md) · [Source replay for #219](baseline.md)
 
@@ -70,9 +70,32 @@ Find Similar rejects the inaccessible source and excludes it from candidates in 
 
 This tests local group removal. Remote membership revocation remains unverified. [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229) activates v34 in the XPI. Repeat these client checks on that integrated build in [#276](https://github.com/teav-lagrange/ZotSeek-Core/issues/276).
 
+## Alpha-10 item counts in Zotero
+
+[Issue #231](https://github.com/teav-lagrange/ZotSeek-Core/issues/231) · 2027-01-02 · [Counting rules](status.md#zotero-counts-in-alpha-10)
+
+The reference was the [#230 XPI](repair.md) on v34. The candidate SHA-256 was `c69ec5bc35807260f2bd66db5e7e31e2a906becca53f317ce2e890bdc13ce4f6`. Both packages retained the development manifest version `2.1.0-alpha-9`. We used Zotero 11.0.1 with SQLite 3.53.2 on macOS, the bundled `nomic-embed-text-v1.5` model and a synthetic 32-dimensional loopback model. Each disposable profile used its own data directory.
+
+The candidate ran in ten profiles over 18 launches. We compared the Zotero controls, progress windows, JavaScript calls and SQLite rows at 71 observation points, including 41 operation reports. The reference added eight profiles, 16 launches and 67 observations. Repeated observations can exercise the same matrix case. The counts below are **searchable, covered, pending**.
+
+| Reproduce on synthetic items | Observed on the candidate |
+| --- | --- |
+| T03–T04, T114–T115. Give two same-title papers readable summaries and unavailable PDFs. Repair one. | One partial paper gave (1, 0, 1) with a semantic hit and legacy `ready=false`. Both failures displayed their own keys. Library counts moved from (2, 0, 2) to (2, 1, 1). The selected repair reported (1, 1, 0). |
+| T51, T06–T08. Tag the remaining parent, remove the tag, restart and complete the model. Change one paper and fail its refresh. | The tag suspended completion while keeping the incident. Completion restored (2, 2, 0). The change gave (2, 1, 0), the failure (2, 1, 1) and recovery (2, 2, 0). The verified passages remained available. |
+| T12, T113, T124. Index a parent with no text, restart and complete the model. | (0, 1, 0) with zero hits and legacy `ready=true`. After restart the request lacked proof of emptiness and gave (0, 0, 0). A new check restored (0, 1, 0). |
+| T103, T116. Switch both modes and the note option. Limit an item. Filter a book awaiting work. | Four requests counted one parent. Disabling a sole source hid it immediately. Confirming a reduction removed its passages. A configured limit retained coverage. Completion skipped the filtered book, which the reference had processed. |
+| Index overlapping collections, leave a fourth parent unindexed, and separately switch A → B → A. | Three distinct papers in the operation and four in Settings. Declining the model prompt left storage intact. Accepting completion through the button added only the eligible tracked paper. Returning to A reused its passages. |
+| T105–T108. Load a group, unload one parent, then remove the group locally. | The loading group gave one resolved parent and an incomplete warning, then two parents. On item unload, the earlier API read counted one and Zotero resolved the second during enumeration. The unmatched-key test below covers sustained uncertainty. After group removal only the personal parent counted. Group passages survived restart. |
+| With Zotero closed, replace all seven vectors of one parent with wrong-width vectors. Search, refresh, repair and restart. | Storage retained seven passages. After detection Zotero showed (0, 0, 0). Repair restored all seven hits and (1, 1, 0) across restart. The legacy coverage field still counted the stored success before repair. |
+
+**Clients and limits.** The Node 26.15.1 client used MCP SDK 1.27.1 over Streamable HTTP, protocol `2025-06-18`. All 418 candidate REST/MCP pairs agreed and passed OpenAPI checks (50 status, 300 search, 68 similarity). Including the reference gave 800 pairs. Database quick checks and v34 foreign keys passed. Main processes exited normally. Both packages showed the sandbox's Gecko child shutdown warning.
+
+We checked labels in English, French and Simplified Chinese. The existing column can still be blank on partial first coverage and show ✓ after vector damage. [#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232) covers those indicators. Remote group revocation was outside this local exercise. Repeat on the release candidate in [#276](https://github.com/teav-lagrange/ZotSeek-Core/issues/276).
+
 ## Executable checks
 
 - [Search and ranking](../../test/search-accuracy.test.ts), [live identity and v34](../../test/item-access.test.ts), [counts](../../test/access-counts.test.ts) and [open dialogs](../../test/search-dialog.test.ts) cover T105–T108.
+- [Scoped counts](../../test/index-counts.test.ts) and [v34 request status](../../test/vector-store-v34.test.ts) cover unresolved local keys, overlapping scopes, model completion and damaged vectors. [Preference tests](../../test/index-counts-preferences.test.ts) check late reads and action buttons.
 
 - [`npm test -- indexing-counts`](../../test/indexing-counts.test.ts) checks A6 and A7 on synthetic inventories derived from the agreed matrix cases. [T102 remains a rejected transaction](baseline.md).
 - [`npm test -- index-status-baseline`](../../test/index-status-baseline.test.ts) checks the v33 baseline reader, semantic results and model completion. It also checks the REST and MCP handlers with the active v34 file. Change these baseline assertions deliberately when introducing the versioned status contract.

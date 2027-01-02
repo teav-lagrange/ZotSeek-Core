@@ -204,7 +204,7 @@ Paper, passage and coverage counts include only parents currently accessible in 
 
 `coverage.total` equals `totalPapers`. `coverage.covered` counts accessible parents satisfying the active request. A failed attempt can leave an `item_models` row, searchable passages and zero coverage. A verified empty read counts as covered while its evidence is available.
 
-The existing REST and MCP responses still use `coverage.covered > 0` for `ready`. JavaScript `isReady()` checks the embedding pipeline. See [the comparison with the proposed counts](indexing/status.md).
+The existing REST and MCP responses still use `coverage.covered > 0` for `ready`. JavaScript `isReady()` checks the embedding pipeline. The [Zotero item counts](indexing/status.md#zotero-counts-in-alpha-10) have a separate scope and use search availability. The local statistics do not validate stored vectors.
 
 ```js
 const stats = await Zotero.ZotSeek.api.getStats();
@@ -233,7 +233,7 @@ interface VectorStoreStats {
 
 ### `reindexForActiveModel()`
 
-Fill gaps in the active model’s coverage for eligible items already known to the index. Other models keep their embeddings. This is the action behind **Index remaining items** in Settings and the prompt when you switch models.
+Fill gaps in the active model’s coverage for eligible items already known to the index. The command applies the update scope, book filter and exclusion tag. It includes stale, incomplete and uncertain requests. Other models keep their embeddings. This is the action behind **Complete the model** in Settings and the prompt when you switch models.
 
 ```js
 await Zotero.ZotSeek.api.reindexForActiveModel();
@@ -262,7 +262,7 @@ const result = await Zotero.ZotSeek.compactDatabase();
 
 ### `isReady()`
 
-Check whether the active model’s pipeline is loaded. Use `(await Zotero.ZotSeek.api.getStats()).coverage` to count the active model’s markers in the local index.
+Check whether the active model’s pipeline is loaded. Use `(await Zotero.ZotSeek.api.getStats()).coverage` for the active request’s coverage in the local index.
 
 ```js
 const ready = Zotero.ZotSeek.api.isReady();

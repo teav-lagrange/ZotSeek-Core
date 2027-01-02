@@ -801,20 +801,14 @@ Embeddings from different models live side-by-side in the `chunks` table but are
 
 ### Switching Models
 
-When the user changes the active model (`zotseek.embeddingModel` pref), the workflow is:
+Changing `zotseek.embeddingModel` selects the partition for subsequent searches.
+The pipeline initializes the selected model on demand. Switching back reuses its saved vectors.
 
-```
-1. Persist new model_id via setActiveModelId()
-2. Reload EmbeddingPipeline (re-reads getActiveModel() on next init)
-3. Check item_models for items not yet covered by the new model
-4. Offer background re-index for uncovered items
-   ├── Items already indexed with the new model → instant, no re-work
-   └── Items not yet indexed → queued for background embedding
-5. Search immediately uses the new model's partition
-   └── Results show only items indexed with the new model
-```
-
-Switching back to a previously indexed model reloads its stored partition without re-indexing.
+[Settings and model completion](indexing/status.md#zotero-counts-in-alpha-10)
+share the [same selection rules](../src/core/index-counts.ts). The prompt
+offers eligible work for the new model. On acceptance the writer resolves
+the current population again. A configuration row can represent a failed
+attempt, and its last successful date can precede an open incident.
 
 ### Model-Aware Indexing and find_similar
 
@@ -830,7 +824,7 @@ represented in their top results. Concurrent loads share a promise.
 active model in one ordered statement. Similar Documents scores them against
 candidates from the same model partition, including single-passage sources.
 
-To fill gaps for the active model, accept the prompt after switching models or choose **Index remaining items** in **Settings → ZotSeek**. The count covers papers already known to the index.
+To fill gaps for the active model, accept the prompt after switching models or choose **Complete the model** in **Settings → ZotSeek**. The count covers eligible papers already known to the index.
 
 To include new papers and refresh changed items, right-click a paper and choose **ZotSeek → Update Entire Library** or click **Update Index** in **Settings → ZotSeek**. Both follow the configured library scope and preserve other models’ embeddings. The **Open ZotSeek** toolbar button opens search.
 
