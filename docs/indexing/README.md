@@ -1,20 +1,20 @@
 # Indexing an item in ZotSeek-Core
 
-**Target behavior · Matrix v0.7 · 2027-01-02**
+**Target behavior · Matrix v0.8 · 2027-01-02**
 
 [Commands and retries](operations.md) · [Counts and client compatibility](status.md) · [Functional matrix](matrix.json) · [Case list](cases.csv)
 
-This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. [SQLite v34](../database/v34.md) targets a fresh index with no migration or automatic v10 import. The behavior below still needs native validation.
+This specification connects [source processing](https://github.com/teav-lagrange/ZotSeek-Core/issues/219) with [item status](https://github.com/teav-lagrange/ZotSeek-Core/issues/223). ZotSeek-Core keeps [SQLite v33](../DATABASE.md) through 2.1.0-alpha-9. [SQLite v34](../database/v34.md) targets a fresh index with no migration or automatic v10 import. The functional decisions are complete. Native Zotero 11 verification remains open.
 
 ## A changed PDF and a successful repair
 
-**D09 · ZotSeek-Core · Matrix v0.7 · 2027-01-02**
+**D09 · ZotSeek-Core · Matrix v0.8 · 2027-01-02**
 
 A full-text request previously succeeded. Zotero reports that an attached PDF changed. Core discovers the read failure during Update and verifies recovery during Repair. The existing passages remain searchable in this example.
 
 ```mermaid
 sequenceDiagram
-    accTitle: D09 · From a changed PDF to repair · ZotSeek-Core · v0.7 · 2027-01-02
+    accTitle: D09 · From a changed PDF to repair · ZotSeek-Core · v0.8 · 2027-01-02
     accDescr: Zotero reports a change. Core keeps verified passages during a failed update and confirms a successful repair.
     autonumber
     participant Z as Zotero
@@ -43,13 +43,13 @@ sequenceDiagram
 
 ## Item states
 
-**D01 · ZotSeek-Core · Matrix v0.7 · 2027-01-02**
+**D01 · ZotSeek-Core · Matrix v0.8 · 2027-01-02**
 
 The [current v33 column](../USER_GUIDE.md#indexing-status-column) has five displays. This diagram adds ◌ and two reasons for ⚠︎ to the target and shows selected transitions. Removing the exclusion tag reveals the underlying state. T10 returns to ✓ because nothing changed during exclusion. See T52, T54 and T55 for other outcomes.
 
 ```mermaid
 stateDiagram-v2
-    accTitle: D01 · Item states · ZotSeek-Core · v0.7 · 2027-01-02
+    accTitle: D01 · Item states · ZotSeek-Core · v0.8 · 2027-01-02
     accDescr: Initial reads may succeed, fail, produce partial text, hit a limit or verify an empty request. A later update can fail and recover.
     direction TB
     state "N0 blank · Not yet indexed" as N0
@@ -172,16 +172,30 @@ Include the full title and abstract in the fingerprint. Order sources by type an
 | --- | --- |
 | T21 · Limit raised | Keep ◐. Raising a limit alone sets no update flag. Run [Repair](../USER_GUIDE.md#indexing-status-column) to read more text. |
 | T92, T128 · Unchanged inputs | With a matching fingerprint, no pending update or retry and at least one passage, skip embedding and writing. Keep the success date. Reordering attachments alone leaves the fingerprint unchanged. |
-| T96 · Missing passages (proposed) | Repair rereads the full request even if the fingerprint matches. Restore missing passages and verify vectors and links. |
+| T96 · Missing passages | Repair rereads the full request even if the fingerprint matches. Restore missing passages and verify vectors and links. |
 | T98 · Equivalent request | Reuse valid passages and vectors. Record the new configuration’s own result after verification. |
 
 **Max chunks per paper** and **Max tokens per chunk** control how much text Core indexes. Exclude these settings from the fingerprint and the unchanged-item check. If a new read adds passages, their text changes the fingerprint. Automatic detection of limit changes is deferred to a future version.
 
 When a pass resolves a pending update or retry without changing the passages, record the configuration result and preserve any newer notification (T88).
 
+### When to retry or wait
+
+If the content is uncertain, reread **all requested sources for the item** on the next [eligible pass](operations.md#notifications-and-retries-a4). If the parent identity is uncertain, wait for Zotero to resolve it before changing the index. Neither an incident nor a restart triggers a retry loop.
+
+| Case | What Core should do |
+| --- | --- |
+| T88 · Change during a pass | Commit the version read. Keep ↻ for the newer change. |
+| T89, T90 · Cancellation or write conflict | Roll back only the uncommitted batch. Keep earlier commits, reload the cache and preserve the pending update (↻) or incident (⚠︎). |
+| T91, T119 · No first attempt | If the user cancels before work starts or automation is off, leave the new item blank (N0). Create no attempt row. |
+| T104, T109 · Child sources | Show status only on the parent. After confirmed deletion of one note, remove its passages and reindex the remaining request with the surviving note’s key. |
+| T110, T111 · Removal or restoration | Recheck the library and item keys before deleting. Permanent removal clears the parent’s index data across models. Restoration cancels cleanup. Keep ✓ if current, or use ↻ if the content needs verification. |
+| T118 · Partial automatic first pass | Keep the summary searchable when the requested PDF fails. Show ◌ and keep the retry pending. |
+| T120 · Library Update | Record success only for the request processed. Preserve incidents for other items, models and configurations. |
+
 ## Reading the matrix
 
-[Matrix JSON](matrix.json) defines the decisions, facts, profiles, effects, ordered rules and cases. [CSV](cases.csv) lists the same 128 cases in 17 groups. Of these, 115 illustrate agreed decisions. Another 12 scenarios remain proposals for review. T102 is a rejected alternative, retained to catch an incorrect write that gives the expected symbol.
+[Matrix JSON](matrix.json) defines the decisions, facts, profiles, effects, ordered rules and cases. [CSV](cases.csv) lists the same 128 cases in 17 groups. **127 cases are agreed and one is rejected.** No proposals remain. T102 shows why the symbol alone is insufficient. It produces the same warning as T101 but incorrectly saves a changed summary while a required note is unreadable.
 
 1. Read `initial_state` from `initial_profile`. Select the `target_profile` of the effective request. Changing the view transfers no success.
 2. Apply the effect’s `set` fields to that target. Preserve omitted facts. During exclusion skip the effects listed in `blocked_effects_when_excluded`.
@@ -211,7 +225,7 @@ In the [v34 configuration table](../schema/v34.sql#L66-L95), a failed attempt st
 
 OUT, WAIT and UNKNOWN are internal results with no new column symbols. After restart, a date, a fingerprint and zero passages cannot distinguish lost content (T113) from a verified empty read (T124). Without evidence, use UNKNOWN, preserve the last success and recheck the full request on the next useful pass. [#226](https://github.com/teav-lagrange/ZotSeek-Core/issues/226) tracks v34 storage.
 
-## Review and replay
+## Native verification and maintenance
 
 Use the released alpha-8 v33 build and fixtures identified in [#225](https://github.com/teav-lagrange/ZotSeek-Core/issues/225) in a disposable Zotero 11 profile. Record the observed baseline separately from the target. Repeat after restart and one unchanged pass. Include reordered supplements, blank pages, an inaccessible file that returns unchanged, both empty snapshot histories, failed note embeddings and the two same-title items in T114–T115. Check the same scope in search, Find Similar, JavaScript, REST and MCP.
 

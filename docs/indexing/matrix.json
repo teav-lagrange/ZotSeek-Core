@@ -1,8 +1,8 @@
 {
   "title": "ZotSeek-Core indexing behavior",
-  "revision": "0.7",
+  "revision": "0.8",
   "date": "2027-01-02",
-  "status": "Target behavior for design review. No native Zotero 11 results are claimed.",
+  "status": "Functional decisions complete. Native Zotero 11 verification remains separate.",
   "baseline": "SQLite v33 through 2.1.0-alpha-9. Use the released alpha-8 fixture specified in #225 for the baseline.",
   "proposed_sql_revision": "97165b92",
   "issues": [
@@ -110,7 +110,6 @@
   },
   "status_meanings": {
     "agreed": "Illustrates a decision. Native verification remains separate.",
-    "proposed": "Additional scenario for review. Its detailed expectations still need confirmation.",
     "rejected": "Counterexample only. Its state can look correct while the write violates the decision."
   },
   "interpretation": "Read initial_profile to get initial_state. Start the effect from target_profile for effective_request. If X=1, skip effects listed in blocked_effects_when_excluded. Otherwise apply effect.set and preserve all other facts. Select the first matching priority, matching every listed field and accepting any member of a list. Independently verify the write, visibility and cross-configuration consequences in action and check. Rejected rows are counterexamples.",
@@ -712,7 +711,7 @@
     },
     "rollback": {
       "set": {},
-      "action": "Roll back uncommitted writes. Reload the previous state and cache. Retry without duplicating passages."
+      "action": "Roll back only uncommitted writes. Reload the last committed state and cache. Reread each affected request in full on the next eligible pass without duplicating passages."
     },
     "unchanged": {
       "set": {},
@@ -2843,7 +2842,7 @@
     {
       "id": "T88",
       "family": "Writes and retries",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -2859,12 +2858,12 @@
       "initial_state": "N6",
       "expected": "N6",
       "priority": "P08",
-      "check": "Preserve the newer event at commit time. The mechanism still needs verification."
+      "check": "Commit the version read and keep needs_update set for the newer change. Reread the entire request on the next eligible pass."
     },
     {
       "id": "T89",
       "family": "Writes and retries",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -2880,12 +2879,12 @@
       "initial_state": "N6",
       "expected": "N6",
       "priority": "P08",
-      "check": "Keep previously committed batches. Record no success for this batch."
+      "check": "Roll back the uncommitted batch only. Keep earlier commits, record no success for the canceled batch and reread the affected items in full when work resumes."
     },
     {
       "id": "T90",
       "family": "Writes and retries",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -2901,12 +2900,12 @@
       "initial_state": "N7",
       "expected": "N7",
       "priority": "P05",
-      "check": "Check the cache after rollback and again after restart."
+      "check": "Reload the last committed state and cache. Keep the incident open. Check again after restart and reread the whole request on the next eligible retry."
     },
     {
       "id": "T91",
       "family": "Writes and retries",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -2918,11 +2917,11 @@
       "target_profile": "new",
       "event": "Canceled before the first attempt",
       "condition": "The operation is canceled before any actual attempt.",
-      "effect": "rollback",
+      "effect": "unchanged",
       "initial_state": "N0",
       "expected": "N0",
       "priority": "P13",
-      "check": "Do not create a spurious attempt row."
+      "check": "Leave the new item unindexed. Create no attempt row or incident."
     },
     {
       "id": "T92",
@@ -3014,7 +3013,7 @@
     {
       "id": "T96",
       "family": "Writes and retries",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3030,7 +3029,7 @@
       "initial_state": "N6",
       "expected": "N3",
       "priority": "P12",
-      "check": "Restore missing passages, compatible vectors and verified page links. A matching content_hash cannot rule out damage. A broken link alone does not establish missing text."
+      "check": "Reread all requested sources and restore missing passages, compatible vectors and verified page links. A matching content_hash cannot rule out damage. A broken link alone does not establish missing text."
     },
     {
       "id": "T97",
@@ -3184,7 +3183,7 @@
     {
       "id": "T104",
       "family": "Equivalent scopes and notes",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3200,7 +3199,7 @@
       "initial_state": "N6",
       "expected": "N3",
       "priority": "P12",
-      "check": "Remove passages from the deleted note. Preserve the remaining note’s key."
+      "check": "Remove the deleted note’s passages. Reindex the entire remaining request and verify the surviving note’s key."
     },
     {
       "id": "T105",
@@ -3289,7 +3288,7 @@
     {
       "id": "T109",
       "family": "Visibility and access",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3305,12 +3304,12 @@
       "initial_state": "OUT",
       "expected": "OUT",
       "priority": "P01",
-      "check": "Show no separate item status symbol for the child."
+      "check": "Show the item status on the parent row only. Leave the child row blank."
     },
     {
       "id": "T110",
       "family": "Visibility and access",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3326,12 +3325,12 @@
       "initial_state": "N3",
       "expected": "OUT",
       "priority": "P01",
-      "check": "Check stable identity at deletion time. Guard against a reassigned numeric key."
+      "check": "Recheck the library and item keys inside the deletion transaction. Remove this parent’s index data across all models. Protect any other item that reused the numeric key."
     },
     {
       "id": "T111",
       "family": "Visibility and access",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3342,12 +3341,12 @@
       "initial_profile": "covered",
       "target_profile": "covered",
       "event": "Confirmed restoration",
-      "condition": "The item was restored from the trash before deferred cleanup began writing.",
+      "condition": "The item was restored from the trash before deferred cleanup began writing. Its indexed content is still current.",
       "effect": "unchanged",
       "initial_state": "N3",
       "expected": "N3",
       "priority": "P12",
-      "check": "Recheck its stable identity. Skip deletion and preserve the previous coverage."
+      "check": "Recheck the stable identity and cancel deletion. Keep valid coverage. If freshness is uncertain, set needs_update and reread the whole request on the next eligible pass."
     },
     {
       "id": "T112",
@@ -3481,7 +3480,7 @@
     {
       "id": "T118",
       "family": "Commands and restart",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3497,12 +3496,12 @@
       "initial_state": "N0",
       "expected": "N2",
       "priority": "P06",
-      "check": "Keep verified content. Replay the targeted command for the same request."
+      "check": "Keep the summary searchable and set needs_retry. Leave indexed_at and content_hash NULL. Reread the whole request on the next eligible retry without automatic polling. Compare with a targeted command for the same request."
     },
     {
       "id": "T119",
       "family": "Commands and restart",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3518,12 +3517,12 @@
       "initial_state": "N0",
       "expected": "N0",
       "priority": "P13",
-      "check": "Do not create an attempt row."
+      "check": "Leave the new item unindexed. Create no attempt row. Relevant notifications still flag existing configurations."
     },
     {
       "id": "T120",
       "family": "Commands and restart",
-      "status": "proposed",
+      "status": "agreed",
       "decision": null,
       "issues": [
         219,
@@ -3539,7 +3538,7 @@
       "initial_state": "N6",
       "expected": "N3",
       "priority": "P12",
-      "check": "Leave incidents for other items and models open."
+      "check": "Record success only for the item, model and configuration processed. Preserve newer notifications and leave unrelated incidents open."
     },
     {
       "id": "T121",
