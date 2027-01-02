@@ -2,7 +2,7 @@
 
 Search your Zotero library by meaning, by keyword or both. Find related papers from an item or a PDF selection, then preview the passages that match. The bundled model works offline.
 
-**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). Alpha-8.1 updates the documentation for alpha-8. It keeps the same search and indexing behavior. No reindexing is needed when upgrading from alpha-8.
+**Requires Zotero 11.x.** [Downloads and release notes](https://github.com/teav-lagrange/ZotSeek-Core/releases). Alpha-9 improves index cleanup and repair estimates. It keeps the v33 index. Upgrading from alpha-8.2 requires no reindexing.
 
 **Index compatibility.** Core uses its own v33 file. Only v10 can be imported. Alpha-2 users must [back up and set aside the v11 index](docs/USER_GUIDE.md#back-up-or-upgrade-an-index) before rebuilding.
 
