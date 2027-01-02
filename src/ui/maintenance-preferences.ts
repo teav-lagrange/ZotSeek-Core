@@ -1,5 +1,4 @@
 /** Index status, confirmation prompts and maintenance commands for one pane. */
-import { getIndexingMode } from '../core/index-settings';
 import { getZotero } from '../utils/zotero-helper';
 import { getString } from '../utils/locale';
 import { getVectorStore } from '../core/storage-factory';
@@ -20,113 +19,20 @@ function showStat(doc: Document, id: string, value: string | null): void {
   }
 }
 
-// Preserve the English labels in getStats() and localize both sides of the comparison here.
-function displayMode(mode: string): string {
-  switch (mode) {
-    case 'Abstract Only':
-    case 'abstract': return getString('pref-abstractOnly');
-    case 'Full Paper':
-    case 'full': return getString('pref-fullPaper');
-    default: return mode;
-  }
-}
-
-export function modeMismatch(indexed: string | null, count: number, current: string): boolean {
-  const full = indexed === 'Full Paper' || indexed === 'full' || indexed === getString('pref-fullPaper');
-  const abstract = indexed === 'Abstract Only' || indexed === 'abstract' || indexed === getString('pref-abstractOnly');
-  return count > 0 && ((full && current === 'abstract') || (abstract && current === 'full'));
-}
-
-function showModeWarning(doc: Document, indexed: string | null, count: number, mode: string): void {
-  const warning = doc.getElementById('zotseek-indexmode-warning');
-  if (!warning) return;
-  const current = displayMode(mode);
-  warning.style.display = 'none';
-  if (!indexed || !modeMismatch(indexed, count, mode)) return;
-  warning.style.display = 'block';
-  const description = doc.getElementById('zotseek-warning-description');
-  if (description) description.textContent = getString('pref-indexModeMismatchDesc', {
-    indexedMode: displayMode(indexed), currentMode: current,
-  });
-}
-
 export class MaintenancePreferences {
   constructor(private readonly window: Window, private readonly logger: Pick<Logger, 'info' | 'debug' | 'error' | 'warn'>) {}
 
   bind(events: PreferenceEvents): void {
     const command = (key: string, action: () => void) =>
       events.on(this.window.document.getElementById('zotseek-' + key), 'command', action);
-    command('refresh-stats', () => this.loadStatsAndCheckMismatch());
+    command('refresh-stats', () => this.loadStats());
     command('clear-index', () => this.clearIndex());
     command('rebuild-index', () => this.rebuildIndex());
     command('update-index', () => this.updateIndex());
     command('compact-db', () => this.compactDatabase());
-    command('purge-orphans-btn', () => this.purgeOrphans());
   }
 
-  /**
-   * Load database health stats (orphan count) and update the label.
-   */
-  async loadHealthStats(): Promise<void> {
-    const doc = this.window.document;
-    const Z = getZotero();
-    if (!Z) return;
-
-    try {
-      const count = await getVectorStore().countOrphans();
-      const label = doc.getElementById('zotseek-orphan-count');
-      if (label) {
-        label.setAttribute('data-l10n-args', JSON.stringify({ count }));
-        // Fallback text for environments where Fluent doesn't translate immediately.
-        label.textContent = getString('pref-healthOrphans', { count });
-      }
-      this.logger.debug(`Health stats loaded: ${count} orphans`);
-    } catch (e: any) {
-      this.logger.error(`loadHealthStats failed: ${e?.message || e}`);
-    }
-  }
-
-  /**
-   * Purge all orphan embeddings after user confirmation.
-   */
-  private async purgeOrphans(): Promise<void> {
-    const Z = getZotero();
-    if (!Z) return;
-
-    try {
-      const confirmed = Services.prompt.confirm(
-        this.window,
-        'ZotSeek',
-        getString('pref-healthPurgeConfirmMsg')
-      );
-      if (!confirmed) return;
-
-      const before = await indexingEngine.purgeOrphans(getVectorStore());
-      this.logger.info(`Purged ${before} orphan entries`);
-
-      // Refresh stats: orphan count and overall index stats (chunks/storage).
-      await this.loadHealthStats();
-      await this.loadStatsAndCheckMismatch();
-
-      const pw = new Z.ProgressWindow({ closeOnClick: true });
-      pw.changeHeadline(getString('pref-healthPurgeDoneTitle'));
-      pw.addDescription(getString('pref-healthPurgeDoneMsg', { count: before }));
-      pw.show();
-      pw.startCloseTimer(4000);
-    } catch (e: any) {
-      this.logger.error(`purgeOrphans failed: ${e?.message || e}`);
-      const pw = new Z.ProgressWindow({ closeOnClick: true });
-      pw.changeHeadline(getString('pref-healthPurgeFailedTitle'));
-      pw.addDescription(e?.message || String(e));
-      pw.show();
-      pw.startCloseTimer(4000);
-    }
-  }
-
-  /**
-   * Load statistics and check for indexing mode mismatch
-   */
-  async loadStatsAndCheckMismatch(): Promise<void> {
+  async loadStats(): Promise<void> {
     const doc = this.window.document;
     const Z = getZotero();
     if (!Z?.ZotSeek) return;
@@ -152,11 +58,6 @@ export class MaintenancePreferences {
       setText('zotseek-stat-lastindexed-line', getString('pref-lastIndexedLine', { date: stats.lastIndexed }));
 
       showStat(doc, 'zotseek-stat-duration', stats.lastIndexDuration);
-      const indexedMode = stats.indexedWithMode ? displayMode(stats.indexedWithMode) : null;
-      showStat(doc, 'zotseek-stat-indexedmode', indexedMode);
-      showModeWarning(doc, stats.indexedWithMode ?? null, stats.indexedPapers,
-        getIndexingMode(Z));
-
       this.logger.debug('Stats loaded successfully');
     } catch (error) {
       setText('zotseek-stat-papers', 'Error');
@@ -172,7 +73,7 @@ export class MaintenancePreferences {
     if (Z?.ZotSeek) {
       await Z.ZotSeek.clearIndex();
       // Refresh stats after clearing
-      await this.loadStatsAndCheckMismatch();
+      await this.loadStats();
     }
   }
 
@@ -214,7 +115,7 @@ export class MaintenancePreferences {
       pw.show();
       pw.startCloseTimer(4000);
       // Refresh stats to show new size and clear the "reclaim X MB" hint
-      await this.loadStatsAndCheckMismatch();
+      await this.loadStats();
       await this.loadCompactionInfo();
     } catch (e: any) {
       const pw = new Z.ProgressWindow({ closeOnClick: true });

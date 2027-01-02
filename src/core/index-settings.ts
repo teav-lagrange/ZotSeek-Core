@@ -18,7 +18,9 @@ export function boundedSetting(key: NumberSetting, value: unknown): number {
 }
 
 export function getIndexingMode(zotero: any): 'abstract' | 'full' {
-  return zotero?.Prefs?.get('zotseek.indexingMode', true) === 'abstract' ? 'abstract' : DEFAULT_MODE;
+  const value = zotero?.Prefs?.get('zotseek.indexingMode', true);
+  // Unsupported Intermediate must never opt the user into PDF processing.
+  return value === 'abstract' || value === 'intermediate' ? 'abstract' : DEFAULT_MODE;
 }
 
 export function getExcludeTag(zotero: any): string {
@@ -35,4 +37,9 @@ export function hasExcludeTag(item: any): boolean {
   } catch {
     return false;
   }
+}
+
+/** Include the source filter in query and UI result lifetimes. */
+export function sourceFilter() {
+  return getIndexingMode(Zotero) + (Zotero.Prefs?.get('zotseek.indexNotes', true) === true ? '+notes' : '');
 }

@@ -1,13 +1,14 @@
-import { nativeLog } from '../utils/logger';
-import { registeredPdfId } from '../utils/zotero-api';
-import type { IVectorStore } from './storage-factory';
-import { collectNoteChunks, hashPassages, type ExtractedChunks, type StoredNotes } from './text-extractor';
-import { chunkDocumentEx, chunkDocumentWithPagesEx, getChunkOptionsFromPrefs, getIndexingMode, type ChunkOptions } from '../utils/chunker';
-import { itemTitle } from '../utils/item-metadata';
-import type { IndexedInput, StoredDocument } from './storage-types';
-import { identityFromItem, type StableIdentity } from './identity-resolver';
-import { getActiveModelId } from './model-registry';
-import { DOCUMENT_TEXT_SOURCES } from './index-integrity';
+/** Frozen v33 regression fixture. Only the test suite uses this path. */
+import { nativeLog } from '../../../src/utils/logger';
+import { registeredPdfId } from '../../../src/utils/zotero-api';
+import type { IVectorStore } from './store';
+import { collectNoteChunks, hashPassages, type ExtractedChunks, type StoredNotes } from '../../../src/core/text-extractor';
+import { chunkDocumentEx, chunkDocumentWithPagesEx, getChunkOptionsFromPrefs, getIndexingMode, type ChunkOptions } from '../../../src/utils/chunker';
+import { itemTitle } from '../../../src/utils/item-metadata';
+import type { IndexedInput, StoredDocument } from '../../../src/core/storage-types';
+import { identityFromItem, type StableIdentity } from '../../../src/core/identity-resolver';
+import { getActiveModelId } from '../../../src/core/model-registry';
+import { DOCUMENT_TEXT_SOURCES } from '../../../src/core/index-integrity';
 
 declare const Zotero: any;
 

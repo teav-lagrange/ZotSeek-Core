@@ -1,9 +1,10 @@
 import { installZoteroStub } from './helpers/zotero-stub';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { IndexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine } from './helpers/v33/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
-import type { IVectorStore, PaperEmbedding } from '../src/core/storage-factory';
+import type { IVectorStore } from './helpers/v33/store';
+import type { PaperEmbedding } from '../src/core/storage-factory';
 
 function fixture(t: TestContext, n = 1) {
   const z = installZoteroStub();

@@ -1,0 +1,231 @@
+import { installZoteroStub } from './helpers/zotero-stub';
+import { installAccessibleItems } from './helpers/accessible-items';
+import { database } from './helpers/index-v34';
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { IndexingEngine, type IndexingOptions } from '../src/core/indexing-engine';
+import { decideItem, freezeRequest, ReductionDeclined } from '../src/core/indexing-v34';
+import { VectorStoreV34 } from '../src/core/vector-store-v34';
+import { readSources } from '../src/core/sources-v34';
+import { runIndexRepair } from '../src/core/index-repair';
+import { autoIndexManager } from '../src/core/auto-index-manager';
+import { ServerInputError } from '../src/core/server-embedding-client';
+
+const logger = { info() {}, warn() {}, debug() {} };
+const model = { id: 'server:local', label: 'local', baseUrl: 'http://localhost', serverModelName: 'local',
+  dimensions: 2, queryPrefix: '', docPrefix: '' };
+const id = { libraryKey: 'user', itemKey: 'PAPER001' };
+
+function fixture(t: TestContext) {
+  const z = installZoteroStub({
+    'zotseek.serverModels': JSON.stringify([model]), 'zotseek.embeddingModel': model.id,
+    'zotseek.indexingMode': 'abstract', 'zotseek.indexNotes': true, 'zotseek.autoIndex': false,
+  });
+  installAccessibleItems(z, new Map([['1/' + id.itemKey, 1]]));
+  const file = database(t);
+  const store = new VectorStoreV34(file.open);
+  t.after(() => store.shutdown());
+  const parent = {
+    id: 1, libraryID: 1, key: id.itemKey, title: 'Title '.repeat(60), abstract: 'Original abstract',
+    notes: [2, 3], attachments: [4], isRegularItem: () => true, isNote: () => false, isAttachment: () => false,
+    getDisplayTitle() { return this.title; }, getField() { return this.abstract; },
+    getNotes() { return this.notes; }, getTags() { return []; }, getAttachments() { return this.attachments; },
+  };
+  const notes = [2, 3].map(id => ({
+    id, key: 'NOTE000' + id, libraryID: 1, parentID: 1, text: 'Child ' + id, readable: true,
+    isNote: () => true, getNote() { if (!this.readable) throw Error('unreadable'); return this.text; },
+  }));
+  const pdf = { id: 4, key: 'MAIN0001', libraryID: 1, parentID: 1, online: false, isAttachment: () => true,
+    isPDFAttachment: () => true, fileExists() { return this.online; } };
+  const all = [parent, ...notes, pdf];
+  z.Items.get = (n: number) => all[n - 1];
+  z.Items.getAsync = async (n: number) => z.Items.get(n);
+  z.Fulltext = { getPages: async () => ({ total: 2 }) };
+  const state = { reject: '', during: async () => {}, inputs: [] as string[], pdfReads: 0 };
+  z.PDFWorker = { async getFullText(_n: number, [page]: number[]) {
+    state.pdfReads++;
+    return { text: 'Article page number ' + page };
+  } };
+  const engine = new IndexingEngine({
+    async init() {}, getModelId: () => model.id, async setModel() {}, isServerBacked: () => true,
+    async embed() { throw Error('unexpected worker'); },
+    async embedDocuments(texts) {
+      await state.during();
+      if (state.reject && texts.some(text => text.includes(state.reject))) throw new ServerInputError(400);
+      state.inputs.push(...texts);
+      return texts.map(text => [text.length, 1]);
+    },
+  });
+  const request = () => freezeRequest(model.id);
+  const read = async (scope = request()) => (await store.read(scope, [id]))[0];
+  const run = (options: Partial<IndexingOptions> = {}) => engine.run(() =>
+    engine.process(store, logger, [parent], model.id, { kind: 'bulk', request: request(), ...options }, () => {}));
+  const repair = () => engine.run(() => runIndexRepair({
+    store, logger, modelId: model.id, items: [parent],
+  }, () => {}, engine));
+  return { ...file, z, state, store, parent, notes, pdf, run, read, request, repair };
+}
+
+test('T92/T128 use the same decision before embedding and on SQLite, T96 detects a missing passage', async t => {
+  const { parent, read, run, request, state, sql, db, repair, z, pdf } = fixture(t);
+  pdf.online = true;
+  z.prefs.set('zotseek.indexingMode', 'full');
+  assert.equal((await run()).recorded, 1);
+  const first = await read();
+  assert.ok(first.covered && first.chunks.length > 3);
+  const sources = await readSources(parent, request(), first);
+  assert.equal(decideItem(first, sources, false), 'unchanged');
+  for (const change of [{ needsRetry: true }, { needsUpdate: true }, { chunks: [] }, { contentHash: 'old' }]) {
+    assert.equal(decideItem({ ...first, ...change }, sources, false), 'replace');
+  }
+  assert.equal(decideItem(first, sources, true), 'replace');
+  assert.equal(decideItem(first, { ...sources, success: false }, false), 'retain');
+  assert.equal(decideItem({ ...first, indexedAt: null }, { ...sources, success: false }, false), 'partial');
+  state.inputs.length = sql.length = 0;
+  assert.equal((await run()).unchanged, 1);
+  assert.deepEqual(state.inputs, []);
+  assert.equal(sql.some(s => /^\s*(INSERT|UPDATE|DELETE)/i.test(s)), false);
+  assert.equal((await read()).indexedAt, first.indexedAt);
+  parent.title += 'Changed after character 200';
+  await run();
+  assert.notEqual((await read()).contentHash, first.contentHash);
+  assert.equal((await run()).unchanged, 1);
+  db.exec("DELETE FROM chunks WHERE note_key='NOTE0003'");
+  assert.equal((await run()).unchanged, 1);
+  const { summary } = await repair();
+  assert.equal(summary.reasons['chunk-count-differs'], 1);
+  assert.ok((await read()).chunks.some(p => p.noteKey === 'NOTE0003'));
+});
+
+test('T101 keeps a verified title and links through read and embedding failures, T77 removes only confirmed keys', async t => {
+  const { parent, read, run, notes, state, store } = fixture(t);
+  await run();
+  const first = await read();
+  parent.title = 'Revised title';
+  notes[0].readable = false;
+  await run();
+  await store.reconnect();
+  const retained = await read();
+  assert.deepEqual(retained, { ...first, covered: false, needsRetry: true });
+  notes[0].readable = true;
+  state.reject = 'Rejected text';
+  notes[0].text = state.reject;
+  assert.equal((await run()).failed, 1);
+  assert.deepEqual(await read(), retained);
+  parent.notes = [2];
+  await run();
+  const partial = await read();
+  assert.equal(partial.indexedAt, first.indexedAt);
+  assert.equal(partial.title, first.title);
+  assert.deepEqual(partial.chunks.map(c => c.noteKey), [undefined, 'NOTE0002']);
+  state.reject = '';
+  await run();
+  assert.equal((await read()).title, parent.title);
+  assert.equal((await read()).covered, true);
+});
+
+test('#220 Summary can recover a note without waiting for Full text. T104 preserves the surviving key', async t => {
+  const { run, read, request, state, z, parent, pdf } = fixture(t);
+  state.reject = 'Child 3';
+  const narrow = request();
+  assert.equal((await run()).recorded, 0);
+  assert.equal((await read()).needsRetry, true);
+  z.prefs.set('zotseek.indexingMode', 'full');
+  state.reject = '';
+  const full = request();
+  await run();
+  assert.equal((await read()).needsRetry, true);
+  await run({ kind: 'model', request: narrow });
+  assert.equal((await read(narrow)).covered, true);
+  assert.equal((await read(full)).needsRetry, true);
+  pdf.online = true;
+  await run();
+  assert.equal((await read(full)).covered, true);
+  parent.notes = [3];
+  await run({ kind: 'backfill' });
+  assert.deepEqual((await read()).chunks.filter(c => c.noteKey).map(c => c.noteKey), ['NOTE0003']);
+});
+
+test('preference changes filter immediately. Auto defers and manual refusal preserves every passage', async t => {
+  const { run, request, read, store, z, db } = fixture(t);
+  const wide = request();
+  await run();
+  z.prefs.set('zotseek.indexNotes', false);
+  assert.equal((await store.getAllCached()).length, 1);
+  assert.equal((await run({ kind: 'auto', confirmReduction: () => assert.fail("Unexpected confirmation") })).deferred, 1);
+  await assert.rejects(run({ confirmReduction: () => false }), ReductionDeclined);
+  assert.equal((await read(wide)).covered, true);
+  await run({ confirmReduction: types => { assert.deepEqual([...types], ['note']); return true; } });
+  assert.equal((await read(wide)).needsUpdate, true);
+  assert.equal((await read()).covered, true);
+  assert.equal(db.prepare("SELECT * FROM chunks WHERE source_type='note'").all().length, 0);
+});
+
+test('T88 pins the request, keeps a concurrent notification and never commits after cancellation', async t => {
+  const { run, read, request, z, store, state, parent } = fixture(t);
+  const scope = request();
+  state.during = async () => {
+    z.prefs.set('zotseek.indexNotes', false);
+    await store.notify(id, 'note');
+  };
+  await run();
+  const before = await read(scope);
+  assert.equal(before.needsUpdate, true);
+  assert.equal(before.chunks.filter(c => c.noteKey).length, 2);
+  state.during = async () => {};
+  parent.title = 'Uncommitted';
+  let cancel = false;
+  await assert.rejects(run({ request: scope, onSaving: () => { cancel = true; },
+    async checkpoint() { if (cancel) throw Error('cancel'); } }), /cancel/);
+  assert.deepEqual(await read(scope), before);
+  await run({ request: scope });
+  assert.equal((await read(scope)).covered, true);
+});
+
+test('a relevant notification marks only affected requests while automation is off', async t => {
+  const { z, store, run, request, read } = fixture(t);
+  const narrow = request();
+  await run();
+  z.prefs.set('zotseek.indexingMode', 'full');
+  await run();
+  let listener!: { notify(event: string, type: string, ids: number[], data: unknown): Promise<void> };
+  z.Notifier = { registerObserver(value: typeof listener) { listener = value; return 'test'; }, unregisterObserver() {} };
+  autoIndexManager.setVectorStore(store);
+  autoIndexManager.start();
+  t.after(() => autoIndexManager.stop());
+  await listener.notify('modify', 'item', [1], { 1: {} });
+  await listener.notify('modify', 'item', [1], { 1: { changed: { tags: [] } } });
+  assert.equal((await read(narrow)).needsUpdate, false);
+  await listener.notify('modify', 'item', [4], {});
+  assert.equal((await read()).needsUpdate, true);
+  assert.equal((await read(narrow)).needsUpdate, false);
+  await listener.notify('modify', 'item', [2], {});
+  assert.equal((await read(narrow)).needsUpdate, true);
+  await run({ request: narrow });
+  await listener.notify('delete', 'item', [2], { 2: { libraryID: 1, key: 'NOTE0002' } });
+  assert.equal((await read(narrow)).needsUpdate, true);
+  assert.equal(autoIndexManager.getStatus().pending, 0);
+});
+
+test('a repeated partial pass reports zero new passages and no new successful item', async t => {
+  const { z, run, state } = fixture(t);
+  z.prefs.set('zotseek.indexingMode', 'full');
+  assert.ok((await run()).chunks > 0);
+  state.inputs.length = 0;
+  const again = await run({ kind: 'auto' });
+  assert.deepEqual([again.chunks, again.recorded, again.unchanged, again.failedTitles.length], [0, 0, 0, 1]);
+  assert.deepEqual(state.inputs, []);
+});
+
+test('a legacy Intermediate preference cannot read or remove PDFs automatically', async t => {
+  const { z, pdf, state, run, request, store } = fixture(t);
+  pdf.online = true;
+  z.prefs.set('zotseek.indexingMode', 'full');
+  await run();
+  state.pdfReads = 0;
+  z.prefs.set('zotseek.indexingMode', 'intermediate');
+  assert.equal(request().mode, 'abstract');
+  assert.equal((await run({ kind: 'auto' })).deferred, 1);
+  assert.equal(state.pdfReads, 0);
+  assert.deepEqual(await store.excludedSources(request(), [id]), new Set(['pdf']));
+});

@@ -22,10 +22,9 @@ import { selfTest, scenario, assertTrue, assertEq } from '../self-test';
 import { HybridSearchEngine, HybridSearchResult } from '../../core/hybrid-search';
 import { SearchEngine, searchEngine } from '../../core/search-engine';
 import { embeddingPipeline } from '../../core/embedding-pipeline';
+import { getVectorStore, getScopeV34 } from '../../core/storage-factory';
 
 declare const Zotero: any;
-
-const DB = 'zotseek';
 
 /**
  * Build an entity-like query from a real indexed item: a creator surname plus a
@@ -33,11 +32,8 @@ const DB = 'zotseek';
  * and it does not depend on any particular library's subject matter.
  */
 async function entityQueryFromLibrary(): Promise<string | null> {
-  const itemKeys: any[] = (await Zotero.DB.columnQueryAsync(
-    `SELECT item_key FROM ${DB}.items WHERE library_key = 'user' ORDER BY item_pk LIMIT 100`
-  )) || [];
-
-  for (const key of itemKeys) {
+  const rows = await getVectorStore().listIndexedIdentities(getScopeV34().modelId);
+  for (const { itemKey: key } of rows.filter(r => r.libraryKey === 'user').slice(0, 100)) {
     const itemId = Zotero.Items.getIDFromLibraryAndKey(Zotero.Libraries.userLibraryID, String(key));
     if (typeof itemId !== 'number' || itemId <= 0) continue;
     const item = await Zotero.Items.getAsync(itemId);
@@ -53,15 +49,7 @@ async function entityQueryFromLibrary(): Promise<string | null> {
 
 /** True when the item behind this result has chunks under the active model. */
 async function isIndexed(result: HybridSearchResult): Promise<boolean> {
-  const item = await Zotero.Items.getAsync(result.itemId);
-  if (!item) return false;
-  const count = await Zotero.DB.valueQueryAsync(
-    `SELECT COUNT(*) FROM ${DB}.chunks c
-       JOIN ${DB}.items i ON i.item_pk = c.item_pk
-      WHERE i.library_key = 'user' AND i.item_key = ?`,
-    [item.key]
-  );
-  return Number(count || 0) > 0;
+  return !!result.itemId && getVectorStore().isIndexed(result.itemId);
 }
 
 selfTest.register('task-44-hybrid-backfill', async () => {

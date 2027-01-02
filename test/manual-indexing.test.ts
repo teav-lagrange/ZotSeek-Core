@@ -1,7 +1,7 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IndexingEngine, indexingEngine, PENDING_INDEX_SCOPE } from '../src/core/indexing-engine';
+import { IndexingEngine, indexingEngine, PENDING_INDEX_SCOPE } from './helpers/v33/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import { closeProgressWindows } from '../src/utils/stable-progress';
 import { runAutoIndex } from '../src/ui/auto-index-controller';
@@ -121,7 +121,7 @@ test('empty extraction preserves the last writing mode, duration and existing pa
   assert.equal(engine.busy,false);
 });
 
-test('a successful rebuild records the selected mode and reports committed work', async () => {
+test('a successful rebuild reports committed work without setting a global mode', async () => {
   const { ctx, engine, items, store, z } = await fixture();
   await store.setMetadata('indexingMode','abstract');
   z.prefs.set('zotseek.indexingMode','full');
@@ -131,7 +131,7 @@ test('a successful rebuild records the selected mode and reports committed work'
   assert.equal(result.recorded,1);
   assert.ok(result.chunks > 0);
   assert.equal(result.failedChunks,0);
-  assert.equal(await store.getMetadata('indexingMode'),'full');
+  assert.equal(await store.getMetadata('indexingMode'), undefined);
   assert.equal(engine.busy,false);
 });
 
@@ -253,7 +253,7 @@ test('automatic indexing warns about an unreadable PDF even with an unchanged su
     };
   };
   z.prefs.set('zotseek.indexingMode', 'full');
-  const submit = () => indexingEngine.run(() => runAutoIndex(ctx, [first, item]));
+  const submit = () => indexingEngine.run(() => runAutoIndex(ctx, [first, item], indexingEngine));
   await submit();
   assert.equal(messages.at(-1), 'zotseek-indexing-alreadyUpToDate');
   assert.equal(errors, 0);
@@ -366,12 +366,12 @@ test('automatic progress and logs distinguish entirely skipped work from a faile
   t.after(() => db.close());
   const trace = observeAuto(z);
   Object.assign(items[0], { getTags: () => [{ tag: 'zotseek-exclude' }] });
-  await indexingEngine.run(() => runAutoIndex({ ...ctx, logger: trace.logger }, [items[0]]));
+  await indexingEngine.run(() => runAutoIndex({ ...ctx, logger: trace.logger }, [items[0]], indexingEngine));
   assert.ok(trace.messages.includes('zotseek-indexing-allExcluded'));
   assert.match(trace.logs.at(-1)!, /0 indexed, 0 partial, 0 unchanged, 1 skipped, 0 failed/);
   assert.equal(await store.getCount(), 0);
   const unavailable = { ...ctx, logger: trace.logger, async ready(): Promise<never> { throw Error('cannot open'); } };
-  await indexingEngine.run(() => runAutoIndex(unavailable, [items[1]]));
+  await indexingEngine.run(() => runAutoIndex(unavailable, [items[1]], indexingEngine));
   assert.ok(trace.logs.some(line => /cannot open/.test(line)));
   assert.match(trace.logs.at(-1)!, /interrupted.*0 indexed, 0 partial/);
   assert.equal(await store.getCount(), 0);

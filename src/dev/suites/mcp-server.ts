@@ -12,6 +12,7 @@ import { handleMcpRequest } from '../../server/mcp-endpoint';
 import { handleSearchRequest, handleStatsRequest } from '../../server/rest-endpoints';
 import { handleOpenRequest, parseOpenParams, buildZoteroUri } from '../../server/open-endpoint';
 import { registerEndpoints, isRegistered, unregisterEndpoints } from '../../server/server-manager';
+import { getVectorStore, getScopeV34 } from '../../core/storage-factory';
 import { searchEngine } from '../../core/search-engine';
 
 declare const Zotero: any;
@@ -268,16 +269,8 @@ selfTest.register('mcp-server', async () => {
   }));
 
   scenarios.push(await scenario('open launcher selects a real item end to end', async () => {
-    const keys = await Zotero.DB.columnQueryAsync(
-      "SELECT item_key FROM zotseek.items WHERE library_key = 'user' LIMIT 5"
-    ).then((r: any) => r || []);
-    let realKey: string | null = null;
-    for (const k of keys) {
-      if (Zotero.Items.getIDFromLibraryAndKey(Zotero.Libraries.userLibraryID, String(k))) {
-        realKey = String(k);
-        break;
-      }
-    }
+    const rows = await getVectorStore().listIndexedIdentities(getScopeV34().modelId);
+    const realKey = rows.find(row => row.libraryKey === 'user')?.itemKey;
     if (!realKey) return; // nothing indexed/resolvable — covered by the 404 scenario
     const [status, contentType, body] = await handleOpenRequest({
       headers: {},

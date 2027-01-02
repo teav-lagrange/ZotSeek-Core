@@ -2,7 +2,7 @@
 
 [Database reference](../DATABASE.md) · [Annotated v33 SQL](../schema/v33.sql) · [Relationships](#relationships) · [Logical data model](#logical-data-model)
 
-[SQLite schema v34](v34.md) has an isolated initializer for a fresh test index. Core continues to use v33.
+[SQLite schema v34](v34.md) is active in alpha-10 development builds. The diagrams below document the alpha-9 baseline.
 
 ## Relationships
 

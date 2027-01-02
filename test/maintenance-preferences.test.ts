@@ -1,16 +1,13 @@
+import { readFileSync } from 'node:fs';
 import './helpers/zotero-stub';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MaintenancePreferences, modeMismatch } from '../src/ui/maintenance-preferences';
+import { MaintenancePreferences } from '../src/ui/maintenance-preferences';
 
-test('mode comparisons survive reopening and run before localization', () => {
-  for (const [label, mode] of [['Full Paper','full'],['Abstract Only','abstract']]) {
-    assert.equal(modeMismatch(label,1,mode),false);
-    assert.equal(modeMismatch(mode,1,mode),false);
-    assert.equal(modeMismatch(label,1,mode === 'full' ? 'abstract':'full'),true);
-    assert.equal(modeMismatch(label,0,'full'),false);
-  }
-  assert.equal(modeMismatch(null,1,'abstract'),false);
+test('v34 settings have no global mode warning or legacy cleanup action', () => {
+  const xhtml = readFileSync('content/preferences.xhtml', 'utf8');
+  assert.doesNotMatch(xhtml, /indexmode-warning|purge-orphans|stat-indexedmode/);
+  assert.match(xhtml, /zotseek-compact-db/);
 });
 
 test('the Core API supplies localized reclaim estimates and stale arguments are cleared', async () => {

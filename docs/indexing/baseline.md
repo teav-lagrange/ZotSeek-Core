@@ -9,11 +9,11 @@ The published **alpha-9** XPI is the v33 reference. The observations below ident
 | Check | What it establishes |
 | --- | --- |
 | [`npm test -- indexing-matrix`](../../test/indexing-matrix.test.ts) | Run all 128 rows against the ordered rules and an independent state calculation. Check the CSV, six configurations, scope changes, counts and fingerprint inputs. Exercise selected storage examples against [the v34 reference SQL](../schema/v34.sql) in memory. |
-| [`npm test -- indexing-source-baseline`](../../test/indexing-source-baseline.test.ts) | Exercise the v33 writer, Update and Repair using SQLite in memory with Zotero and inference doubles. The second reader shares a connection. Change these expectations when replacing the behavior. |
+| [`npm test -- indexing-source-baseline`](../../test/indexing-source-baseline.test.ts) | Exercise the v33 writer, Update and Repair using SQLite in memory with Zotero and inference doubles. The second reader shares a connection. Keep the [v33 fixtures](../../test/helpers/v33/) isolated from the active writer. |
 | `npm test` | Also run [document refresh](../../test/document-refresh.test.ts) and [PDF source selection](../../test/pdf-source-refresh.test.ts), including #182, #183, #185, #186 and #205. |
 | Native replay | Run selected histories with released XPIs in separate disposable profiles. Restart Zotero with the same data and repeat the request. |
 
-**127 decisions and one negative control.** T101 ⚠︎ retains the last verified summary, vectors, keys and page links when a required note fails. T102 ⚠︎ writes a changed summary beside old passages. Both resolve to N7. The [v34 transaction checks](../database/v34.md#transaction-checks-in-zotero-11) rule out this split write by comparing stored content and the last success. Repeat this check through the active indexing pipeline in [#229](https://github.com/teav-lagrange/ZotSeek-Core/issues/229).
+**127 decisions and one negative control.** T101 ⚠︎ retains the last verified summary, vectors, keys and page links when a required note fails. T102 ⚠︎ writes a changed summary beside old passages. Both resolve to N7. The [v34 transaction checks](../database/v34.md#transaction-checks-in-zotero-11) rule out this split write by comparing stored content and the last success. The [v34 replay](activation.md) checks the active pipeline in #229.
 
 ## Native runs
 

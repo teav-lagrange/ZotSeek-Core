@@ -1,21 +1,11 @@
-import { hasExcludeTag } from './index-settings';
+import { getIndexingMode, hasExcludeTag } from './index-settings';
 import { waitForLibraryItems } from '../utils/library-items';
 import { nativeLog } from '../utils/logger';
-/**
- * Auto-Index Manager
- *
- * Monitors Zotero for newly added items and automatically queues them
- * for indexing. Uses Zotero's Notifier API to detect changes.
- *
- * Features:
- * - Listens for item 'add' events
- * - Handles PDF not ready yet (retry with exponential backoff)
- * - Batches items to avoid overwhelming the system during bulk imports
- * - Respects user's autoIndex preference
- */
-
+import type { IVectorStore } from './storage-factory';
+import type { Source } from './index-rows-v34';
+import { identityFromNotifierData } from './notifier-identity';
 import { Logger } from '../utils/logger';
-import { identityFromItem } from './identity-resolver';
+import { identityFromItem, libraryKeyFromLocalID, localItemIDFromIdentity } from './identity-resolver';
 import { itemTitle } from '../utils/item-metadata';
 
 declare const Zotero: any;
@@ -52,16 +42,14 @@ export class AutoIndexManager {
   // rule has overridden the default. Cleared once the timer fires or is stopped.
   private pendingDelay: number | undefined;
 
-  // Items waiting for PDF attachment to be ready
-  private waitingForPDF: Map<number, { attempts: number; timer: any }> = new Map();
-
   // Batch processing
   private batchTimer: any = null;
   // Callback to trigger indexing
+  private invalidate?: (ids: number[]) => void;
   private indexCallback: IndexCallback | null = null;
 
   // Reference to vector store for checking if already indexed
-  private vectorStore: any = null;
+  private vectorStore: IVectorStore | null = null;
 
   private constructor() {
     this.logger = new Logger('AutoIndexManager');
@@ -80,14 +68,15 @@ export class AutoIndexManager {
   /**
    * Set the callback to trigger indexing
    */
-  public setIndexCallback(callback: IndexCallback): void {
+  public setIndexCallback(callback: IndexCallback, invalidate?: (ids: number[]) => void): void {
+    this.invalidate = invalidate;
     this.indexCallback = callback;
   }
 
   /**
    * Set the vector store reference for checking indexed status
    */
-  public setVectorStore(store: any): void {
+  public setVectorStore(store: IVectorStore): void {
     this.vectorStore = store;
   }
 
@@ -112,10 +101,7 @@ export class AutoIndexManager {
       return;
     }
 
-    if (!this.isEnabled()) {
-      return;
-    }
-
+    // Invalidation remains active when automatic indexing is off.
     // Register Zotero notifier observer
     this.notifierID = Zotero.Notifier.registerObserver(
       {
@@ -155,13 +141,6 @@ export class AutoIndexManager {
     }
     this.pendingDelay = undefined;
 
-    // Clear waiting timers
-    for (const [itemId, data] of this.waitingForPDF) {
-      if (data.timer) {
-        clearTimeout(data.timer);
-      }
-    }
-    this.waitingForPDF.clear();
     this.pendingItems.clear();
 
     if (notifierID) Zotero.Notifier.unregisterObserver(notifierID);
@@ -172,101 +151,84 @@ export class AutoIndexManager {
    * Reload configuration (call when preferences change)
    */
   public reload(): void {
-    const enabled = this.isEnabled();
-
-    if (enabled && !this.running) {
-      this.start();
-    } else if (!enabled && this.running) {
-      this.stop();
-    }
+    if (!this.running) this.start();
+    if (!this.isEnabled()) this.pendingItems.clear();
   }
 
-  /**
-   * Handle Zotero notifier events
-   */
-  private async handleNotify(
-    event: string,
-    type: string,
-    ids: Array<string | number>,
-    _extraData: any
-  ): Promise<void> {
-    // Only handle item events. 'trash' covers deleting a note: the item still
-    // resolves while trashed, so its parent can be re-indexed and the note text
-    // drops out. A permanent erase ('delete') leaves nothing to resolve and is
-    // picked up by the next manual Update Index; see the known limitation in
-    // the design doc.
-    if (type !== 'item' || (event !== 'add' && event !== 'modify' && event !== 'trash')) {
-      return;
-    }
-
-    // Re-check if still enabled (user might have changed preference)
-    if (!this.isEnabled()) {
-      this.stop();
-      return;
-    }
-
-    try {
-      for (const rawId of ids) {
-        if (!this.running) return;
-        const itemId = rawId as number;
-        const item = await Zotero.Items.getAsync(itemId);
-        if (!this.running) return;
-        if (!item) continue;
-
-        // A note add/modify/trash re-indexes the item the note belongs to.
-        // shouldProcess() rejects notes themselves, so this has to run first.
-        // Skip when the parent is itself trashed: trashing a parent cascades
-        // trash events to its child notes, and re-indexing a trashed item
-        // that Update Index would skip anyway is pointless.
-        if (item.isNote() && item.parentID) {
-          // Nothing a note does changes the index while note indexing is off:
-          // the chunk array would come out byte-identical. Without this check
-          // every note edit still pays for a full re-index of its parent — PDF
-          // re-extraction, a worker reload, a chunk rewrite and a popup — for
-          // a net change of nothing, which every user on the default setting
-          // would be paying.
-          if (!isNoteIndexingEnabled()) continue;
-          await waitForLibraryItems([item.libraryID]);
-          if (!this.running) return;
-          const parent = await Zotero.Items.getAsync(item.parentID as number);
-          if (!this.running) return;
-          if (parent && !parent.deleted && this.shouldProcess(parent)) {
-            const verb = event === 'trash' ? 'Note trashed on' : event === 'modify' ? 'Note edited on' : 'Note added on';
-            this.logger.info(`${verb}: ${parent.id}`);
-            this.pendingItems.add(parent.id as number);
-            this.scheduleBatch(this.noteDelaySeconds());
+  /** A notification invalidates affected configurations across all models.
+   * Only a relevant event for the active request schedules an automatic read. */
+  private async handleNotify(event: string, type: string, ids: Array<string | number>, extraData: any) {
+    if (type !== 'item' || !['add', 'modify', 'trash', 'delete', 'refresh'].includes(event)) return;
+    const seen = new Set<string>();
+    const affected = async (parent: any, source: Source) => {
+      if (!this.running || !parent || parent.deleted) return;
+      const id = identityFromItem(parent);
+      const key = parent.id + '/' + source;
+      if (!id || seen.has(key)) return;
+      seen.add(key);
+      await this.vectorStore?.v34?.notify(id, source);
+      this.invalidate?.([parent.id]);
+      if (!this.running || !this.isEnabled() || !this.shouldProcess(parent)) return;
+      if (source === 'note' && !isNoteIndexingEnabled()) return;
+      if ((source === 'pdf' || source === 'html') && getIndexingMode(Zotero) !== 'full') return;
+      this.pendingItems.add(parent.id);
+      this.scheduleBatch(source === 'note' ? this.noteDelaySeconds() : undefined);
+    };
+    for (const raw of ids) {
+      if (!this.running) return;
+      try {
+        const data = extraData?.[raw];
+        if (event === 'delete') {
+          // After an erase Zotero supplies the child's stable identity only.
+          const id = identityFromNotifierData(data, libraryKeyFromLocalID);
+          if (!id || !this.vectorStore?.deletedChildParents) continue;
+          await waitForLibraryItems([data.libraryID]);
+          const parents = await this.vectorStore.deletedChildParents(id.libraryKey, id.itemKey);
+          for (const row of parents) {
+            const local = localItemIDFromIdentity(row);
+            if (local != null) await affected(Zotero.Items.get(local), row.source);
           }
           continue;
         }
-
-        // Handle a genuinely new top-level item (not attachments/notes). This
-        // branch must stay 'add'-only: 'modify'/'trash' are only widened above
-        // for notes, and Zotero fires 'modify' for many ids at once during sync
-        // or bulk metadata edits, which would otherwise serialize a 2s delay
-        // per touched item inside this loop.
-        if (event === 'add') await waitForLibraryItems([item.libraryID]);
-        if (!this.running) return;
-        if (event === 'add' && this.shouldProcess(item)) {
-          this.logger.info(`New item detected: ${item.id}`);
-          // Small delay to let attachments arrive
-          await this.delay(2000);
-          await this.enqueueIfReady(item);
-          continue;
-        }
-
-        // Handle new attachment - check if parent is waiting for PDF
-        if (item.isAttachment && item.isAttachment()) {
-          const parentID = item.parentID as number | undefined;
-          if (parentID && this.waitingForPDF.has(parentID)) {
-            const parent = await Zotero.Items.getAsync(parentID);
-            if (parent) {
-              await this.enqueueIfReady(parent);
-            }
+        const item = await Zotero.Items.getAsync(Number(raw));
+        if (!item || !this.running) continue;
+        // A relink may send only an attachment refresh. Tree refreshes are not edits.
+        if (event === 'refresh' && !item.isAttachment?.()) continue;
+        let source: Source = 'summary';
+        if (item.isNote?.()) source = 'note';
+        else if (item.isAttachment?.()) {
+          if (item.attachmentLinkMode != null &&
+              item.attachmentLinkMode === Zotero.Attachments?.LINK_MODE_LINKED_URL) continue;
+          if (item.isPDFAttachment?.()) source = 'pdf';
+          else if (item.isSnapshotAttachment?.()) source = 'html';
+          else continue;
+        } else {
+          if (item.deleted || item.parentID || item.isAnnotation?.() || event === 'trash') continue;
+          const fields = data?.changed?.fields ?? data?.changed;
+          if (event === 'modify' && (!fields || !Object.keys(fields).length)) {
+            const id = identityFromItem(item);
+            if (id && await this.vectorStore?.v34?.summaryMatches(
+              id, itemTitle(item), item.getField('abstractNote') || null)) continue;
+          } else if (event === 'modify' && typeof fields === 'object' && !fields.primaryData?.deleted) {
+            // Title is a base field. Case names, subjects and other mapped titles count too.
+            const api = Zotero.ItemFields;
+            const mapped = api?.getFieldIDFromTypeAndBase?.(item.itemTypeID, 'title');
+            const title = mapped && api.getName?.(mapped);
+            if (!['deleted', 'itemType', 'itemTypeID', 'title', 'abstractNote', title].some(key => key && key in fields)) continue;
           }
         }
+        await waitForLibraryItems([item.libraryID]);
+        const oldParent = data?.changed?.parentKey;
+        if (source !== 'summary' && typeof oldParent === 'string' && oldParent) {
+          const oldId = Zotero.Items.getIDFromLibraryAndKey(item.libraryID, oldParent);
+          if (oldId) await affected(Zotero.Items.get(oldId), source);
+        }
+        const parent = source === 'summary' ? item :
+          item.parentID ? await Zotero.Items.getAsync(item.parentID) : null;
+        await affected(parent, source);
+      } catch (error) {
+        this.logger.error('Could not resolve indexing notification: ' + error);
       }
-    } catch (error: any) {
-      this.logger.error(`Error handling notification: ${error?.message || error}`);
     }
   }
 
@@ -316,133 +278,6 @@ export class AutoIndexManager {
     }
 
     return true;
-  }
-
-  /**
-   * Check if item has a usable PDF attachment
-   */
-  private async hasPDFAttachment(item: any): Promise<boolean> {
-    try {
-      const attachmentIDs: number[] = item.getAttachments?.() || [];
-      for (const attId of attachmentIDs) {
-        const att = await Zotero.Items.getAsync(attId);
-        if (!att || !att.isAttachment()) continue;
-
-        const mime = att.attachmentMIMEType || '';
-        if (mime === 'application/pdf') {
-          // Check if file exists
-          const file = await att.getFile?.();
-          if (file) {
-            return true;
-          }
-        }
-
-        // Fallback to extension check
-        const path = att.getFilePath?.() || '';
-        if (path && /\.pdf$/i.test(path)) {
-          return true;
-        }
-      }
-    } catch (error) {
-      this.logger.debug(`Error checking PDF: ${error}`);
-    }
-    return false;
-  }
-
-  /**
-   * Check if item is already indexed
-   */
-  private async isAlreadyIndexedItem(item: any): Promise<boolean> {
-    if (!this.vectorStore) {
-      return false;
-    }
-
-    // Check if store is ready
-    if (!this.vectorStore.isReady || !this.vectorStore.isReady()) {
-      return false;
-    }
-
-    try {
-      const identity = identityFromItem(item);
-      if (!identity) return false;
-      return await this.vectorStore.isIndexedByIdentity(identity.libraryKey, identity.itemKey);
-    } catch (e: any) {
-      this.logger.error(`isAlreadyIndexedItem(${item?.id}): ${e?.message || e}`);
-      return false;
-    }
-  }
-
-  /**
-   * Enqueue item if it's ready (has PDF and not already indexed)
-   */
-  private async enqueueIfReady(item: any): Promise<void> {
-    if (!this.running) return;
-    const itemId = item.id;
-
-    // Already in queue
-    if (this.pendingItems.has(itemId)) {
-      return;
-    }
-
-    // Already indexed
-    if (await this.isAlreadyIndexedItem(item)) {
-      this.clearWaitingState(itemId);
-      return;
-    }
-
-    // Check for PDF attachment
-    if (!this.running) return;
-    const hasPdf = await this.hasPDFAttachment(item);
-    if (!this.running) return;
-    if (hasPdf) {
-      // Ready to index
-      this.clearWaitingState(itemId);
-      this.pendingItems.add(itemId);
-      this.logger.info(`Queued for auto-indexing: ${item.id}`);
-      this.scheduleBatch();
-      return;
-    }
-
-    // No PDF yet - schedule retry with exponential backoff
-    const waitData = this.waitingForPDF.get(itemId) || { attempts: 0, timer: null };
-
-    if (waitData.attempts >= 5) {
-      // Give up after 5 attempts (no PDF available)
-      this.clearWaitingState(itemId);
-      return;
-    }
-
-    // Schedule retry (2s, 4s, 8s, 16s, 30s)
-    const delayMs = Math.min(30000, 2000 * Math.pow(2, waitData.attempts));
-
-    if (waitData.timer) {
-      clearTimeout(waitData.timer);
-    }
-
-    waitData.attempts++;
-    waitData.timer = setTimeout(async () => {
-      try {
-        const latestItem = await Zotero.Items.getAsync(itemId);
-        if (latestItem) {
-          await this.enqueueIfReady(latestItem);
-        }
-      } catch {
-        // Ignore retry errors
-      }
-    }, delayMs);
-
-    this.waitingForPDF.set(itemId, waitData);
-  }
-
-  /**
-   * Clear waiting state for an item
-   */
-  private clearWaitingState(itemId: number): void {
-    const waitData = this.waitingForPDF.get(itemId);
-    if (waitData?.timer) {
-      clearTimeout(waitData.timer);
-    }
-    this.waitingForPDF.delete(itemId);
   }
 
   /**
@@ -504,7 +339,7 @@ export class AutoIndexManager {
       const validItems = items.filter((item: any) =>
         item && !item.deleted && !item.isNote() && !item.isAttachment());
 
-      if (this.running && validItems.length > 0) {
+      if (this.running && this.isEnabled() && validItems.length > 0) {
         // The writer reports committed results when it finishes this work.
         await this.indexCallback(validItems);
       }
@@ -520,16 +355,10 @@ export class AutoIndexManager {
     return {
       running: this.running,
       pending: this.pendingItems.size,
-      waiting: this.waitingForPDF.size
+      waiting: 0
     };
   }
 
-  /**
-   * Utility: delay helper
-   */
-  private delay(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
-  }
 }
 
 // Export singleton getter

@@ -9,17 +9,16 @@ import { formatDuration, getIndexStatistics } from '../src/core/index-statistics
 
 const logger = { debug() {}, error() {}, warn() {} };
 
-test('statistics read scalar metadata, including legacy modes and numeric durations', async () => {
+test('statistics ignore the legacy global mode and retain numeric durations', async () => {
   const { store, zotero } = await openTestStore();
   zotero.itemIds.set('1/TEST0001', 1);
   await store.put(passage('TEST0001'));
   assert.equal(await store.getMetadata('missing'), undefined);
-  for (const [mode, label] of [['hybrid', 'Full Paper'], ['fulltext', 'Full Paper'],
-    ['full', 'Full Paper'], ['abstract', 'Abstract Only'], ['custom', 'custom']]) {
+  for (const mode of ['hybrid', 'fulltext', 'full', 'abstract', 'custom']) {
     await store.setMetadata('indexingMode', mode);
     await store.setMetadata('lastIndexDurationMs', '61234');
     const stats = await getIndexStatistics(async () => store, logger);
-    assert.equal(stats.indexedWithMode, label);
+    assert.equal(stats.indexedWithMode, undefined);
     assert.equal(stats.lastIndexDuration, '1m 1s');
     assert.equal(stats.indexedPapers, 1);
   }

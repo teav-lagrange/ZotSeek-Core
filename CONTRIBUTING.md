@@ -12,9 +12,9 @@ Both `develop` and `main` require a pull request and a merge commit. After mergi
 
 ## SQLite schema
 
-1. Compare the [annotated v33 SQL](docs/schema/v33.sql) with `createTables` and `createIndexes` in the [store](src/core/vector-store-sqlite.ts). Check column meanings against the read and write paths.
-2. Keep the SQL annotations, source comments, catalogs and diagrams consistent. Follow [Checking the reference](docs/DATABASE.md#checking-the-reference) to inspect the schema in memory and verify the document revision.
-3. Review the [Mermaid diagrams](docs/database/README.md) and their SVG and PNG exports. The `docs:check` command covers the API only.
+1. Review the [annotated SQL](docs/schema/v34.sql) and [initializer](src/core/index-schema-v34.ts) together. The XPI embeds the SQL. Keep initialization, ownership checks and the [writer](src/core/index-write-v34.ts) consistent.
+2. Follow [Maintaining the reference](docs/database/v34.md#maintaining-the-reference) and verify the catalogs, Mermaid diagrams, SVG and PNG exports. Keep [v33](docs/DATABASE.md#sqlite-schema-v33) as the alpha-9 baseline.
+3. Run `npm test -- v34` and test a fresh index in a disposable Zotero 11 profile. The `docs:check` command covers the API only.
 
 ## REST and MCP
 

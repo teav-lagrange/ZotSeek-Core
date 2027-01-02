@@ -35,9 +35,6 @@ zotseek-indexing-skippedRemoved = 已跳过 { $count } 个已移除的条目
 zotseek-pref-autoCompact =
     .label = Zotero 空闲时自动压缩
 zotseek-pref-autoCompactDesc = 仅在有足够可回收空间且没有索引任务进行时运行。
-zotseek-pref-indexModeMismatch = 索引模式不匹配
-zotseek-pref-indexModeMismatchDesc = 您的索引是使用{ $indexedMode }模式构建的，但当前设置为{ $currentMode }。
-zotseek-pref-indexModeMismatchAction = 使用“重建索引”将新模式应用到所选范围。
 zotseek-pref-indexingMode = 索引模式
 zotseek-pref-abstractOnly = 仅摘要
 zotseek-pref-abstractOnlyMenu =
@@ -48,10 +45,10 @@ zotseek-pref-fullPaper = 全文
 zotseek-pref-fullPaperMenu =
     .label = 全文（更彻底）
 zotseek-pref-fullSpeed = 彻底 • 每页1-2个分块
-zotseek-pref-fullDesc = 索引文档段落，并在有页码信息时记录 PDF 页码。
+zotseek-pref-fullDesc = 索引标题、摘要、所有 HTML 快照和全部 PDF，包括补充材料。
 zotseek-pref-indexNotes =
     .label = 同时索引子笔记
-zotseek-pref-indexNotesDesc = 将子笔记与所属条目一起索引。对于已索引的条目，请右键单击并选择 ZotSeek → 为已索引项目添加笔记文本。关闭此选项后，已索引的段落仍可搜索。系统将不再索引新增或修改的笔记文本，修复索引时也是如此。
+zotseek-pref-indexNotesDesc = 每个子笔记都是独立的来源。关闭后立即隐藏笔记段落。运行更新以确认删除。
 zotseek-pref-mcpServer = AI 智能体访问
 zotseek-pref-mcpServerLabel =
     .label = 允许 AI 智能体搜索您的文献库（本地 MCP 服务器）
@@ -61,7 +58,7 @@ zotseek-pref-mcpServerWarning = Zotero 的 HTTP 端口不可用。若 HTTP 服�
 zotseek-pref-autoIndexing = 自动索引
 zotseek-pref-autoIndexLabel =
     .label = 自动索引新条目
-zotseek-pref-autoIndexDesc = 添加到所选文献库的新文献将在后台自动索引。
+zotseek-pref-autoIndexDesc = 在后台索引新条目及相关更改，包括没有 PDF 的条目。
 zotseek-pref-delayLabel = 索引前延迟：
 zotseek-pref-seconds = 秒
 zotseek-pref-delayDesc = 添加最后一个条目后等待这么长时间再开始自动索引。
@@ -92,7 +89,7 @@ zotseek-pref-actions = 操作
 zotseek-pref-updateIndex =
     .label = 更新索引
 zotseek-pref-recommended = ✓ 推荐
-zotseek-pref-updateIndexDesc = 在所选文库中索引新条目，并更新已修改的标题、摘要和启用索引的笔记。
+zotseek-pref-updateIndexDesc = 重新检查每个条目的所选来源，包括之前不可用的文件。
 zotseek-pref-rebuildIndex =
     .label = 重建索引
 zotseek-pref-rebuildIndexDesc = 清除所有模型和文献库的索引，然后使用当前模型为所选范围内符合条件的条目建立索引。
@@ -109,15 +106,6 @@ zotseek-pref-lastIndexedLine = 上次索引：{ $date }
 zotseek-pref-compacted = 数据库已压缩
 zotseek-pref-compactionFailed = 压缩失败
 zotseek-pref-healthHeader = 数据库健康
-zotseek-pref-healthOrphans = 未解析的嵌入：{ $count }
-zotseek-pref-healthOrphansDesc = 这些嵌入对应的项目无法与当前 Zotero 库匹配。清理可释放空间，但操作不可撤销。
-zotseek-pref-healthPurgeOrphans =
-    .label = 清理孤立项
-zotseek-pref-healthPurgeConfirmTitle = 清理未解析的嵌入
-zotseek-pref-healthPurgeConfirmMsg = 这将永久删除在当前 Zotero 库中找不到的项目嵌入。是否继续？
-zotseek-pref-healthPurgeDoneTitle = 孤立项已清理
-zotseek-pref-healthPurgeDoneMsg = 已移除 { $count } 个未解析的条目。
-zotseek-pref-healthPurgeFailedTitle = 清理失败
 
 ## Search dialog
 
@@ -281,13 +269,13 @@ zotseek-indexing-selectCollection = 请先选择一个合集。
 zotseek-indexing-emptyCollection = 合集"{ $name }"没有可索引的条目。
 zotseek-indexing-emptyCollections = 选定的 { $count } 个合集没有可索引的条目。
 zotseek-indexing-updateTitle = ZotSeek - 更新文献库索引
-zotseek-indexing-updateConfirmMsg = 这将在{ $scope }中索引新条目，并更新已修改的标题、摘要和启用索引的笔记。
+zotseek-indexing-updateConfirmMsg = ZotSeek 将检查{ $scope }中每个条目的所选来源。
 zotseek-indexing-scopeUser = 您的个人文献库
 zotseek-indexing-scopeAll = 您的所有文献库（个人 + 群组）
 
 # 启动时检测到先前中断的索引任务时显示的恢复提示。
 zotseek-resume-title = ZotSeek - 恢复索引
-zotseek-resume-message = 上一次索引被中断。{ $scope }中仍有 { $count } 个条目待处理。现在恢复？
+zotseek-resume-message = 上一次索引被中断。使用这些设置重新检查{ $scope }中的 { $count } 个条目吗？
 zotseek-resume-scopeLibrary = 您的所有文献库
 zotseek-resume-scopeUserLibrary = 您的个人文献库
 zotseek-resume-scopeCollection = "{ $name }" 收藏夹
@@ -302,18 +290,13 @@ zotseek-notesBackfill-disabled = “同时索引子笔记”已关闭，没有�
 zotseek-notesBackfill-scanning = 正在查找已索引且含笔记的条目...
 zotseek-notesBackfill-none = 没有已索引的条目需要加入笔记。尚未索引的条目会在“更新文献库索引”时一并索引其笔记。
 zotseek-notesBackfill-title = ZotSeek - 为已索引项目添加笔记文本
-zotseek-notesBackfill-confirmMsg = 有 { $count } 个已索引的条目，其笔记尚未进入索引。
-
-    将索引这些笔记并复用条目其余内容，因此比完整重新索引快得多。但仍需重新读取每个条目的 PDF，请预留几分钟。
+zotseek-notesBackfill-confirmMsg = ZotSeek 将重新检查 { $count } 个含笔记的已索引条目的所选来源，并复用相同段落的向量。
 
     继续？
 
-# “检查并修复索引”：按每个条目原来的索引方式重新读取，只重写索引不完整或已过时的条目（#52、#53、#68）。
 zotseek-repair-title = ZotSeek - 检查并修复索引
 zotseek-repair-incompleteScope = 只能检查当前可访问的文献。其他文献可用后，请再次运行修复。
-zotseek-repair-confirmMsg = ZotSeek 将重新读取当前模型下已索引的 { $count } 个条目，只重写索引不完整或已过时的条目。
-
-    每个条目保留其原来的索引模式，仅在已有笔记时保留笔记。未变化的条目不会被改动，未变化的段落也不会重新嵌入。
+zotseek-repair-confirmMsg = ZotSeek 将重新检查 { $count } 个已索引条目的全部所选来源，复用相同段落的向量，并在移除范围外的段落前请求确认。
 
     大约需要 { $hours ->
         [0] { $minutes } 分钟
@@ -332,7 +315,7 @@ zotseek-repair-cancelled = 索引检查已取消
 zotseek-repair-modelChanged = 嵌入模型已更改，检查已停止。请从菜单重新运行。
 zotseek-repair-failed = 索引检查失败：{ $error }
 zotseek-repair-offer-title = ZotSeek - 检查您的索引
-zotseek-repair-offer-message = 此版本的 ZotSeek 可以修复早期版本在索引中留下的缺口：嵌入失败后从未重试的段落、打开父条目而非笔记本身的笔记结果，以及上一版本跳过的正文（同时保留了参考文献列表）。
+zotseek-repair-offer-message = ZotSeek 可以检查当前索引中缺失的段落和失效的链接。
 
     它会重新读取当前模型下已索引的 { $count } 个条目，只重写需要修复的条目。大约需要 { $hours ->
         [0] { $minutes } 分钟
@@ -510,3 +493,10 @@ zotseek-export-results = ZotSeek 搜索结果
 zotseek-export-similarResults = ZotSeek 相似结果
 zotseek-export-similarTitle = ZotSeek 与“{ $title }”相似的结果
 zotseek-server-failed = 连接失败
+
+zotseek-indexing-source-html = HTML 快照
+zotseek-indexing-source-pdf = PDF
+zotseek-indexing-source-note = 子笔记
+zotseek-indexing-reduceConfirm = 是否删除所选条目和模型中以下来源的段落？{ $sources }。Zotero 文件和其他模型不受影响。
+zotseek-indexing-reductionDeferred = 删除段落前需要确认 { $count } 个条目。请运行更新。
+zotseek-indexing-repairScope = 使用 { $mode } 模式和模型 { $model }。包含子笔记？{ $notes }

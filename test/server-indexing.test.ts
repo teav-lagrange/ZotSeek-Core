@@ -1,7 +1,7 @@
 import { openTestStore } from './helpers/sqlite-db';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { IndexingEngine } from '../src/core/indexing-engine';
+import { IndexingEngine } from './helpers/v33/indexing-engine';
 import { getActiveModelId } from '../src/core/model-registry';
 import {
   ServerEmbeddingClient, ServerTimeoutError, ServerUnavailableError, embeddingTimeoutMs,

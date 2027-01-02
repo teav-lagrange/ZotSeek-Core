@@ -12,7 +12,7 @@ Run `npm test`, `npm run typecheck`, `npm run check:versions`, `npm run build` a
 
 ## SQLite schema
 
-Use the [annotated SQL](docs/schema/v33.sql) as the source of truth for the documentation of a fresh v33 index. Core creates the index in the [SQLite store](src/core/vector-store-sqlite.ts). Follow the [SQLite review steps](CONTRIBUTING.md#sqlite-schema) when the schema or a field’s meaning changes.
+Use the [annotated v34 SQL](docs/schema/v34.sql) as the reference for a fresh index. The [initializer](src/core/index-schema-v34.ts) uses its creation statements on a dedicated connection. Keep legacy files intact. Follow the [SQLite review steps](CONTRIBUTING.md#sqlite-schema) when the schema or a field’s meaning changes.
 
 ## Local API changes
 

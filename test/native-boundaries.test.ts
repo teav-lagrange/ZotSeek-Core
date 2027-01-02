@@ -89,16 +89,23 @@ test('only the two virtualized result bundles use Toolkit, and no patch utility 
   ] as const) {
     const { outputFiles, metafile } = buildSync({
       entryPoints: [entry], platform: 'browser', target: 'firefox153', bundle: true,
-      write: false, metafile: true, logLevel: 'silent',
+      loader: { '.sql': 'text' }, write: false, metafile: true, logLevel: 'silent',
     });
     const output = outputFiles[0].text;
     const inputs = Object.keys(metafile.inputs);
+    for (const legacy of ['src/core/index-schema.ts', 'src/core/vector-store-sqlite.ts']) {
+      assert.equal(inputs.includes(legacy), false, `${entry} must not load ${legacy}`);
+    }
+    if (entry === 'src/index.ts') {
+      assert.ok(inputs.includes('docs/schema/v34.sql'));
+      assert.ok(output.includes('zotseek-core-v34.sqlite'));
+    }
     assert.equal(inputs.some(f => f.includes('/zotero-plugin-toolkit/')), table, entry);
     assert.equal(inputs.some(f => f.startsWith('src/dev/')), dev, entry);
     assert.equal(output.includes('VirtualizedTableHelper'), table, entry);
     assert.equal(output.includes('_selfTest'), dev, entry);
-    for (const suite of ['task-37b-schema-v9', 'task-50-note-identity']) {
-      assert.equal(output.includes(suite), dev, `${entry} — ${suite}`);
+    for (const suite of ['schema-v34', 'task-13-search']) {
+      assert.equal(output.includes(JSON.stringify(suite)), dev, `${entry} — ${suite}`);
     }
     // Toolkit's tree-shaken build retains its unused waitForReader export.
     // Guard host internals in our AST above. No patch utility may be bundled.

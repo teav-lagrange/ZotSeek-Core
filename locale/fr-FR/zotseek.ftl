@@ -35,9 +35,6 @@ zotseek-indexing-skippedRemoved = Documents supprimés ignorés : { $count }
 zotseek-pref-autoCompact =
     .label = Compacter automatiquement la base lorsque Zotero est inactif
 zotseek-pref-autoCompactDesc = Le compactage ne démarre que si le gain d’espace est suffisant et qu’aucune indexation n’est en cours.
-zotseek-pref-indexModeMismatch = Changement du mode d’indexation
-zotseek-pref-indexModeMismatchDesc = Mode utilisé pour créer l’index : { $indexedMode }. Mode actuel : { $currentMode }.
-zotseek-pref-indexModeMismatchAction = Cliquez sur « Reconstruire l’index » pour appliquer le nouveau mode à toutes les bibliothèques sélectionnées.
 zotseek-pref-indexingMode = Mode d’indexation
 zotseek-pref-abstractOnly = Résumé uniquement
 zotseek-pref-abstractOnlyMenu =
@@ -48,10 +45,10 @@ zotseek-pref-fullPaper = Document intégral
 zotseek-pref-fullPaperMenu =
     .label = Document intégral (plus complet)
 zotseek-pref-fullSpeed = Complet · Environ un à deux passages par page
-zotseek-pref-fullDesc = Indexe le contenu des documents et conserve les numéros de page des PDF lorsqu’ils sont disponibles.
+zotseek-pref-fullDesc = Indexe le titre, le résumé, toutes les captures HTML et tous les PDF, y compris les suppléments.
 zotseek-pref-indexNotes =
     .label = Indexer aussi les notes filles
-zotseek-pref-indexNotesDesc = Indexe les notes filles avec leur document. Pour les documents déjà indexés, faites un clic droit et choisissez ZotSeek → Ajouter les notes aux documents déjà indexés. Si vous décochez cette option, les passages déjà indexés restent accessibles. Les nouvelles notes et les modifications ne sont plus indexées, même lors d’une réparation.
+zotseek-pref-indexNotesDesc = Chaque note fille constitue une source distincte. Décochez cette option pour masquer immédiatement les passages des notes. Lancez une mise à jour pour confirmer leur suppression.
 zotseek-pref-mcpServer = Accès des agents d’IA
 zotseek-pref-mcpServerLabel =
     .label = Autoriser les agents d’IA à rechercher dans ma bibliothèque (serveur MCP local)
@@ -61,7 +58,7 @@ zotseek-pref-mcpServerWarning = Le port HTTP de Zotero est indisponible. Si le s
 zotseek-pref-autoIndexing = Indexation automatique
 zotseek-pref-autoIndexLabel =
     .label = Indexer automatiquement les nouveaux documents
-zotseek-pref-autoIndexDesc = Les nouveaux documents accompagnés d’un PDF sont indexés en arrière-plan lorsqu’ils sont ajoutés aux bibliothèques sélectionnées.
+zotseek-pref-autoIndexDesc = Indexe en arrière-plan les nouveaux documents et les modifications pertinentes, y compris pour les documents sans PDF.
 zotseek-pref-delayLabel = Délai avant l’indexation
 zotseek-pref-seconds = secondes
 zotseek-pref-delayDesc = Délai d’attente après le dernier ajout de document avant de lancer l’indexation automatique.
@@ -92,7 +89,7 @@ zotseek-pref-actions = Actions
 zotseek-pref-updateIndex =
     .label = Mettre à jour l’index
 zotseek-pref-recommended = ✓ Recommandé
-zotseek-pref-updateIndexDesc = Ajoute les documents manquants et met à jour les titres et résumés modifiés ainsi que les notes si leur indexation est activée.
+zotseek-pref-updateIndexDesc = Vérifie les sources sélectionnées de chaque document, y compris les fichiers précédemment indisponibles.
 zotseek-pref-rebuildIndex =
     .label = Reconstruire l’index
 zotseek-pref-rebuildIndexDesc = Vide l’index de toutes les bibliothèques pour tous les modèles, puis indexe les documents admissibles des bibliothèques sélectionnées avec le modèle actif.
@@ -109,15 +106,6 @@ zotseek-pref-lastIndexedLine = Dernière indexation : { $date }
 zotseek-pref-compacted = Base de données compactée
 zotseek-pref-compactionFailed = Échec du compactage
 zotseek-pref-healthHeader = État de la base de données
-zotseek-pref-healthOrphans = Vecteurs sans document associé : { $count }
-zotseek-pref-healthOrphansDesc = Ces vecteurs ne correspondent à aucun document de votre bibliothèque actuelle. Leur suppression libère de l’espace et ne peut pas être annulée.
-zotseek-pref-healthPurgeOrphans =
-    .label = Supprimer les vecteurs orphelins
-zotseek-pref-healthPurgeConfirmTitle = Supprimer les vecteurs sans document associé
-zotseek-pref-healthPurgeConfirmMsg = Les vecteurs dont les documents sont introuvables dans votre bibliothèque Zotero seront définitivement supprimés. Continuer ?
-zotseek-pref-healthPurgeDoneTitle = Vecteurs orphelins supprimés
-zotseek-pref-healthPurgeDoneMsg = Entrées orphelines supprimées : { $count }.
-zotseek-pref-healthPurgeFailedTitle = Échec de la suppression
 
 ## Search dialog
 
@@ -281,12 +269,12 @@ zotseek-indexing-selectCollection = Sélectionnez d’abord une collection.
 zotseek-indexing-emptyCollection = La collection « { $name } » ne contient aucun document à indexer.
 zotseek-indexing-emptyCollections = Les { $count } collections sélectionnées ne contiennent aucun document à indexer.
 zotseek-indexing-updateTitle = ZotSeek – Mettre à jour l’index de la bibliothèque
-zotseek-indexing-updateConfirmMsg = Les nouveaux documents seront indexés dans { $scope }. Les titres et résumés modifiés seront mis à jour ainsi que les notes si leur indexation est activée.
+zotseek-indexing-updateConfirmMsg = ZotSeek vérifiera les sources sélectionnées pour chaque document dans { $scope }.
 zotseek-indexing-scopeUser = votre bibliothèque personnelle
 zotseek-indexing-scopeAll = toutes vos bibliothèques (personnelle et de groupe)
 
 zotseek-resume-title = ZotSeek – Reprendre l’indexation
-zotseek-resume-message = Une indexation a été interrompue. Documents restant à traiter dans { $scope } : { $count }. Reprendre maintenant ?
+zotseek-resume-message = Une indexation a été interrompue. Vérifier de nouveau les { $count } documents dans { $scope } avec ces paramètres ?
 zotseek-resume-scopeLibrary = vos bibliothèques
 zotseek-resume-scopeUserLibrary = votre bibliothèque personnelle
 zotseek-resume-scopeCollection = la collection « { $name } »
@@ -299,17 +287,13 @@ zotseek-notesBackfill-disabled = L’option « Indexer aussi les notes filles 
 zotseek-notesBackfill-scanning = Recherche des documents indexés comportant des notes…
 zotseek-notesBackfill-none = Aucun document déjà indexé ne comporte de note à ajouter. Les notes des nouveaux documents seront prises en compte lors de la mise à jour de l’index.
 zotseek-notesBackfill-title = ZotSeek – Ajouter les notes aux documents déjà indexés
-zotseek-notesBackfill-confirmMsg = Documents indexés dont certaines notes ne figurent pas encore dans l’index : { $count }.
-
-    ZotSeek indexera les notes et réutilisera le reste du contenu. L’opération est plus rapide qu’une réindexation complète, mais la relecture des PDF peut prendre plusieurs minutes.
+zotseek-notesBackfill-confirmMsg = ZotSeek vérifiera les sources sélectionnées des documents indexés comportant des notes ({ $count }). Les vecteurs des passages identiques seront réutilisés.
 
     Continuer ?
 
 zotseek-repair-title = ZotSeek – Vérifier et réparer l’index
 zotseek-repair-incompleteScope = Seules les notices accessibles peuvent être vérifiées. Relancez la réparation lorsque les autres notices seront disponibles.
-zotseek-repair-confirmMsg = ZotSeek relira les documents indexés avec le modèle actif ({ $count }) et corrigera uniquement les entrées incomplètes ou obsolètes.
-
-    Chaque document conserve son mode d’indexation et ses notes déjà indexées. Les documents inchangés sont conservés et les vecteurs des passages inchangés sont réutilisés.
+zotseek-repair-confirmMsg = ZotSeek vérifiera toutes les sources sélectionnées des documents indexés ({ $count }). Les vecteurs des passages identiques seront réutilisés. ZotSeek demandera confirmation avant de retirer les passages exclus.
 
     Durée estimée : { $hours ->
         [0] { $minutes } min
@@ -340,7 +324,7 @@ zotseek-repair-cancelled = Vérification de l’index annulée
 zotseek-repair-modelChanged = Le modèle a changé. La vérification s’est arrêtée. Relancez-la depuis le menu.
 zotseek-repair-failed = Échec de la vérification de l’index — { $error }
 zotseek-repair-offer-title = ZotSeek – Vérifier votre index
-zotseek-repair-offer-message = Cette version de ZotSeek peut rétablir les passages manquants, corriger les liens des notes qui ouvrent le document parent et récupérer du texte omis par les versions précédentes.
+zotseek-repair-offer-message = ZotSeek peut vérifier les passages manquants et les liens rompus dans votre index actuel.
 
     ZotSeek relira les documents indexés avec le modèle actif ({ $count }) et corrigera uniquement les entrées concernées. Durée estimée : { $hours ->
         [0] { $minutes } min
@@ -518,3 +502,10 @@ zotseek-export-results = Résultats ZotSeek
 zotseek-export-similarResults = Documents similaires trouvés avec ZotSeek
 zotseek-export-similarTitle = Documents similaires à « { $title } » trouvés avec ZotSeek
 zotseek-server-failed = Échec de la connexion
+
+zotseek-indexing-source-html = captures HTML
+zotseek-indexing-source-pdf = PDF
+zotseek-indexing-source-note = notes filles
+zotseek-indexing-reduceConfirm = Supprimer les passages des sources suivantes pour les notices et le modèle sélectionnés ? { $sources }. Les fichiers Zotero et les autres modèles sont conservés.
+zotseek-indexing-reductionDeferred = { $count } notices nécessitent une confirmation avant suppression de passages. Lancez une mise à jour.
+zotseek-indexing-repairScope = Mode { $mode } pour le modèle { $model }. Inclure les notes filles ? { $notes }

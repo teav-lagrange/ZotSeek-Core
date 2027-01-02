@@ -26,7 +26,7 @@ export interface Chunk {
   noteKey?: string;
 
   // Passage-level location (Phase 2: evidence linking)
-  attachmentKey?: string;     // Only for pages read directly from this PDF
+  attachmentKey?: string;     // Stable source key, including cached attachment text
   pageNumber?: number;        // 1-based, estimated without an attachment key
   paragraphIndex?: number;    // 0-based paragraph index within the chunk's source
   startChar?: number;         // Character offset in source fulltext
@@ -850,6 +850,15 @@ export interface PageText {
   text: string;        // Text content of this page
 }
 
+/** One bibliographic source for each parent. A short abstract is still text. */
+export function chunkSummary(title: string, abstract: string | null, options: ChunkOptions) {
+  const { maxChars, maxChunks } = { ...DEFAULT_OPTIONS, ...options };
+  const text = [title, abstract].filter(value => value?.trim()).join('\n\n');
+  const result = enforceCharLimitEx(text ? [{ index: 0, text, type: 'summary' }] : [],
+    Math.min(maxChars, MAX_EMBEDDING_CHARS), maxChunks);
+  return { chunks: result.chunks, wasTruncated: result.truncatedByCharLimit };
+}
+
 /**
  * Extract paragraphs from PDF page text
  *
@@ -998,15 +1007,11 @@ export function chunkDocumentWithPagesEx(
 ): ChunkResult {
   const opts = { ...DEFAULT_OPTIONS, ...options };
   const chunks: Chunk[] = [];
-  let wasTruncated = false;
-  const totalPagesAvailable = pages ? pages.length : 0;
 
   // Prepare title prefix (shorter for paragraph chunks)
   const titlePrefix = title.length > 200
     ? title.substring(0, 200) + '...'
     : title;
-
-  const titleTokens = estimateTokens(titlePrefix) + 5;
 
   // ═══════════════════════════════════════════════════════════════════════
   // CHUNK 1: Summary (always included)
@@ -1027,16 +1032,28 @@ export function chunkDocumentWithPagesEx(
     const enforced = enforceCharLimitEx(chunks, opts.maxChars, opts.maxChunks);
     return {
       chunks: enforced.chunks,
-      wasTruncated: wasTruncated || enforced.truncatedByCharLimit,
+      wasTruncated: enforced.truncatedByCharLimit,
       pagesIndexed: 0,
       pagesTotal: 0,
     };
   }
 
-  // ═══════════════════════════════════════════════════════════════════════
-  // FULL MODE: Create PARAGRAPH-LEVEL chunks with exact page numbers
-  // Each meaningful paragraph gets its own embedding for precise retrieval
-  // ═══════════════════════════════════════════════════════════════════════
+  return chunkAttachmentPages(titlePrefix, pages, options, chunks);
+}
+
+/** Split one attachment at a time. Only the legacy single-document API
+ * supplies a summary here and applies its historical minimum lengths. */
+export function chunkAttachmentPages(
+  titlePrefix: string,
+  pages: PageText[] | null,
+  options: ChunkOptions,
+  chunks: Chunk[] = [],
+): ChunkResult {
+  const opts = { ...DEFAULT_OPTIONS, ...options };
+  const titleTokens = estimateTokens(titlePrefix) + 5;
+  const totalPagesAvailable = pages?.length ?? 0;
+  const keepShortText = !chunks.length;
+  let wasTruncated = false;
   if (!pages || pages.length === 0) {
     const enforced = enforceCharLimitEx(chunks, opts.maxChars, opts.maxChunks);
     return {
@@ -1083,7 +1100,7 @@ export function chunkDocumentWithPagesEx(
     const header = inReferencesRegion ? null : findReferencesHeader(page.text);
 
     // Skip pages with very little text (a short page can still open the region)
-    if (page.text.trim().length < 100) {
+    if (!keepShortText && page.text.trim().length < 100) {
       if (header) inReferencesRegion = true;
       continue;
     }
@@ -1110,7 +1127,7 @@ export function chunkDocumentWithPagesEx(
       }
 
       // Skip too short paragraphs
-      if (para.length < MIN_PARA_LENGTH) {
+      if (!keepShortText && para.length < MIN_PARA_LENGTH) {
         paragraphIdx++;
         continue;
       }
@@ -1118,7 +1135,7 @@ export function chunkDocumentWithPagesEx(
       const paraTokens = estimateTokens(para);
 
       // Skip very short paragraphs by token count
-      if (paraTokens < MIN_PARA_TOKENS) {
+      if (!keepShortText && paraTokens < MIN_PARA_TOKENS) {
         paragraphIdx++;
         continue;
       }

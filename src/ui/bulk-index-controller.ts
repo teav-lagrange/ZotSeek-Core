@@ -3,10 +3,9 @@ import { rememberScope, type BulkScope } from '../core/indexing-resume';
 import { formatDuration } from '../core/index-statistics';
 import { getActiveModelId } from '../core/model-registry';
 import type { IVectorStore } from '../core/storage-factory';
-import { getIndexingMode, type IndexingMode } from '../utils/chunker';
+import { freezeRequest, ReductionDeclined, type FrozenRequest } from '../core/indexing-v34';
 import { getString } from '../utils/locale';
 import { StableProgressWindow, showQuickNotification } from '../utils/stable-progress';
-import { getZotero } from '../utils/zotero-helper';
 import { extractionWarnings, type IndexingContext, type IndexingResult } from './indexing-context';
 
 export type BulkIndexOutcome =
@@ -20,10 +19,10 @@ const tick = 'success';
 
 function progressOptions(
   progressWindow: StableProgressWindow, count: number, kind: 'bulk' | 'backfill',
-  mode: IndexingMode, checkpoint: () => Promise<void>,
+  request: FrozenRequest, checkpoint: () => Promise<void>,
 ): IndexingOptions {
   return {
-    kind, mode, checkpoint,
+    kind, request, checkpoint,
     onStart: batch => progressWindow.setHeadline(getString('indexing-batchExtracting', {
       current: batch.number, total: batch.total,
     })),
@@ -55,7 +54,7 @@ function progressOptions(
       progressWindow.setHeadline(getString('indexing-batchSaving', { current: batch.number, total: batch.total }));
     },
     onCommit: (batch, write) => progressWindow.addCheckpointLine(getString('indexing-checkpoint', {
-      current: batch.number, total: batch.total, items: write.recordedItemIds.length, chunks: write.embeddings.length,
+      current: batch.number, total: batch.total, items: write.recordedItemIds.length, chunks: write.chunkCount,
     })),
   };
 }
@@ -117,7 +116,7 @@ function showSummary(
   } else if (warnings.length || totalItemsTruncated) {
     progressWindow.complete(getString('indexing-completeWarnings'), false);
   } else {
-    progressWindow.complete(getString(result.chunks ? 'indexing-completeSuccess' : 'indexing-nothingToIndex'));
+    progressWindow.complete(getString(result.recorded || result.chunks ? 'indexing-completeSuccess' : 'indexing-nothingToIndex'));
   }
 }
 
@@ -126,7 +125,7 @@ async function selectItems(
   progressWindow: StableProgressWindow, logger: IndexingContext['logger'], checkpoint: () => Promise<void>,
 ) {
   progressWindow.setHeadline(getString('indexing-checking'));
-  const { targets: itemsToIndex, excluded: skippedExcluded, removed, unchanged, updates } =
+  const { targets: itemsToIndex, excluded: skippedExcluded, removed, unchanged } =
     await engine.select(store, items, kind, checkpoint);
   if (removed > 0) {
     progressWindow.addLine(getString('indexing-skippedRemoved', { count: removed }), tick);
@@ -139,12 +138,12 @@ async function selectItems(
     logger.info(`Skipped ${unchanged} unchanged items`);
     progressWindow.addLine(getString('indexing-skippedIndexed', { count: unchanged }), tick);
   }
-  return { itemsToIndex, unchanged, updates };
+  return { itemsToIndex, unchanged };
 }
 
 async function processBulk(
   ctx: IndexingContext, engine: IndexingEngine, progressWindow: StableProgressWindow, items: any[],
-  modelId: string, kind: 'bulk' | 'backfill', rebuild: boolean, start: number,
+  request: FrozenRequest, kind: 'bulk' | 'backfill', rebuild: boolean, start: number,
 ): Promise<BulkIndexOutcome> {
   const { logger } = ctx;
   const checkpoint = async () => {
@@ -152,12 +151,13 @@ async function processBulk(
     engine.checkRunning();
     if (progressWindow.isCancelled()) throw new IndexingCancelled('Cancelled by user');
   };
+  const { modelId } = request;
   progressWindow.updateProgress(getString('indexing-initStorage'), null);
   const store = await ctx.ready();
-  const mode = getIndexingMode(getZotero());
+  const { mode } = request;
   logger.info(`Indexing mode: ${mode}`);
   progressWindow.addLine(getString('indexing-mode', { mode: getString(mode === 'full' ? 'pref-fullPaper' : 'pref-abstractOnly') }));
-  const { itemsToIndex, unchanged, updates } = await selectItems(
+  const { itemsToIndex, unchanged } = await selectItems(
     engine, store, items, rebuild ? 'rebuild' : kind, progressWindow, logger, checkpoint,
   );
   if (itemsToIndex.length === 0) {
@@ -173,21 +173,18 @@ async function processBulk(
   }
   progressWindow.addLine(getString('indexing-modelLoaded'), tick);
 
-  const options = progressOptions(progressWindow, itemsToIndex.length, kind, mode, checkpoint);
-  options.updates = updates;
+  const options = progressOptions(progressWindow, itemsToIndex.length, kind, request, checkpoint);
   const result = await engine.process(store, logger, itemsToIndex, modelId, options, ctx.invalidate);
   const elapsed = Date.now() - start;
-  // Metadata describes a run that changed the index. Extraction can yield
-  // nothing, or the write guard can preserve all previous passages.
-  if (result.chunks > 0) {
-    await store.setMetadata('indexingMode', mode);
+  // Preserve the last duration when no coverage or passages were committed.
+  if (result.recorded || result.chunks) {
     await store.setMetadata('lastIndexDurationMs', String(elapsed));
   }
   logger.info(`Indexing completed in ${elapsed}ms`);
   showSummary(progressWindow, logger, result, elapsed);
   const failedExtractions = result.failedTitles.length + result.retainedPdfs + result.retainedSnapshots;
   const partial = result.failed > 0 || failedExtractions > 0;
-  if (!partial && !result.chunks) {
+  if (!partial && !result.recorded && !result.chunks) {
     return { status: result.unchanged && !result.skipped ? 'unchanged' : 'skipped' };
   }
   return {
@@ -203,10 +200,11 @@ async function processBulk(
  * are ordinary outcomes. Infrastructure failures reject with the original error. */
 export async function runBulkIndex(
   ctx: IndexingContext, items: any[], scope?: BulkScope, rebuild = false, engine = indexingEngine,
+  request = freezeRequest(getActiveModelId()),
 ): Promise<BulkIndexOutcome> {
   if (!items.length) return { status: 'empty' };
   if (engine.busy) return { status: 'busy' };
-  return engine.run(() => runAdmitted(ctx, engine, items, scope, rebuild));
+  return engine.run(() => runAdmitted(ctx, engine, items.slice(), scope, rebuild, request));
 }
 
 // A native confirmation can pump the event loop. Reserve the writer before
@@ -217,20 +215,22 @@ export function runLibraryIndex(
 ): Promise<BulkIndexOutcome> {
   if (engine.busy) return Promise.resolve({ status: 'busy' });
   return engine.run<BulkIndexOutcome>(async () => {
+    const request = freezeRequest(getActiveModelId());
     const plan = await resolve();
     engine.checkRunning();
     if (!plan) return { status: 'cancelled' };
     if (!plan.items.length) return { status: 'empty' };
-    return runAdmitted(ctx, engine, plan.items, plan.scope, rebuild);
+    return runAdmitted(ctx, engine, plan.items.slice(), plan.scope, rebuild, request);
   });
 }
 
 async function runAdmitted(
   ctx: IndexingContext, engine: IndexingEngine, items: any[], scope: BulkScope | undefined, rebuild: boolean,
+  request: FrozenRequest,
 ): Promise<BulkIndexOutcome> {
   const { logger } = ctx;
-  const modelId = getActiveModelId();
   const kind = scope?.type === 'notes-backfill' ? 'backfill' : 'bulk';
+  if (kind === 'backfill' && !request.includeChildNotes) return { status: 'cancelled' };
   const finishScope = rememberScope(scope, items.length, logger);
   const start = Date.now();
   const progressWindow = new StableProgressWindow({
@@ -238,14 +238,15 @@ async function runAdmitted(
     cancelCallback: () => logger.info('Indexing cancelled by user'),
   });
   try {
-    const outcome = await processBulk(ctx, engine, progressWindow, items, modelId, kind, rebuild, start);
+    const outcome = await processBulk(ctx, engine, progressWindow, items, request, kind, rebuild, start);
     engine.checkRunning();
     finishScope();
     return outcome;
   } catch (error: any) {
     // Closing a window during teardown must leave the resume marker intact.
     if (engine.stopped) throw error;
-    if (error instanceof IndexingCancelled) {
+    if (error instanceof IndexingCancelled || error instanceof ReductionDeclined) {
+      if (error instanceof ReductionDeclined) progressWindow.close();
       logger.info('Indexing cancelled by user');
       showQuickNotification(getString('indexing-cancelled'), 'default', 3000);
       finishScope();

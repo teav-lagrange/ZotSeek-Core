@@ -7,7 +7,7 @@ import { PENDING_INDEX_SCOPE, RESUME_THRESHOLD } from '../src/core/indexing-engi
 import { getActiveModelId } from '../src/core/model-registry';
 import type { IVectorStore } from '../src/core/storage-factory';
 
-function fixture(z = installZoteroStub()) {
+function fixture(z = installZoteroStub({ 'zotseek.indexNotes': true })) {
   z.Libraries = { userLibraryID: 1, get: () => ({ libraryType: 'user' }) };
   z.Collections = { getAsync: async () => ({ name: 'Selected' }) };
   const indexed = new Set<string>();
@@ -86,17 +86,13 @@ test('each resumed scope retains its original identities and only passes unique 
   }
 });
 
-test('completed work and a declined prompt clear their marker without indexing', async () => {
+test('resume asks before rechecking the full fingerprint, even for an indexed parent', async () => {
   const f = fixture();
   f.indexed.add('user|ABCD1234');
-  await f.resume({ type: 'all-libraries' });
-  assert.deepEqual(f.calls, ['ready', 'all']);
-  assert.equal(f.pending(), undefined);
-  f.indexed.clear();
-  f.ctx.confirm = () => false;
+  f.ctx.confirm = () => { f.calls.push('prompt'); return false; };
   await f.resume({ type: 'all-libraries' });
   assert.equal(f.pending(), undefined);
-  assert.ok(!f.calls.includes('index'));
+  assert.deepEqual(f.calls, ['ready', 'all', 'prompt']);
 });
 
 test('repair resumes only for its active model', async () => {
@@ -180,4 +176,21 @@ test('a transient library failure preserves the marker for another startup', asy
   await f.resume({type:'all-libraries'});
   assert.ok(f.pending());
   assert.deepEqual(f.calls, ['ready']);
+});
+
+test('v33 markers cannot resume a run or trigger a repair', async () => {
+  const z = installZoteroStub({ 'zotseek.bulkIndex.pendingScope': '{"type":"all-libraries"}',
+    'zotseek.repair.done': '{}', 'zotseek.repair.offered': '{}' });
+  const f = fixture(z);
+  await checkAndOfferResume(f.ctx);
+  assert.deepEqual(f.calls, []);
+  assert.equal(z.prefs.get('zotseek.bulkIndex.pendingScope'), '{"type":"all-libraries"}');
+});
+
+test('resuming a note backfill with notes disabled neither reads nor removes them', async () => {
+  const f = fixture(installZoteroStub({ 'zotseek.indexNotes': false }));
+  const marker = { type: 'notes-backfill' as const, libraryIds: [1] };
+  await f.resume(marker);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.pending(), JSON.stringify(marker));
 });

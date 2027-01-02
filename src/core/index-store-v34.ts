@@ -1,10 +1,10 @@
-/** Transactional storage for the v34 pipeline. The active v33 writer switches in #229. */
+/** Transactional storage for the v34 pipeline. */
 import { resolveItemAccess } from './item-access';
 import { localLibraryIDFromKey, type StableIdentity } from './identity-resolver';
 import { openIndexV34, type IndexConnection } from './index-schema-v34';
 import { decode, headers, identity, includes, modelKey, passages, validateScope,
   type Attempt, type Passage, type Scope, type Source } from './index-rows-v34';
-import { checkCancelled, invalidate, reduce, writeBatch, type Outcome, type Request } from './index-write-v34';
+import { checkCancelled, invalidate, reduce, writeBatch, type Outcome, type Request, type WriteResult } from './index-write-v34';
 
 declare const Zotero: any;
 
@@ -59,6 +59,51 @@ export class IndexStoreV34 {
     handles++;
   }
 
+  init(): Promise<void> {
+    return this.access(async () => {});
+  }
+
+  isReady(): boolean {
+    return !!this.db && !this.closing;
+  }
+
+  protected verifiedEmpty(scope: Scope, id: StableIdentity): boolean {
+    return this.empty.has(scopeKey(scope) + identity(id));
+  }
+
+  /** Zotero also emits a fieldless parent modify for some child changes. */
+  summaryMatches(id: StableIdentity, title: string, abstract: string | null) {
+    return this.access(async db => {
+      if (!this.accessible(id)) return false;
+      const [row] = await db.execute(
+        'SELECT 1 FROM items WHERE library_key=? AND item_key=? AND title=? AND abstract IS ?',
+        [id.libraryKey, id.itemKey, title, abstract]);
+      return !!row;
+    });
+  }
+
+  /** Inspect origins before a manual reduction. Do not fetch any embeddings. */
+  excludedSources(scope: Scope, selection: readonly StableIdentity[]): Promise<Set<Source>> {
+    const request = { ...scope };
+    validateScope(request);
+    const ids = selection.map(({ libraryKey, itemKey }) => ({ libraryKey, itemKey }));
+    return this.access(async db => {
+      const model = await modelKey(db, request, false);
+      const excluded = new Set<Source>();
+      if (model === null) return excluded;
+      const info = await headers(db, request, model, ids.filter(this.accessible));
+      for (const row of info.values()) {
+        if (!this.accessible(row)) continue;
+        for (const source of row.sources) if (!includes(request, source)) excluded.add(source);
+      }
+      return excluded;
+    });
+  }
+
+  async needsReduction(scope: Scope, selection: readonly StableIdentity[]): Promise<boolean> {
+    return (await this.excludedSources(scope, selection)).size > 0;
+  }
+
   begin(request: Request): IndexPass {
     this.running();
     validateScope(request);
@@ -69,7 +114,7 @@ export class IndexStoreV34 {
     if (this.closing) throw new Error('ZotSeek v34 store has shut down');
   }
 
-  private access<T>(work: (db: IndexConnection) => Promise<T>): Promise<T> {
+  protected access<T>(work: (db: IndexConnection) => Promise<T>): Promise<T> {
     return exclusive(async () => {
       this.running();
       const db = this.db ??= await this.open();
@@ -77,15 +122,20 @@ export class IndexStoreV34 {
       const [row] = await db.execute('PRAGMA data_version');
       const current = Number(row.getResultByIndex(0));
       if (current !== this.version) {
-        this.invalidate();
+        if (this.version !== undefined) this.invalidate();
         this.version = current;
       }
       return work(db);
     });
   }
 
-  private invalidate() {
-    this.cache = undefined;
+  /** The live search adapter announces writes before entering the exclusive queue. */
+  protected mutate<T>(work: (db: IndexConnection) => Promise<T>): Promise<T> {
+    return this.access(work);
+  }
+
+  protected invalidate() {
+    this.invalidateAccess();
     this.empty.clear();
   }
 
@@ -117,7 +167,7 @@ export class IndexStoreV34 {
             Object.freeze(chunk.embedding);
             return Object.freeze(chunk);
           });
-          const verified = chunks.length > 0 || this.empty.has(scopeKey(request) + identity(id));
+          const verified = chunks.length > 0 || this.verifiedEmpty(request, id);
           return Object.freeze({
             ...id, title: header?.title ?? null, abstract: header?.abstract ?? null, chunks: Object.freeze(chunks),
             indexedAt: header?.indexedAt ?? null, contentHash: header?.contentHash ?? null,
@@ -135,7 +185,7 @@ export class IndexStoreV34 {
   }
 
   /** Never expose speculative changes. A failed COMMIT must invalidate cached reads too. */
-  private async transaction<T>(db: IndexConnection, work: () => Promise<T>): Promise<T> {
+  protected async transaction<T>(db: IndexConnection, work: () => Promise<T>): Promise<T> {
     let result!: T;
     try {
       await db.executeTransaction(async () => {
@@ -144,18 +194,23 @@ export class IndexStoreV34 {
       }, db.TRANSACTION_IMMEDIATE);
       return result;
     } catch (error) {
-      this.cache = undefined;
+      this.invalidateAccess();
       throw error;
     }
   }
 
-  write(pass: IndexPass, input: readonly Attempt[]): Promise<Outcome[]> {
+  async write(pass: IndexPass, input: readonly Attempt[]): Promise<Outcome[]> {
+    return (await this.commit(pass, input)).map(result => result.outcome);
+  }
+
+  /** Count inserted passages only after COMMIT. Retained passages are not new work. */
+  commit(pass: IndexPass, input: readonly Attempt[]): Promise<WriteResult[]> {
     // Pin identities, links and vectors before queuing behind another operation.
     const attempts = input.map(a => ({
       ...a, chunks: a.chunks.map(p => ({ ...p, embedding: p.embedding.slice() })),
       removedSources: a.removedSources?.map(source => ({ ...source })),
     }));
-    return this.access(async db => {
+    return this.mutate(async db => {
       const ids = new Set<string>();
       checkCancelled(pass);
       for (const attempt of attempts) {
@@ -177,7 +232,7 @@ export class IndexStoreV34 {
         return false;
       };
       const results = await this.transaction(db, async () => {
-        const outcomes: Outcome[] = [];
+        const outcomes: WriteResult[] = [];
         for (let i = 0; i < attempts.length; i += 100) {
           outcomes.push(...await writeBatch(db, pass, attempts.slice(i, i + 100), updated));
         }
@@ -185,12 +240,10 @@ export class IndexStoreV34 {
         if (!attempts.every(this.accessible)) throw new Error('Access lost during write');
         return outcomes;
       });
-      results.forEach((result, i) => {
-        if (result === 'deferred') return;
-        const attempt = attempts[i];
-        if (result === 'unchanged' && !pass.confirmReduction) return;
-        this.cache = undefined;
+      if (results.some(({ outcome: r }) => r !== 'deferred' && (r !== 'unchanged' || pass.confirmReduction))) this.invalidateAccess();
+      results.forEach(({ outcome: result }, i) => {
         if (result !== 'success') return;
+        const attempt = attempts[i];
         const key = scopeKey(pass) + identity(attempt);
         if (!attempt.chunks.length) this.empty.add(key);
         else this.empty.delete(key);
@@ -201,7 +254,7 @@ export class IndexStoreV34 {
 
   reduce(pass: IndexPass, { libraryKey, itemKey }: StableIdentity) {
     const id = { libraryKey, itemKey };
-    return this.access(async db => {
+    return this.mutate(async db => {
       if (!this.accessible(id)) throw new Error('Item outside authorized scope');
       const result = await this.transaction(db, async () => {
         checkCancelled(pass);
@@ -210,7 +263,7 @@ export class IndexStoreV34 {
         if (!this.accessible(id)) throw new Error('Access lost during reduction');
         return outcome;
       });
-      if (result === 'reduced') this.cache = undefined;
+      if (result === 'reduced') this.invalidateAccess();
       return result;
     });
   }
@@ -221,12 +274,12 @@ export class IndexStoreV34 {
     const events = changes.get(key) ?? new Map<Source, number>();
     events.set(source, ++revision);
     changes.set(key, events);
-    return this.access(db => this.transaction(db, async () => {
+    return this.mutate(db => this.transaction(db, async () => {
       const [item] = await db.execute('SELECT item_pk FROM items WHERE library_key=? AND item_key=?',
         [libraryKey, itemKey]);
       if (item) {
         await invalidate(db, Number(item.getResultByIndex(0)), [source]);
-        this.cache = undefined;
+        this.invalidateAccess();
       }
     }));
   }
@@ -240,7 +293,7 @@ export class IndexStoreV34 {
 
   remove({ libraryKey, itemKey }: StableIdentity, condition: 'confirmed' | 'if-trashed'): Promise<boolean> {
     const params = [libraryKey, itemKey];
-    return this.access(async db => {
+    return this.mutate(async db => {
       if (condition !== 'confirmed' && condition !== 'if-trashed') throw new Error('Unconfirmed deletion');
       const find = async () => (await db.execute(
         'SELECT item_pk FROM items WHERE library_key=? AND item_key=?', params))[0]?.getResultByIndex(0);
@@ -266,9 +319,9 @@ export class IndexStoreV34 {
   }
 
   compact() {
-    return this.access(async db => {
+    return this.mutate(async db => {
       await db.execute('VACUUM');
-      this.cache = undefined;
+      this.invalidateAccess();
     });
   }
 
