@@ -3,7 +3,7 @@ import { resolveItemAccess } from './item-access';
 import { localLibraryIDFromKey, type StableIdentity } from './identity-resolver';
 import { openIndexV34, type IndexConnection } from './index-schema-v34';
 import { decode, headers, identity, includes, modelKey, passages, validateScope,
-  type Attempt, type Passage, type Scope, type Source } from './index-rows-v34';
+  type Attempt, type IndexProblem, type Passage, type Scope, type Source } from './index-rows-v34';
 import { checkCancelled, invalidate, reduce, writeBatch, type Outcome, type Request, type WriteResult } from './index-write-v34';
 
 declare const Zotero: any;
@@ -64,9 +64,11 @@ export class IndexStoreV34 {
   private cache?: { key: string; rows: readonly Snapshot[] };
   // No durable empty marker in v34. Lose proof on reconnect or an external change.
   private readonly empty = new Set<string>();
+  private readonly problems = new Map<string, IndexProblem>();
   // Only bad vectors already encountered by search or a targeted read. A
   // physical passage is shared by all requests that include its source.
   private readonly invalid = new Map<string, Map<number, { sourceType: Source; key?: string }>>();
+  private readonly evidenceListeners = new Set<() => void>();
 
   constructor(private readonly open = openIndexV34,
     private readonly accessible: (id: StableIdentity) => boolean = id => resolveItemAccess(id).state === 'ready') {
@@ -85,11 +87,23 @@ export class IndexStoreV34 {
     return this.empty.has(scopeKey(scope) + identity(id));
   }
 
+  protected lastProblem(scope: Scope, id: StableIdentity) {
+    return this.problems.get(scopeKey(scope) + identity(id));
+  }
+
+  /** Search can discover damage without an indexing write or Zotero edit. */
+  watchStatusEvidence(listener: () => void) {
+    this.evidenceListeners.add(listener);
+    return () => this.evidenceListeners.delete(listener);
+  }
+
   protected rememberInvalid(scope: Scope, id: StableIdentity, index: number, sourceType: Source, key?: string) {
     const parent = passageKey(scope, id);
     let chunks = this.invalid.get(parent);
     if (!chunks) this.invalid.set(parent, chunks = new Map());
+    const known = chunks.has(index);
     chunks.set(index, { sourceType, key });
+    if (!known) for (const listener of this.evidenceListeners) listener();
   }
 
   protected invalidCount(scope: Scope, id: StableIdentity): number {
@@ -178,8 +192,10 @@ export class IndexStoreV34 {
 
   protected invalidate(target?: StableIdentity | string) {
     this.invalidateAccess();
+    for (const listener of this.evidenceListeners) listener();
     if (target === undefined) {
       this.empty.clear();
+      this.problems.clear();
       this.invalid.clear();
       return;
     }
@@ -187,6 +203,7 @@ export class IndexStoreV34 {
     const part = model ? JSON.stringify(target) : identity(target);
     const matches = (key: string) => model ? key.startsWith(part) : key.endsWith(part);
     for (const key of this.empty) if (matches(key)) this.empty.delete(key);
+    for (const key of this.problems.keys()) if (matches(key)) this.problems.delete(key);
     for (const key of this.invalid.keys()) if (matches(key)) this.invalid.delete(key);
   }
 
@@ -310,12 +327,15 @@ export class IndexStoreV34 {
       results.forEach(({ outcome: result }, i) => {
         if (result === 'deferred') return;
         const attempt = attempts[i];
+        const key = scopeKey(pass) + identity(attempt);
+        // Record only a committed diagnosis. No child identifiers, text, or history.
+        if (result === 'retry' && attempt.problem) this.problems.set(key, attempt.problem);
+        else this.problems.delete(key);
         if (result !== 'success') {
           this.forgetRemoved(pass, attempt, attempt.removedSources);
           return;
         }
         if (this.invalid.size) this.invalid.delete(passageKey(pass, attempt));
-        const key = scopeKey(pass) + identity(attempt);
         if (!attempt.chunks.length) this.empty.add(key);
         else this.empty.delete(key);
       });

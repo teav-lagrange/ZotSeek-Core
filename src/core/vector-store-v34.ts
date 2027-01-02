@@ -10,7 +10,7 @@ import { getIndexingMode } from './index-settings';
 import { IndexStoreV34 } from './index-store-v34';
 import { resolveItemAccess } from './item-access';
 import { getActiveModelId, getModel } from './model-registry';
-import type { DeletedChildParent, ItemIndexStatus, PaperEmbedding, ReadScope, RequestStatus, VectorStoreStats } from './storage-types';
+import type { DeletedChildParent, ItemIndexStatus, PaperEmbedding, ReadScope, RequestRead, RequestStatus, VectorStoreStats } from './storage-types';
 
 declare const Zotero: any;
 
@@ -136,7 +136,7 @@ export class VectorStoreV34 extends IndexStoreV34 {
 
   private status(scope: Scope, read?: ReadScope, ids?: StableIdentity[], allModels = false) {
     return this.access(async db => {
-      const rows = await summaries(db, scope, ids, allModels);
+      const rows = await summaries(db, scope, ids, allModels ? 'storage' : 'request');
       return rows.filter(r => visible(r, read)).map(r => ({
         ...r, covered: !!r.indexedAt && !r.needsUpdate && !r.needsRetry && (r.chunks > 0 || this.verifiedEmpty(scope, r)),
       }));
@@ -145,7 +145,7 @@ export class VectorStoreV34 extends IndexStoreV34 {
 
   /** Zotero supplies the population, including parents absent from the index.
    * Never decode a library of embeddings just to refresh a count or column. */
-  async getRequestStatus(scope: Scope, selection: readonly StableIdentity[], read?: ReadScope,
+  async getRequestStatus(scope: Scope, selection: readonly StableIdentity[], read?: RequestRead,
     libraries?: ReadonlySet<string>): Promise<RequestStatus[]> {
     const request = { ...scope };
     validateScope(request);
@@ -156,7 +156,8 @@ export class VectorStoreV34 extends IndexStoreV34 {
     }
     if (!selected.size && !keys?.size) return [];
     return this.access(async db => {
-      const rows = await summaries(db, request, keys ? undefined : [...selected.values()]);
+      const rows = await summaries(db, request, keys ? undefined : [...selected.values()],
+        read?.forColumn ? 'column' : 'request');
       const stored = new Map<string, typeof rows[number]>();
       for (const row of rows) {
         if (keys && !keys.has(row.libraryKey)) continue;
@@ -172,8 +173,15 @@ export class VectorStoreV34 extends IndexStoreV34 {
         const row = stored.get(key);
         const invalid = this.invalidCount(request, id);
         const searchable = (row?.chunks ?? 0) > invalid;
+        const prior = row?.column?.previous;
+        if (prior?.current) {
+          prior.current = !invalid && (searchable || this.verifiedEmpty({ ...request, ...prior }, id));
+        }
         result.push({
           ...id, tracked: !!row, searchable, indexedAt: row?.indexedAt ?? null,
+          ...(row?.column && { column: {
+            ...row.column, problem: row.needsRetry ? this.lastProblem(request, id) : undefined,
+          } }),
           needsRetry: !!row?.needsRetry, needsUpdate: !!row?.needsUpdate, wasTruncated: !!row?.wasTruncated,
           covered: !!row?.indexedAt && !row.needsRetry && !row.needsUpdate && !invalid &&
             (searchable || this.verifiedEmpty(request, id)),

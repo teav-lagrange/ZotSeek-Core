@@ -45,7 +45,7 @@ sequenceDiagram
 
 **D01 · ZotSeek-Core · Matrix v0.8 · 2027-01-02**
 
-The [current column](../USER_GUIDE.md#indexing-status-column) has five displays. This diagram adds ◌ and two reasons for ⚠︎ to the target and shows selected transitions. Removing the exclusion tag reveals the underlying state. T10 returns to ✓ because nothing changed during exclusion. See T52, T54 and T55 for other outcomes.
+The [Zotero column](../USER_GUIDE.md#indexing-status-column) uses ◌ for incomplete first coverage and distinguishes two reasons for ⚠︎. The diagram shows selected transitions. Removing the exclusion tag reveals the underlying state. T10 returns to ✓ because nothing changed during exclusion. See T52, T54 and T55 for other outcomes.
 
 ```mermaid
 stateDiagram-v2

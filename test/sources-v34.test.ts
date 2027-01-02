@@ -3,7 +3,7 @@ import { database } from './helpers/index-v34';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readSources, type SourceRead } from '../src/core/sources-v34';
+import { hasRequestedChildren, readSources, summaryChanged, type SourceRead } from '../src/core/sources-v34';
 import { IndexStoreV34, type Snapshot } from '../src/core/index-store-v34';
 import { embedChunks, validVector, type BatchPipeline } from '../src/core/indexing-batch';
 import { getActiveModelId } from '../src/core/model-registry';
@@ -65,6 +65,44 @@ test('Summary reads one bibliographic source, optionally child notes, and no fil
   assert.equal(notes.success, true);
   assert.deepEqual(notes.chunks.map(c => c.noteKey), ['NOTE0006', 'NOTE0007']);
   await assert.rejects(readSources(item, { ...full, mode: 'intermediate' }, empty), /Unsupported/);
+});
+
+test('#253 compares exactly the parent fields read by manual indexing, without file access', async () => {
+  const { item } = fixture();
+  const stored = await readSources(item, summary, empty);
+  const edited = { ...item, DOI: '10.1234/metadata', dateModified: '2030-01-01' };
+  assert.equal(summaryChanged(edited, stored), false);
+  assert.equal(summaryChanged({ ...edited, title: 'Revised' }, stored), true);
+  assert.equal(summaryChanged({ ...edited, abstract: '' }, stored), true);
+  assert.equal(summaryChanged({ ...edited, abstract: '' }, { ...stored, abstract: null }), false);
+  assert.equal(summaryChanged({ getDisplayTitle() { throw Error('loading'); } }, stored), undefined);
+});
+
+test('T35/T43/T99/T100 check effective extensions without reading files or inferring empty inventories', () => {
+  const { item, main, z } = fixture();
+  const files = { ...full, includeChildNotes: false };
+  const notes = { ...summary, includeChildNotes: true };
+  main.fileExists = async () => assert.fail('Unexpected file lookup');
+  item.files = [2];
+  assert.equal(hasRequestedChildren(item, summary), false);
+  assert.equal(hasRequestedChildren(item, files), true);
+  assert.equal(hasRequestedChildren(item, notes), true);
+  item.files = [4];
+  assert.equal(hasRequestedChildren(item, files), true, 'HTML snapshot');
+  item.files = [];
+  assert.equal(hasRequestedChildren(item, files), false);
+  item.notes = [];
+  assert.equal(hasRequestedChildren(item, full), false);
+  item.files = [2];
+  z.Items.get = () => ({ ...main, isPDFAttachment: () => false, isSnapshotAttachment: () => false });
+  assert.equal(hasRequestedChildren(item, full), false, 'unsupported file');
+  z.Items.get = () => ({ ...main, deleted: true });
+  assert.equal(hasRequestedChildren(item, full), false);
+  z.Items.get = () => false;
+  assert.equal(hasRequestedChildren(item, full), undefined);
+  item.getAttachments = () => { throw Error('loading'); };
+  assert.equal(hasRequestedChildren(item, full), undefined);
+  assert.equal(hasRequestedChildren(item, notes), false, 'notes do not require a file inventory');
 });
 
 test('T92/T128 and #187 hash the full card, stable identities, ordered passages and physical positions', async () => {

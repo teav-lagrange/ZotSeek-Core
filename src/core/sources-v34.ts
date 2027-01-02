@@ -39,11 +39,54 @@ export interface SourceRead {
   truncatedSources: SourceLocation[];
 }
 
-function attachmentType(item: any): 'html' | 'pdf' | undefined {
-  if (item.attachmentLinkMode != null &&
-      item.attachmentLinkMode === Zotero.Attachments?.LINK_MODE_LINKED_URL) return;
-  if (item.isPDFAttachment()) return 'pdf';
-  if (item.isSnapshotAttachment()) return 'html';
+/** The exact parent inputs to the fingerprint, including mapped display titles. */
+export function readSummary(item: any): Pick<SourceRead, 'title' | 'abstract'> {
+  return { title: itemTitle(item), abstract: item.getField('abstractNote') || null };
+}
+
+export function summaryChanged(item: any, stored: Pick<SourceRead, 'title' | 'abstract'>): boolean | undefined {
+  try {
+    const current = readSummary(item);
+    return current.title !== stored.title || current.abstract !== stored.abstract;
+  } catch {
+    return undefined;
+  }
+}
+
+function childIds(item: any, notes: boolean): number[] {
+  const ids = notes ? item.getNotes() : item.getAttachments();
+  if (!Array.isArray(ids)) throw new Error('Missing child list');
+  return ids;
+}
+
+function childType(item: any, id: number, child: any, notes: boolean): Child['sourceType'] | undefined {
+  if (!child?.key?.trim() || child.id !== id ||
+      (child.libraryID != null && child.libraryID !== item.libraryID) ||
+      (child.parentID !== undefined && child.parentID !== item.id) ||
+      (notes && child.isNote && !child.isNote())) throw new Error('Unresolved child identity');
+  if (child.deleted) return;
+  if (notes) return 'note';
+  if (child.attachmentLinkMode != null &&
+      child.attachmentLinkMode === Zotero.Attachments?.LINK_MODE_LINKED_URL) return;
+  if (child.isPDFAttachment()) return 'pdf';
+  if (child.isSnapshotAttachment()) return 'html';
+}
+
+/** Check only the added source types. A missing file still represents work.
+ * Unloaded children cannot establish that the new setting adds no sources. */
+export function hasRequestedChildren(item: any, scope: Pick<Scope, 'mode' | 'includeChildNotes'>): boolean | undefined {
+  let unresolved = false;
+  for (const notes of [false, true]) {
+    if (notes ? !scope.includeChildNotes : scope.mode !== 'full') continue;
+    try {
+      for (const id of childIds(item, notes)) {
+        try {
+          if (childType(item, id, Zotero.Items.get(id), notes)) return true;
+        } catch { unresolved = true; }
+      }
+    } catch { unresolved = true; }
+  }
+  return unresolved ? undefined : false;
 }
 
 function bodyPrefix(title: string): string {
@@ -61,8 +104,7 @@ async function observeChildren(item: any, scope: Scope, previous: PreviousSource
     const unknown: SourceIssue = { sourceType: notes ? 'note' : 'attachment', reason: 'unknown' };
     let ids: number[];
     try {
-      ids = notes ? item.getNotes() : item.getAttachments();
-      if (!Array.isArray(ids)) throw new Error('Missing child list');
+      ids = childIds(item, notes);
     } catch {
       issues.push(unknown);
       continue;
@@ -72,14 +114,9 @@ async function observeChildren(item: any, scope: Scope, previous: PreviousSource
     for (const id of new Set(ids)) {
       try {
         const child = Zotero.Items.get(id) || await Zotero.Items.getAsync(id);
-        if (!child?.key?.trim() || child.id !== id ||
-            (child.libraryID != null && child.libraryID !== item.libraryID) ||
-            (child.parentID !== undefined && child.parentID !== item.id) ||
-            (notes && child.isNote && !child.isNote()) || known.has(child.key)) {
-          throw new Error('Unresolved child identity');
-        }
+        const sourceType = childType(item, id, child, notes);
+        if (known.has(child.key)) throw new Error('Duplicate child identity');
         if (child.deleted) continue;
-        const sourceType = notes ? 'note' : attachmentType(child);
         if (!sourceType) {
           const prior = previous.chunks.find(c => c.attachmentKey === child.key);
           if (prior) {
@@ -204,8 +241,7 @@ export async function readSources(
   let title = previous.title ?? '';
   let abstract = previous.abstract;
   try {
-    title = itemTitle(item);
-    abstract = item.getField('abstractNote') || null;
+    ({ title, abstract } = readSummary(item));
     const summary = chunkSummary(title, abstract, options);
     if (summary.wasTruncated) truncatedSources.push({ sourceType: 'summary' });
     for (const c of summary.chunks) {

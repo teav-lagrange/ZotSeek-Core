@@ -90,7 +90,29 @@ The candidate ran in ten profiles over 18 launches. We compared the Zotero contr
 
 **Clients and limits.** The Node 26.15.1 client used MCP SDK 1.27.1 over Streamable HTTP, protocol `2025-06-18`. All 418 candidate REST/MCP pairs agreed and passed OpenAPI checks (50 status, 300 search, 68 similarity). Including the reference gave 800 pairs. Database quick checks and v34 foreign keys passed. Main processes exited normally. Both packages showed the sandbox's Gecko child shutdown warning.
 
-We checked labels in English, French and Simplified Chinese. The existing column can still be blank on partial first coverage and show ✓ after vector damage. [#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232) covers those indicators. Remote group revocation was outside this local exercise. Repeat on the release candidate in [#276](https://github.com/teav-lagrange/ZotSeek-Core/issues/276).
+We checked labels in English, French and Simplified Chinese. The #231 build could still leave partial first coverage blank and show ✓ after vector damage. The next replay covers the column. Remote group revocation was outside this local exercise.
+
+## Alpha-10 status column in Zotero
+
+[#232](https://github.com/teav-lagrange/ZotSeek-Core/issues/232) and [#253](https://github.com/teav-lagrange/ZotSeek-Core/issues/253) · 2027-01-02 · [Display rules](status.md#zotero-status-column)
+
+The production XPI for this change had SHA-256 `a3a11def2b213b6d3539fb4fb4133e90442b7d8d23234bc0d868b8872024dfd3`. It retained the development manifest version `2.1.0-alpha-9` and created a fresh v34 index. Zotero 11.0.1 on macOS ran headlessly with synthetic data, the bundled Nomic model and a deterministic 32-dimensional loopback model. A separate test extension inspected the item list and triggered Zotero's own tooltip with synthetic mouse events.
+
+We checked **144 cells and 43 open tooltips** in 12 disposable profiles over 17 launches. Each of the English, French and Simplified Chinese profiles exercised N0–N8. We compared the glyph, accessible name, role and tooltip text. Spoken output and physical hover timing were outside this test.
+
+| Reproduce | Observed |
+| --- | --- |
+| Start with a blank parent and a missing PDF. Retry, add a summary, exclude the parent, remove the tag and restore the PDF. | N0 → N1 → N1 → N2 → N8 → N2 → N3. An unsuccessful retry with a searchable summary kept ◌. |
+| Change the title, interrupt the PDF read, then repair. Repeat with a configured limit. | ✓ → ↻ → ⚠︎ → ✓. Seven passages remained searchable through the failed refresh. A separate failure with no passages had a different explanation. Recovery restored ◐ when the limit applied. |
+| Temporarily move a three-page PDF during page 2 extraction. | Pages 1 and 3 remained searchable with ◌. Repair recovered all three. Summary alone succeeded without reading the PDF. |
+| Switch modes and child notes, with and without added sources. | Added work produced ↻. With no additions, the earlier ✓, ◐ or verified empty result remained explicitly labelled. Only a verification pass dated the new request. |
+| Restart after first failure, first partial coverage, failed update and verified emptiness. | N1, N2 and N7 survived without the earlier source or cause. N5 became UNKNOWN until rechecked. |
+| Switch models eight times. Save a DOI edit, run **Index Selected Items**, then repeat with a title edit. | All four pairs across two models before and after restart gave ✓ and one unchanged item for the DOI. A title edit gave ↻, then ✓ with the new title in SQLite. A could be current while B was partial. |
+| Scroll and refresh an 80-item list. Unload and reload a parent separately. | Eight list checks retained the correct item status. A temporarily unresolved ◌ returned after loading and became ✓ after repair. PDF and note rows stayed blank. |
+
+Across 64 comparable observations against the #231 build (five profiles, six launches), the stored flags, presence of a success date, source types, models and page links agreed. The glyph changed at 34 points. SQLite 3.53.2 quick checks passed on both databases and v34 had no foreign key violations. Main processes exited normally. A Gecko child reported signal 11 at shutdown after measurements.
+
+The [automated column replay](../../test/item-tree-column.test.ts) checks display decisions for 124 matrix cases using supplied facts, including the HTML adaptations. It excludes T34, T39, T40 and rejected T102. These checks and the targeted native observations leave the [release candidate replay](https://github.com/teav-lagrange/ZotSeek-Core/issues/276) separate.
 
 ## Executable checks
 

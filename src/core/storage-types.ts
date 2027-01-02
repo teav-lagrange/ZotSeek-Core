@@ -1,6 +1,7 @@
 /** Records shared by the search, indexing and storage APIs. */
 import type { TextSourceType } from './text-source-type';
 import type { StableIdentity } from './identity-resolver';
+import type { IndexProblem } from './index-rows-v34';
 
 /** Retained child keys can recover the accessible parent of a deleted Zotero item. */
 export interface DeletedChildParent extends StableIdentity {
@@ -94,6 +95,11 @@ export interface ReadScope {
   complete: boolean;
 }
 
+export interface RequestRead extends ReadScope {
+  /** Fetch the stored summary and extension evidence only for visible rows. */
+  forColumn?: boolean;
+}
+
 /** Facts about one resolved parent for one exact request in Zotero. */
 export interface RequestStatus extends StableIdentity {
   tracked: boolean;
@@ -103,6 +109,18 @@ export interface RequestStatus extends StableIdentity {
   needsUpdate: boolean;
   wasTruncated: boolean;
   indexedAt: string | null;
+  column?: {
+    problem?: IndexProblem;
+    title: string;
+    abstract: string | null;
+    /** A last successful request is only a comparison point for an extension. */
+    previous?: {
+      mode: 'abstract' | 'full';
+      includeChildNotes: boolean;
+      wasTruncated: boolean;
+      current: boolean;
+    };
+  };
 }
 
 export interface VectorStoreStats {

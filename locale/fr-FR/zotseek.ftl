@@ -11,6 +11,23 @@ zotseek-menu-findRelated = Rechercher des documents en rapport
 zotseek-toolbar-openZotSeek = Ouvrir ZotSeek
 zotseek-toolbar-findSimilar = Rechercher des documents similaires
 
+## Index status column
+
+zotseek-column-notIndexed = Notice pas encore indexée avec ces réglages.
+zotseek-column-firstFailed = Échec de la première indexation. Aucun passage n’est interrogeable. Relancez l’indexation.
+zotseek-column-firstIncomplete = Première indexation incomplète. Certains passages sont interrogeables. Relancez l’indexation pour récupérer le texte manquant.
+zotseek-column-indexed = Toutes les sources demandées sont indexées.
+zotseek-column-limited = Plafond de passages atteint. Relevez-le et réparez l’index pour inclure davantage de texte.
+zotseek-column-empty = Indexation terminée. Aucune des sources demandées ne contient de texte exploitable.
+zotseek-column-updateNeeded = Mise à jour de l’index nécessaire. Aucun passage n’est interrogeable.
+zotseek-column-updateNeededSearchable = Mise à jour de l’index nécessaire. Certains passages sont interrogeables.
+zotseek-column-updateFailed = Mise à jour ou réparation de l’index incomplète. Aucun passage n’est interrogeable. Vérifiez les sources et réessayez.
+zotseek-column-updateFailedSearchable = Mise à jour ou réparation de l’index incomplète. Certains passages sont interrogeables. Vérifiez les sources et réessayez.
+zotseek-column-excluded = Le marqueur d’exclusion suspend l’indexation. Retirez-le pour la reprendre.
+zotseek-column-unknown = État d’indexation non vérifié. Mettez l’index à jour pour le vérifier.
+zotseek-column-loading = Vérification de l’état d’indexation…
+zotseek-column-previous = Ce résultat correspond aux réglages précédents. Aucune nouvelle source détectée. La prochaine passe vérifiera les nouveaux réglages.
+
 ## Preference pane
 
 zotseek-pref-title = ZotSeek

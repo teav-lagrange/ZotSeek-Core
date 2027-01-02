@@ -60,8 +60,18 @@ export async function repairCandidates(db: IndexConnection, scope: Scope, read?:
 }
 
 /** The exact configuration supplies coverage. Shared passages alone supply searchability. */
-export async function summaries(db: IndexConnection, scope: Scope, selection?: StableIdentity[], allModels = false) {
+export async function summaries(db: IndexConnection, scope: Scope, selection?: StableIdentity[],
+  view: 'request' | 'storage' | 'column' = 'request') {
   const model = await modelKey(db, scope, false);
+  const allModels = view === 'storage';
+  // For an unattempted request, compare with one actual success (T35, T100).
+  // Combining Full text without notes and Summary with notes would invent T+.
+  const details = view === 'column';
+  const previous = details ? `LEFT JOIN item_models prior ON prior.rowid = (
+    SELECT p.rowid FROM item_models p WHERE im.item_pk IS NULL
+      AND p.item_pk=i.item_pk AND p.model_pk=? AND p.indexed_at IS NOT NULL
+      AND p.indexing_mode IN ('abstract','full')
+    ORDER BY p.indexed_at DESC, p.indexing_mode DESC, p.include_child_notes DESC LIMIT 1)` : '';
   const items = [];
   for (let start = 0; start < (selection?.length ?? 1); start += 400) {
     const batch = selection?.slice(start, start + 400);
@@ -70,14 +80,19 @@ export async function summaries(db: IndexConnection, scope: Scope, selection?: S
     const rows = await db.execute(`SELECT i.library_key, i.item_key, im.indexed_at, im.was_truncated,
         im.needs_update, im.needs_retry, count(c.item_pk), ${allModels ? 'count(c.page_number)' : '0'} AS located,
         count(CASE WHEN c.model_pk=? THEN 1 END)
+        ${details ? `, i.title, i.abstract, prior.indexing_mode, prior.include_child_notes,
+          prior.was_truncated AS prior_limit, prior.needs_update AS prior_update,
+          prior.needs_retry AS prior_retry` : ''}
       FROM items i
       LEFT JOIN item_models im ON im.item_pk=i.item_pk AND im.model_pk=?
         AND im.indexing_mode=? AND im.include_child_notes=?
+      ${previous}
       LEFT JOIN chunks c ON c.item_pk=i.item_pk AND c.source_type IN (${origins(scope)})
         ${allModels ? '' : 'AND c.model_pk=?'}
       ${batch ? `WHERE (i.library_key, i.item_key) IN (VALUES ${batch.map(() => '(?,?)').join(',')})` : ''}
       GROUP BY i.item_pk`,
-      [model, model, scope.mode, Number(scope.includeChildNotes), ...(allModels ? [] : [model]),
+      [model, model, scope.mode, Number(scope.includeChildNotes),
+        ...(details ? [model] : []), ...(allModels ? [] : [model]),
         ...(batch?.flatMap(id => [id.libraryKey, id.itemKey]) ?? [])]);
     for (const row of rows) {
       const col = (i: number) => row.getResultByIndex(i);
@@ -85,6 +100,13 @@ export async function summaries(db: IndexConnection, scope: Scope, selection?: S
         libraryKey: String(col(0)), itemKey: String(col(1)), indexedAt: col(2) as string | null,
         wasTruncated: !!col(3), needsUpdate: !!col(4), needsRetry: !!col(5),
         allChunks: Number(col(6)), withLocation: Number(col(7)), chunks: Number(col(8)),
+        column: details ? {
+          title: String(col(9)), abstract: col(10) as string | null,
+          previous: col(11) == null ? undefined : {
+            mode: col(11) as 'abstract' | 'full', includeChildNotes: !!col(12),
+            wasTruncated: !!col(13), current: !col(14) && !col(15),
+          },
+        } : undefined,
       });
     }
   }

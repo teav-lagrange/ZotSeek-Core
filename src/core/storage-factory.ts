@@ -1,7 +1,7 @@
 /** All entry points share one isolated v34 connection and one writer. */
 import type { StableIdentity } from './identity-resolver';
 import type { IndexStoreV34 } from './index-store-v34';
-import type { DeletedChildParent, PaperEmbedding, VectorStoreStats, ItemIndexStatus, ReadScope, RequestStatus } from './storage-types';
+import type { DeletedChildParent, PaperEmbedding, VectorStoreStats, ItemIndexStatus, ReadScope, RequestRead, RequestStatus } from './storage-types';
 import type { Scope } from './index-rows-v34';
 import { VectorStoreV34 } from './vector-store-v34';
 
@@ -27,7 +27,7 @@ export interface IVectorStore {
   isIndexedByIdentity(libraryKey: string, itemKey: string): Promise<boolean>;
   getIndexedLibraryKeys(keys: string[]): Promise<Set<string>>;
   getIndexStatusByIdentity(identities: StableIdentity[]): Promise<Map<string, ItemIndexStatus>>;
-  getRequestStatus?(request: Scope, selection: readonly StableIdentity[], read?: ReadScope,
+  getRequestStatus?(request: Scope, selection: readonly StableIdentity[], read?: RequestRead,
     libraries?: ReadonlySet<string>): Promise<readonly RequestStatus[]>;
   delete(itemId: number): Promise<boolean>;
   isIndexed(itemId: number): Promise<boolean>;

@@ -11,6 +11,23 @@ zotseek-menu-findRelated = 查找相关文献
 zotseek-toolbar-openZotSeek = 打开 ZotSeek
 zotseek-toolbar-findSimilar = 查找相似文献
 
+## Index status column
+
+zotseek-column-notIndexed = 尚未按当前设置为此条目建立索引。
+zotseek-column-firstFailed = 首次建立索引失败。没有可检索的段落。请重新建立索引。
+zotseek-column-firstIncomplete = 首次建立索引未完成。部分段落可检索。请重新建立索引以补全缺失的文本。
+zotseek-column-indexed = 已为所有选定来源建立索引。
+zotseek-column-limited = 已达到段落上限。请提高上限并修复索引以纳入更多文本。
+zotseek-column-empty = 索引已完成。所有选定来源均无可用文本。
+zotseek-column-updateNeeded = 需要更新索引。没有可检索的段落。
+zotseek-column-updateNeededSearchable = 需要更新索引。部分段落可检索。
+zotseek-column-updateFailed = 索引更新或修复未完成。没有可检索的段落。请检查来源后重试。
+zotseek-column-updateFailedSearchable = 索引更新或修复未完成。部分段落可检索。请检查来源后重试。
+zotseek-column-excluded = 排除标签已暂停此条目的索引。移除标签即可恢复。
+zotseek-column-unknown = 尚未核实索引状态。请更新索引以核实。
+zotseek-column-loading = 正在检查索引状态…
+zotseek-column-previous = 此结果基于之前的设置。未发现新增来源。下次索引时将验证新设置。
+
 ## Preference pane
 
 zotseek-pref-title = ZotSeek

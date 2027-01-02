@@ -292,7 +292,10 @@ class ZotSeekPlugin {
       cleanupObserver({
         engine: indexingEngine,
         ready: this.indexingContext.ready,
-        invalidateCache: () => this.vectorStore?.invalidateCache(),
+        invalidateCache: () => {
+          this.vectorStore?.invalidateCache();
+          itemTreeIndexColumn.invalidate();
+        },
         invalidateItems,
         logger: this.logger,
       }),
